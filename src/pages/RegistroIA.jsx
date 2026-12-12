@@ -3,9 +3,10 @@ import { useNavigate } from 'react-router-dom'
 import { supabase } from '../services/supabase'
 import { motion } from 'framer-motion'
 import {
-  ArrowLeft, ArrowUp, FileSpreadsheet, Loader2, ShieldCheck, Sparkles, RefreshCw,
+  ArrowLeft, ArrowUp, Camera, FileSpreadsheet, Loader2, ShieldCheck, Sparkles, RefreshCw,
 } from 'lucide-react'
 import RegistroIALote from '../components/RegistroIALote'
+import CadastroPorFoto from '../components/CadastroPorFoto'
 import AgenteVolteActionCard from '../components/AgenteVolteActionCard'
 import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
@@ -349,7 +350,7 @@ export default function RegistroIA() {
             </div>
           </div>
 
-          <div className="inline-flex p-1 rounded-2xl bg-black/[0.05] self-start sm:self-auto">
+          <div className="inline-flex flex-wrap p-1 rounded-2xl bg-black/[0.05] self-start sm:self-auto gap-0.5">
             <button
               type="button"
               onClick={() => setAbaAtiva('agente')}
@@ -372,12 +373,32 @@ export default function RegistroIA() {
             >
               <FileSpreadsheet size={14} /> Importar Nota / PDF
             </button>
+            <button
+              type="button"
+              onClick={() => setAbaAtiva('foto')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                abaAtiva === 'foto'
+                  ? 'bg-white text-[#1D1D1F] shadow-sm'
+                  : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+              }`}
+            >
+              <Camera size={14} /> Cadastrar por Foto
+            </button>
           </div>
         </header>
 
         {abaAtiva === 'lote' ? (
           <div className="pt-2">
             <RegistroIALote onVoltar={() => { setAbaAtiva('agente'); void carregarContextoLoja() }} />
+          </div>
+        ) : abaAtiva === 'foto' ? (
+          <div className="pt-2">
+            <CadastroPorFoto
+              lojaId={profile?.loja_id}
+              setores={setores}
+              marcas={marcas}
+              onProdutoCadastrado={() => void carregarContextoLoja()}
+            />
           </div>
         ) : (
           <div className="bg-white rounded-3xl border border-black/[0.06] shadow-sm flex flex-col min-h-[540px] max-h-[calc(100vh-12rem)] overflow-hidden">

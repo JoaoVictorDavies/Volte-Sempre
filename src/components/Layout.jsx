@@ -140,14 +140,6 @@ export default function Layout() {
               )}
             </div>
           )}
-
-          <button
-            type="button"
-            onClick={sair}
-            className="inline-flex items-center gap-2 rounded-full border border-black/10 px-4 py-2 text-xs font-medium text-black/65 transition hover:border-black/25 hover:text-black"
-          >
-            <LogOut size={15} /> Sair
-          </button>
         </div>
       </header>
       <main className="flex flex-1 flex-col pt-2">

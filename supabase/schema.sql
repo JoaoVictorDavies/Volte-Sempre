@@ -1343,6 +1343,7 @@ declare
   v_lot record;
   v_remaining integer;
   v_take integer;
+  v_zero_stock_items integer := 0;
 begin
   v_result := public.claim_pdv_operation(p_chave, 'registrar_venda', p_payload);
   if v_result is not null then
@@ -1566,11 +1567,24 @@ begin
     end loop;
 
     if v_remaining > 0 then
-      raise exception 'Estoque insuficiente para o produto %', v_resolved_item->>'name';
+      v_zero_stock_items := v_zero_stock_items + 1;
+      insert into public.vendas_itens (
+        loja_id, usuario_id, venda_id, produto_id, nome,
+        quantidade, preco_custo, preco_venda
+      )
+      values (
+        v_loja_id, v_user_id, v_sale_id, v_product_id,
+        v_resolved_item->>'name', v_remaining,
+        coalesce((v_resolved_item->>'unit_cost')::numeric, 0),
+        (v_resolved_item->>'unit_price')::numeric
+      );
     end if;
   end loop;
 
-  v_result := jsonb_build_object('venda_id', v_sale_id);
+  v_result := jsonb_build_object(
+    'venda_id', v_sale_id,
+    'itens_sem_estoque', v_zero_stock_items
+  );
   perform public.complete_pdv_operation(p_chave, v_result);
   return v_result;
 end

@@ -4,6 +4,7 @@ import { ArrowRight, Banknote, ChevronRight, Lock, SlidersHorizontal, Store } fr
 import { useAuth } from '../context/useAuth'
 import { supabase } from '../services/supabase'
 import { hasAnyAdminPermission, hasPermission } from '../constants/permissions'
+import { getDailyVerse, millisecondsUntilLocalMidnight } from '../utils/dailyVerse'
 
 function formatMinutesRemaining(totalMinutes) {
   const mins = Math.max(0, Number(totalMinutes || 0))
@@ -19,11 +20,20 @@ export default function Inicio() {
   const [nomeLoja, setNomeLoja] = useState('')
   const [sessaoAberta, setSessaoAberta] = useState(null)
   const [carregandoStatus, setCarregandoStatus] = useState(true)
+  const [versiculoTick, setVersiculoTick] = useState(0)
 
   const isOwner = profile?.role === 'dono'
   const podePdv = hasPermission(profile, 'pdv')
   const podeFiado = hasPermission(profile, 'fiado')
   const temModulosAdmin = hasAnyAdminPermission(profile)
+  const versiculo = getDailyVerse(user?.id)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setVersiculoTick((prev) => prev + 1)
+    }, millisecondsUntilLocalMidnight() + 1000)
+    return () => window.clearTimeout(timer)
+  }, [versiculoTick])
 
   useEffect(() => {
     if (!user?.id || !profile?.loja_id) return undefined
@@ -255,6 +265,19 @@ export default function Inicio() {
             </div>
           </button>
         </div>
+
+        {/* Versículo diário editorial sutil */}
+        <figure
+          key={versiculoTick}
+          className="mx-auto max-w-md pt-6 border-t border-black/[0.06] text-center"
+        >
+          <blockquote className="text-[13px] italic leading-relaxed text-[#6E6E73]">
+            “{versiculo.text}”
+          </blockquote>
+          <figcaption className="mt-1.5 text-[11px] font-medium tracking-wide text-[#86868B]">
+            {versiculo.reference}
+          </figcaption>
+        </figure>
       </div>
     </div>
   )

@@ -3,8 +3,7 @@ import { supabase } from '../services/supabase'
 import { GoogleGenerativeAI } from '@google/generative-ai'
 import imageCompression from 'browser-image-compression'
 import { motion } from 'framer-motion'
-import { Camera, FileText, Image as ImageIcon, Trash2, CheckCircle, PackagePlus, Loader2, Sparkles, DollarSign, Hash, Layers, Barcode, Calendar } from 'lucide-react'
-import LeitorCamera from './LeitorCamera' // Importando o leitor de código
+import { FileText, Trash2, CheckCircle, PackagePlus, Loader2, Sparkles, DollarSign, Hash, Layers, Barcode, Calendar } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
 
@@ -65,12 +64,7 @@ export default function RegistroIALote({ onVoltar }) {
   const [statusIA, setStatusIA] = useState('') 
 
   // Referências
-  const cameraFotoRef = useRef(null)
   const galeriaFotoRef = useRef(null)
-
-  // Estados para o fluxo Bip -> Foto
-  const [cameraBarcodeAtiva, setCameraBarcodeAtiva] = useState(false)
-  const [codigoPendente, setCodigoPendente] = useState(null) // Guarda o código provisoriamente até a foto ser tirada
 
   // Fila e Revisão
   const [filaFotos, setFilaFotos] = useState([]) 
@@ -93,48 +87,13 @@ export default function RegistroIALote({ onVoltar }) {
     carregarEstrutura()
   }, [profile])
 
-  // === PASSO 1.A: SUCESSO NO BIP (Gatilho para a Câmera) ===
-  const handleBarcodeSucesso = async (codigo) => {
-    setCameraBarcodeAtiva(false)
-    setCarregando(true)
-    setStatusIA('Verificando código...')
-
-    try {
-      // Evita bipar algo que já existe
-      const { data: produtoExistente, error } = await supabase.from('produtos')
-        .select('nome')
-        .eq('loja_id', profile.loja_id)
-        .eq('codigo_barras', codigo)
-        .maybeSingle()
-      if (error) throw error
-      if (produtoExistente) {
-        alert(`O produto "${produtoExistente.nome}" já está cadastrado!`)
-        setCarregando(false)
-        return
-      }
-
-      // Guarda o código e abre a câmera automaticamente!
-      setCodigoPendente(codigo)
-      if (cameraFotoRef.current) cameraFotoRef.current.click()
-      
-    } catch (error) {
-      console.error(error)
-    } finally {
-      setCarregando(false)
-      setStatusIA('')
-    }
-  }
-
-  // === PASSO 1.B: ADICIONAR FOTO OU PDF (Com ou Sem Código) ===
+  // === PASSO 1: ADICIONAR PDF OU FOTOS DE DOCUMENTOS ===
   const handleAdicionarFotos = async (event) => {
     const files = Array.from(event.target.files)
-    if (!files.length) {
-      setCodigoPendente(null) // Cancela o código se ele abriu a câmera e desistiu
-      return
-    }
+    if (!files.length) return
 
     setCarregando(true)
-    setStatusIA('Preparando imagem...')
+    setStatusIA('Preparando arquivo...')
 
     try {
       const novasFotos = []
@@ -154,25 +113,23 @@ export default function RegistroIALote({ onVoltar }) {
             useWebWorker: true,
             fileType: 'image/jpeg',
           })
-        
+
         novasFotos.push({
           id: crypto.randomUUID(),
           file: processedFile,
           isPdf,
           mimeType: isPdf ? 'application/pdf' : 'image/jpeg',
           previewUrl: isPdf ? null : URL.createObjectURL(processedFile),
-          codigoBarras: codigoPendente // Associa o código bipado à foto (ou null se foi direto na foto)
+          codigoBarras: null,
         })
       }
-      
-      setFilaFotos(prev => [...prev, ...novasFotos])
+
+      setFilaFotos((prev) => [...prev, ...novasFotos])
     } catch (error) {
-      alert("Erro ao preparar o arquivo: " + error.message)
+      alert('Erro ao preparar o arquivo: ' + error.message)
     } finally {
       setCarregando(false)
       setStatusIA('')
-      setCodigoPendente(null) // Limpa para a próxima leitura
-      if (cameraFotoRef.current) cameraFotoRef.current.value = ''
       if (galeriaFotoRef.current) galeriaFotoRef.current.value = ''
     }
   }
@@ -387,26 +344,31 @@ export default function RegistroIALote({ onVoltar }) {
           <div className="w-16 h-16 bg-blue-50 rounded-2xl flex items-center justify-center text-blue-500 mx-auto mb-4 shadow-inner">
             <Layers size={32} />
           </div>
-          <h2 className="text-2xl font-bold text-gray-800 mb-2">Cadastro em Lote</h2>
-          <p className="text-gray-500 text-sm mb-6">Cadastre múltiplos itens. O fluxo ideal é Bipar o código e fotografar na sequência.</p>
-          
-          <input type="file" accept="image/*" capture="environment" ref={cameraFotoRef} onChange={handleAdicionarFotos} className="hidden" />
-          <input type="file" accept="image/*,application/pdf,.pdf" multiple ref={galeriaFotoRef} onChange={handleAdicionarFotos} className="hidden" />
+          <h2 className="text-2xl font-bold text-gray-800 mb-2">Importar Nota / PDF</h2>
+          <p className="text-gray-500 text-sm mb-6">
+            Selecione arquivos PDF de notas ou imagens de catálogo para cadastrar múltiplos itens em lote.
+          </p>
 
-          {/* NOVOS BOTÕES OTIMIZADOS */}
+          <input
+            type="file"
+            accept="image/*,application/pdf,.pdf"
+            multiple
+            ref={galeriaFotoRef}
+            onChange={handleAdicionarFotos}
+            className="hidden"
+          />
+
           <div className="flex flex-col gap-3 mb-6">
-            <button onClick={() => setCameraBarcodeAtiva(true)} className="w-full py-5 font-bold text-white bg-blue-600 rounded-2xl hover:bg-blue-700 shadow-lg shadow-blue-500/30 transition-transform active:scale-95 flex items-center justify-center gap-2 text-lg">
-              <Barcode size={24} /> Bipar e Fotografar
+            <button
+              type="button"
+              onClick={() => galeriaFotoRef.current?.click()}
+              className="w-full py-4 font-bold text-white bg-[#1D1D1F] rounded-2xl hover:bg-black transition-colors flex items-center justify-center gap-2 text-base"
+            >
+              <FileText size={20} /> Selecionar PDF ou Imagens
             </button>
-            
-            <div className="flex gap-3 mt-2">
-              <button onClick={() => { setCodigoPendente(null); cameraFotoRef.current?.click(); }} className="flex-1 py-3 font-bold text-gray-600 bg-gray-50 rounded-xl hover:bg-gray-100 transition-colors flex items-center justify-center gap-2 border border-gray-200">
-                <Camera size={18} /> Só Foto
-              </button>
-              <button onClick={() => { setCodigoPendente(null); galeriaFotoRef.current?.click(); }} className="flex-1 py-3 font-bold text-gray-600 bg-gray-50 rounded-xl hover:bg-gray-100 transition-colors flex items-center justify-center gap-2 border border-gray-200">
-                <ImageIcon size={18} /> Galeria
-              </button>
-            </div>
+            <p className="text-xs text-gray-400">
+              Para cadastrar um produto avulso bipando e fotografando, use a aba <strong>Cadastrar por Foto</strong> acima.
+            </p>
           </div>
 
           {/* LISTA DA FILA */}
@@ -445,16 +407,10 @@ export default function RegistroIALote({ onVoltar }) {
             </div>
           ) : (
             <div className="py-6 px-4 bg-gray-50 rounded-2xl border border-dashed border-gray-300 text-gray-400 text-sm font-medium">
-              A fila está vazia. Comece a bipar e fotografar.
+              A fila está vazia. Selecione um PDF ou imagens acima.
             </div>
           )}
         </div>
-
-        {cameraBarcodeAtiva && (
-          <div className="fixed inset-0 z-[100] bg-black">
-            <LeitorCamera onSucesso={handleBarcodeSucesso} onFechar={() => setCameraBarcodeAtiva(false)} />
-          </div>
-        )}
       </motion.div>
     )
   }
