@@ -146,10 +146,11 @@ export default function Pdv() {
         .from('produtos')
         .select('*, estoque_lotes(*)')
         .eq('loja_id', profile.loja_id)
+        .eq('ativo', true)
       if (error) throw error
 
       const estoqueProcessado = (data || []).map(p => {
-        const lotesValidos = (p.estoque_lotes || []).filter(l => l.quantidade_atual > 0)
+        const lotesValidos = (p.estoque_lotes || []).filter(l => l.quantidade_atual > 0 && l.status !== 'inativo')
         const estoqueTotal = lotesValidos.reduce((acc, l) => acc + l.quantidade_atual, 0)
         return { ...p, estoqueTotal }
       })

@@ -357,8 +357,15 @@ export default function CaixaHome() {
 
   if (profile?.role === 'dono') {
     return (
-      <div className="min-h-screen bg-[#F5F5F7] flex flex-col items-center py-20 px-4 animate-in fade-in">
+      <div className="min-h-screen bg-[#F5F5F7] flex flex-col items-center py-12 sm:py-16 px-4 animate-in fade-in">
         <div className="w-full max-w-xl">
+          <button
+            type="button"
+            onClick={() => navigate('/inicio')}
+            className="mb-4 text-sm font-semibold text-gray-500 hover:text-gray-900 transition-colors"
+          >
+            ← Voltar ao início
+          </button>
           <div className="flex justify-between items-center mb-8">
             <div>
               <h2 className="text-3xl font-bold text-gray-800">Caixa da loja</h2>
@@ -455,6 +462,10 @@ export default function CaixaHome() {
                   </button>
                 )}
 
+                <button onClick={() => navigate('/inicio')} className="bg-white hover:bg-gray-50 border border-gray-200 text-gray-600 font-semibold py-3 rounded-2xl transition-all text-sm">
+                  ← Voltar ao início
+                </button>
+
                 <button onClick={() => fecharCaixa(sessaoAtiva)} disabled={carregando} className="bg-white hover:bg-red-50 border border-gray-200 hover:border-red-200 text-red-500 hover:text-red-600 font-bold py-4 rounded-2xl transition-all shadow-sm">
                   {carregando ? 'Processando...' : 'Fechar Meu Caixa'}
                 </button>
@@ -469,6 +480,9 @@ export default function CaixaHome() {
                     <LayoutGrid size={20}/> Painel Administrativo
                   </button>
                 )}
+                <button onClick={() => navigate('/inicio')} className="bg-white hover:bg-gray-50 border border-gray-200 text-gray-600 font-semibold py-3 rounded-2xl transition-all text-sm">
+                  ← Voltar ao início
+                </button>
               </>
             )}
             

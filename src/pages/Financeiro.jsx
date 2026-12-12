@@ -102,8 +102,9 @@ export default function Financeiro() {
     setCarregandoRelatorio(true)
     try {
       const { data: produtos, error } = await supabase.from('produtos')
-        .select('preco_venda, estoque_lotes(quantidade_atual, preco_custo)')
+        .select('preco_venda, estoque_lotes(quantidade_atual, preco_custo, status)')
         .eq('loja_id', profile.loja_id)
+        .eq('ativo', true)
       if (error) throw error
 
       let totalCusto = 0
@@ -111,7 +112,7 @@ export default function Financeiro() {
 
       produtos.forEach(prod => {
         (prod.estoque_lotes || []).forEach(lote => {
-          if (lote.quantidade_atual > 0) {
+          if (lote.quantidade_atual > 0 && lote.status !== 'inativo') {
             totalCusto += (lote.quantidade_atual * Number(lote.preco_custo))
             totalVenda += (lote.quantidade_atual * Number(prod.preco_venda))
           }

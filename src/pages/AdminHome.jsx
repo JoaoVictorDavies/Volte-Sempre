@@ -113,6 +113,12 @@ export default function AdminHome() {
 
         {/* Header */}
         <header className="mb-8 px-2">
+          <Link
+            to="/inicio"
+            className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#6E6E73] hover:text-[#1D1D1F] mb-4 transition-colors"
+          >
+            ← Voltar ao início
+          </Link>
           <p className="text-xs font-semibold tracking-widest text-[#86868B] uppercase mb-2">
             VOLTE!SEMPRE · Administração
           </p>
@@ -512,6 +518,41 @@ export default function AdminHome() {
                   </div>
                 </Link>
               )}
+            </div>
+          </section>
+        )}
+
+        {/* ── Aviso amigável quando funcionário não possui módulos administrativos extras ── */}
+        {!isOwner && !mostrarControleGeral && !mostrarCadastroProdutos && !podeEquipe && (
+          <section
+            className="mb-10 rounded-3xl bg-white p-8 border border-black/[0.06]"
+            style={{ boxShadow: '0 2px 20px rgba(0,0,0,0.06)' }}
+          >
+            <h2 className="text-lg font-semibold text-[#1D1D1F]">
+              {mostrarOperacao
+                ? 'Sem módulos administrativos adicionais'
+                : 'Nenhum módulo liberado no momento'}
+            </h2>
+            <p className="mt-2 text-sm leading-relaxed text-[#6E6E73]">
+              {mostrarOperacao
+                ? 'Sua conta está liberada apenas para a operação diária abaixo. Caso precise acessar estoque, financeiro ou cadastro de produtos, peça ao proprietário em Gerenciar Equipe.'
+                : 'Solicite ao proprietário da loja a liberação dos módulos necessários em Gerenciar Equipe.'}
+            </p>
+            <div className="mt-5 flex flex-wrap gap-3">
+              {podePdv && (
+                <Link
+                  to="/caixa"
+                  className="inline-flex items-center gap-2 rounded-2xl bg-[#1D1D1F] px-5 py-3 text-xs font-semibold text-white hover:bg-black transition-colors"
+                >
+                  Ir para Gaveta do Caixa
+                </Link>
+              )}
+              <Link
+                to="/inicio"
+                className="inline-flex items-center gap-2 rounded-2xl border border-black/[0.08] bg-[#F5F5F7] px-5 py-3 text-xs font-semibold text-[#1D1D1F] hover:bg-gray-200/70 transition-colors"
+              >
+                Voltar ao início
+              </Link>
             </div>
           </section>
         )}

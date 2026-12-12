@@ -98,8 +98,6 @@ export function hasAnyAdminPermission(profile) {
 }
 
 export function getDefaultHomeRoute(profile) {
-  if (hasAnyAdminPermission(profile)) return '/admin-home'
-  if (hasPermission(profile, 'pdv')) return '/caixa'
-  if (hasPermission(profile, 'fiado')) return '/fiado'
-  return '/caixa'
+  if (profile?.ativo) return '/inicio'
+  return '/inicio'
 }

@@ -13,6 +13,7 @@ import RequirePermission from './components/RequirePermission'
 import RequireSubscriptionAccess from './components/RequireSubscriptionAccess'
 import AuthCallback from './pages/AuthCallback'
 import BoasVindas from './pages/BoasVindas'
+import Inicio from './pages/Inicio'
 import Home from './pages/Home'
 import Login from './pages/Login'
 import Onboarding from './pages/Onboarding'
@@ -111,9 +112,8 @@ function AppRoutes() {
             </Route>
             <Route element={<RequireSubscriptionAccess />}>
               <Route element={<Layout />}>
-                <Route element={<RequirePermission anyAdmin />}>
-                  <Route path="/admin-home" element={<AdminHome />} />
-                </Route>
+                <Route path="/inicio" element={<Inicio />} />
+                <Route path="/admin-home" element={<AdminHome />} />
                 <Route element={<RequirePermission module="cadastro_produto" />}>
                   <Route path="/cadastro-produto" element={<CadastroProduto />} />
                 </Route>
