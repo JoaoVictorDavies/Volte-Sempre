@@ -2,6 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AuthContext } from './AuthContext'
 import { supabase } from '../services/supabase'
 
+function isMissingColumnError(error, columnName) {
+  if (!error) return false
+  const msg = String(error.message || '').toLowerCase()
+  return error.code === '42703'
+    || error.code === 'PGRST204'
+    || msg.includes(columnName.toLowerCase())
+}
+
 export function AuthProvider({ children }) {
   const [session, setSession] = useState(null)
   const [profile, setProfile] = useState(null)
@@ -11,37 +19,46 @@ export function AuthProvider({ children }) {
   const [profileError, setProfileError] = useState(null)
   const profileRequestId = useRef(0)
   const authRequestId = useRef(0)
+  const subscriptionRequestId = useRef(0)
+  const profileRef = useRef(null)
 
   const refreshSubscriptionStatus = useCallback(async (activeProfile) => {
-    const target = activeProfile || profile
+    const requestId = ++subscriptionRequestId.current
+    const target = activeProfile !== undefined ? activeProfile : profileRef.current
     if (!target?.ativo) {
       setSubscriptionStatus(null)
+      setIsSubscriptionLoading(false)
       return null
     }
     setIsSubscriptionLoading(true)
     try {
       const { data, error } = await supabase.rpc('obter_status_assinatura_loja')
+      if (requestId !== subscriptionRequestId.current) return null
       if (error) {
-        if (error.code === '42883') {
-          setSubscriptionStatus(null)
-          return null
-        }
-        throw error
+        console.warn('Status de assinatura indisponível (fallback liberado):', error.message || error.code)
+        setSubscriptionStatus(null)
+        return null
       }
-      setSubscriptionStatus(data || null)
+      setSubscriptionStatus(data && typeof data === 'object' ? data : null)
       return data || null
     } catch (error) {
       console.warn('Não foi possível consultar o status do plano:', error)
+      if (requestId === subscriptionRequestId.current) {
+        setSubscriptionStatus(null)
+      }
       return null
     } finally {
-      setIsSubscriptionLoading(false)
+      if (requestId === subscriptionRequestId.current) {
+        setIsSubscriptionLoading(false)
+      }
     }
-  }, [profile])
+  }, [])
 
   const loadProfile = useCallback(async (user) => {
     const requestId = ++profileRequestId.current
 
     if (!user) {
+      profileRef.current = null
       setProfile(null)
       setSubscriptionStatus(null)
       setProfileError(null)
@@ -56,7 +73,7 @@ export function AuthProvider({ children }) {
       .maybeSingle()
 
     // Fallback seguro caso a migration de permissões ainda não tenha sido aplicada
-    if (result.error && result.error.code === '42703') {
+    if (result.error && isMissingColumnError(result.error, 'permissoes')) {
       result = await supabase
         .from('usuarios')
         .select('id, loja_id, nome, email, role, ativo')
@@ -67,6 +84,7 @@ export function AuthProvider({ children }) {
     if (requestId !== profileRequestId.current) return null
 
     if (result.error) {
+      profileRef.current = null
       setProfile(null)
       setSubscriptionStatus(null)
       setProfileError(result.error)
@@ -74,10 +92,12 @@ export function AuthProvider({ children }) {
     }
 
     const loadedProfile = result.data || null
+    profileRef.current = loadedProfile
     setProfile(loadedProfile)
     if (loadedProfile?.ativo) {
       void refreshSubscriptionStatus(loadedProfile)
     } else {
+      subscriptionRequestId.current += 1
       setSubscriptionStatus(null)
     }
     return loadedProfile
@@ -90,46 +110,57 @@ export function AuthProvider({ children }) {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!active || event === 'INITIAL_SESSION') return
-      const requestId = ++authRequestId.current
       setSession(nextSession)
+
       if (!nextSession) {
+        authRequestId.current += 1
         profileRequestId.current += 1
+        subscriptionRequestId.current += 1
+        profileRef.current = null
         setProfile(null)
         setSubscriptionStatus(null)
         setProfileError(null)
         setIsLoading(false)
-      } else {
-        setIsLoading(true)
-        setProfile(null)
-        Promise.resolve()
-          .then(() => loadProfile(nextSession.user))
-          .catch((error) => {
-            if (active) setProfileError(error)
-          })
-          .finally(() => {
-            if (active && authRequestId.current === requestId) setIsLoading(false)
-          })
+        return
       }
-    })
 
-    supabase.auth.getSession().then(async ({ data, error }) => {
-      if (!active) return
-      if (error) {
-        setProfileError(error)
-        setIsLoading(false)
+      if (event === 'TOKEN_REFRESHED' && profileRef.current?.id === nextSession.user.id) {
         return
       }
 
       const requestId = ++authRequestId.current
-      setSession(data.session)
       setIsLoading(true)
-      await loadProfile(data.session?.user ?? null)
-      if (active && authRequestId.current === requestId) setIsLoading(false)
-    }).catch((error) => {
-      if (!active) return
-      setProfileError(error)
-      setIsLoading(false)
+      Promise.resolve()
+        .then(() => loadProfile(nextSession.user))
+        .catch((error) => {
+          if (active && authRequestId.current === requestId) setProfileError(error)
+        })
+        .finally(() => {
+          if (active && authRequestId.current === requestId) setIsLoading(false)
+        })
     })
+
+    const initialRequestId = ++authRequestId.current
+    supabase.auth.getSession()
+      .then(async ({ data, error }) => {
+        if (!active || authRequestId.current !== initialRequestId) return
+        if (error) {
+          setProfileError(error)
+          return
+        }
+        setSession(data.session)
+        await loadProfile(data.session?.user ?? null)
+      })
+      .catch((error) => {
+        if (active && authRequestId.current === initialRequestId) {
+          setProfileError(error)
+        }
+      })
+      .finally(() => {
+        if (active && authRequestId.current === initialRequestId) {
+          setIsLoading(false)
+        }
+      })
 
     return () => {
       active = false
