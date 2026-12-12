@@ -132,6 +132,7 @@ export default function Planos() {
   const [planoSelecionado, setPlanoSelecionado] = useState('essencial')
   const [metodoSelecionado, setMetodoSelecionado] = useState('PIX_AUTOMATICO')
   const [processando, setProcessando] = useState(false)
+  const [aguardandoConfirmacao, setAguardandoConfirmacao] = useState(false)
   const [reloadNonce, setReloadNonce] = useState(0)
 
   const [pagador, setPagador] = useState({
@@ -189,12 +190,14 @@ export default function Planos() {
         }
 
         if (data.ativado) {
+          setAguardandoConfirmacao(false)
           setSucessoMsg('Pagamento confirmado no Asaas! Seu plano foi ativado com sucesso.')
           setAvisoSync('')
           setPixCheckout(null)
           setCheckoutUrl('')
           await refreshSubscriptionStatus()
         } else if (st?.acesso_liberado) {
+          if (!st?.asaas_pending_subscription_id) setAguardandoConfirmacao(false)
           void refreshSubscriptionStatus()
         }
       } catch (error) {
@@ -209,7 +212,8 @@ export default function Planos() {
   }, [reloadNonce, refreshSubscriptionStatus])
 
   const deveMonitorarPagamento = Boolean(
-    pixCheckout
+    aguardandoConfirmacao
+    || pixCheckout
     || checkoutUrl
     || statusLoja?.asaas_pending_subscription_id,
   )
@@ -244,6 +248,7 @@ export default function Planos() {
         )
 
         if (ativouAgora) {
+          setAguardandoConfirmacao(false)
           setPixCheckout(null)
           setCheckoutUrl('')
           setAvisoSync('')
@@ -310,6 +315,7 @@ export default function Planos() {
       )
 
       if (ativouAgora) {
+        setAguardandoConfirmacao(false)
         setPixCheckout(null)
         setCheckoutUrl('')
         setSucessoMsg('Pagamento confirmado no Asaas! Seu plano foi ativado e o acesso está liberado.')
@@ -407,6 +413,12 @@ export default function Planos() {
     }
 
     if (metodoSelecionado === 'CREDIT_CARD') {
+      const telefoneDigits = limparDigitos(pagador.telefone)
+      if (telefoneDigits.length < 10 || telefoneDigits.length > 11) {
+        setErro('Informe um WhatsApp/telefone com DDD (10 ou 11 dígitos) para pagamentos no cartão de crédito.')
+        return
+      }
+
       const holderName = String(cartao.holderName || nomePagador).trim()
       const cardNumber = limparDigitos(cartao.number)
       const expiryMonth = limparDigitos(cartao.expiryMonth).padStart(2, '0')
@@ -460,6 +472,7 @@ export default function Planos() {
       if (Array.isArray(data.faturas)) setFaturas(data.faturas)
 
       if (data.ativado) {
+        setAguardandoConfirmacao(false)
         setPixCheckout(null)
         setCheckoutUrl('')
         setSucessoMsg('Pagamento aprovado e assinatura ativada imediatamente!')
@@ -468,6 +481,7 @@ export default function Planos() {
         }
         await refreshSubscriptionStatus()
       } else if (metodoSelecionado === 'PIX_AUTOMATICO') {
+        setAguardandoConfirmacao(true)
         const nextCheckoutUrl = data.checkout_url || ''
         setCheckoutUrl(nextCheckoutUrl)
         if (data.pix_qr_code_base64 || data.pix_copia_cola) {
@@ -491,6 +505,7 @@ export default function Planos() {
           )
         }
       } else {
+        setAguardandoConfirmacao(true)
         setPixCheckout(null)
         setCheckoutUrl(data.checkout_url || '')
         setSucessoMsg(
@@ -1035,9 +1050,12 @@ export default function Planos() {
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">WhatsApp / Telefone</label>
+                    <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">
+                      WhatsApp / Telefone {metodoSelecionado === 'CREDIT_CARD' ? '(obrigatório no cartão)' : ''}
+                    </label>
                     <input
                       type="text"
+                      required={metodoSelecionado === 'CREDIT_CARD'}
                       placeholder="DDD + Número"
                       value={pagador.telefone}
                       onChange={(e) => setPagador({ ...pagador, telefone: e.target.value })}
