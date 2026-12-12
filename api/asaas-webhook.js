@@ -5,6 +5,35 @@ const PLAN_VALUES = {
   escala: 497.9,
 }
 
+const PAID_EVENTS = new Set(['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'])
+const DESTRUCTIVE_EVENTS = new Set([
+  'SUBSCRIPTION_DELETED',
+  'SUBSCRIPTION_INACTIVATED',
+  'PAYMENT_OVERDUE',
+  'PAYMENT_REFUNDED',
+  'PAYMENT_DELETED',
+])
+
+function getAsaasBaseUrl(env) {
+  if (env.ASAAS_API_URL) return String(env.ASAAS_API_URL).replace(/\/+$/, '')
+  return String(env.ASAAS_ENVIRONMENT || 'production').toLowerCase() === 'sandbox'
+    ? 'https://api-sandbox.asaas.com/v3'
+    : 'https://api.asaas.com/v3'
+}
+
+async function cancelAsaasSubscription({ env, subscriptionId }) {
+  const apiKey = env.ASAAS_API_KEY
+  if (!apiKey || !subscriptionId) return
+  const baseUrl = getAsaasBaseUrl(env)
+  await fetch(`${baseUrl}/subscriptions/${subscriptionId}`, {
+    method: 'DELETE',
+    headers: {
+      'Content-Type': 'application/json',
+      access_token: apiKey,
+    },
+  }).catch(() => null)
+}
+
 function parseExternalReference(ref) {
   if (!ref || typeof ref !== 'string') return {}
   const trimmed = ref.trim()
@@ -36,7 +65,7 @@ export default async function handler(req, res) {
   }
 
   const env = globalThis.process?.env || {}
-  const webhookToken = env.ASAAS_WEBHOOK_TOKEN
+  const webhookToken = String(env.ASAAS_WEBHOOK_TOKEN || '').trim()
   const supabaseUrl = env.VITE_SUPABASE_URL
   const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY
 
@@ -44,7 +73,7 @@ export default async function handler(req, res) {
     return res.status(500).json({ error: 'Configuração de webhook Asaas incompleta.' })
   }
 
-  const receivedToken = req.headers['asaas-access-token']
+  const receivedToken = String(req.headers['asaas-access-token'] || '').trim()
   if (!receivedToken || receivedToken !== webhookToken) {
     return res.status(401).json({ error: 'Token de webhook inválido.' })
   }
@@ -104,13 +133,67 @@ export default async function handler(req, res) {
     }
 
     const now = new Date()
-    const planoCodigo = refData.plano_codigo || assinatura.plano_codigo || 'essencial'
+    const hasExtendedColumns = Object.prototype.hasOwnProperty.call(
+      assinatura,
+      'asaas_pending_subscription_id',
+    )
+    const isOldOrDifferentSubscription = Boolean(
+      subscriptionId
+      && assinatura.asaas_subscription_id
+      && subscriptionId !== assinatura.asaas_subscription_id,
+    )
+    const isPendingUpsellSubscription = Boolean(
+      hasExtendedColumns
+      && subscriptionId
+      && assinatura.asaas_pending_subscription_id
+      && subscriptionId === assinatura.asaas_pending_subscription_id,
+    )
+
+    // Blindagem crítica: nunca deixar SUBSCRIPTION_DELETED/INACTIVATED de uma assinatura antiga
+    // sobrescrever ou cancelar a assinatura atual ou ativa da loja.
+    if (DESTRUCTIVE_EVENTS.has(event) && isOldOrDifferentSubscription) {
+      if (isPendingUpsellSubscription) {
+        const { error: clearPendingError } = await supabaseAdmin
+          .from('assinaturas_loja')
+          .update({
+            asaas_pending_subscription_id: null,
+            asaas_pending_plano_codigo: null,
+            asaas_pending_metodo_pagamento: null,
+            asaas_pending_payment_id: null,
+            asaas_checkout_url: null,
+            ultimo_evento_asaas: event,
+            atualizado_em: now.toISOString(),
+          })
+          .eq('loja_id', assinatura.loja_id)
+        if (clearPendingError) throw clearPendingError
+        return res.status(200).json({ received: true, pending_cleared: true })
+      }
+
+      return res.status(200).json({
+        received: true,
+        ignored: 'Evento destrutivo de assinatura anterior ignorado',
+      })
+    }
+
+    const valorPago = Number(payment?.value || 0)
+    const planoCodigo = refData.plano_codigo
+      || (isPendingUpsellSubscription ? assinatura.asaas_pending_plano_codigo : null)
+      || (valorPago >= 400 ? 'escala' : null)
+      || assinatura.plano_codigo
+      || 'essencial'
+
     const metodoPagamento = refData.metodo_pagamento
+      || (isPendingUpsellSubscription ? assinatura.asaas_pending_metodo_pagamento : null)
+      || (payment?.billingType === 'CREDIT_CARD'
+        ? 'CREDIT_CARD'
+        : payment?.billingType === 'PIX'
+          ? 'PIX_AUTOMATICO'
+          : null)
       || assinatura.metodo_pagamento
-      || (payment?.billingType === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'PIX_AUTOMATICO')
+      || 'PIX_AUTOMATICO'
 
     if (payment?.id) {
-      const paid = event === 'PAYMENT_CONFIRMED' || event === 'PAYMENT_RECEIVED'
+      const paid = PAID_EVENTS.has(event)
       const { error: faturaError } = await supabaseAdmin.from('assinaturas_faturas').upsert({
         loja_id: assinatura.loja_id,
         asaas_payment_id: payment.id,
@@ -129,8 +212,19 @@ export default async function handler(req, res) {
     }
 
     let updatePayload = null
-    if (event === 'PAYMENT_CONFIRMED' || event === 'PAYMENT_RECEIVED') {
-      const cycleEnd = new Date(now.getTime() + 30 * 86400000)
+    if (PAID_EVENTS.has(event)) {
+      // Se um pagamento de upsell/nova assinatura foi confirmado e havia outra assinatura anterior no Asaas,
+      // cancela a antiga no Asaas para impedir cobrança dupla.
+      if (isOldOrDifferentSubscription && assinatura.asaas_subscription_id) {
+        await cancelAsaasSubscription({
+          env,
+          subscriptionId: assinatura.asaas_subscription_id,
+        })
+      }
+
+      const paidAtIso = toIsoOrNow(payment?.paymentDate || payment?.confirmedDate, now)
+      const cycleEnd = new Date(new Date(paidAtIso).getTime() + 30 * 86400000)
+
       updatePayload = {
         status: 'ativa',
         plano_codigo: planoCodigo,
@@ -138,12 +232,21 @@ export default async function handler(req, res) {
         valor_mensal: PLAN_VALUES[planoCodigo] || assinatura.valor_mensal,
         asaas_subscription_id: subscriptionId || assinatura.asaas_subscription_id || null,
         asaas_customer_id: customerId || assinatura.asaas_customer_id || null,
+        asaas_checkout_url: null,
         inadimplente_desde: null,
-        ciclo_atual_inicio: now.toISOString(),
+        ciclo_atual_inicio: paidAtIso,
         ciclo_atual_fim: cycleEnd.toISOString(),
         excedente_estoque_desde: planoCodigo === 'escala' ? null : assinatura.excedente_estoque_desde,
         ultimo_evento_asaas: event,
         atualizado_em: now.toISOString(),
+        ...(hasExtendedColumns
+          ? {
+            asaas_pending_subscription_id: null,
+            asaas_pending_plano_codigo: null,
+            asaas_pending_metodo_pagamento: null,
+            asaas_pending_payment_id: null,
+          }
+          : {}),
       }
     } else if (event === 'PAYMENT_OVERDUE') {
       updatePayload = {
@@ -159,21 +262,24 @@ export default async function handler(req, res) {
     ) {
       updatePayload = {
         status: event === 'PAYMENT_REFUNDED' ? 'suspensa' : 'cancelada',
+        asaas_checkout_url: null,
         ultimo_evento_asaas: event,
         atualizado_em: now.toISOString(),
       }
-    } else {
+    } else if (!isOldOrDifferentSubscription) {
       updatePayload = {
         ultimo_evento_asaas: event,
         atualizado_em: now.toISOString(),
       }
     }
 
-    const { error: updateError } = await supabaseAdmin
-      .from('assinaturas_loja')
-      .update(updatePayload)
-      .eq('loja_id', assinatura.loja_id)
-    if (updateError) throw updateError
+    if (updatePayload) {
+      const { error: updateError } = await supabaseAdmin
+        .from('assinaturas_loja')
+        .update(updatePayload)
+        .eq('loja_id', assinatura.loja_id)
+      if (updateError) throw updateError
+    }
 
     return res.status(200).json({ received: true })
   } catch (error) {

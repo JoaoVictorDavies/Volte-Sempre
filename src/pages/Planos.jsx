@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
-  AlertTriangle, ArrowLeft, Check, CheckCircle2, CreditCard, ExternalLink,
-  FileText, Loader2, Lock, QrCode, RefreshCw, ShieldCheck, Sparkles,
+  AlertTriangle, ArrowLeft, Check, CheckCircle2, Copy, CreditCard, ExternalLink,
+  FileText, Loader2, Lock, QrCode, RefreshCw, ShieldCheck, Sparkles, TrendingUp,
 } from 'lucide-react'
 import { supabase } from '../services/supabase'
 import { useAuth } from '../context/useAuth'
@@ -64,11 +64,24 @@ function validarEmail(valor) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(valor || '').trim())
 }
 
+function formatarDataBr(isoString) {
+  if (!isoString) return ''
+  const parsed = new Date(isoString)
+  if (Number.isNaN(parsed.getTime())) return ''
+  return parsed.toLocaleString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
 async function fetchAssinaturaPayload() {
   const { data: { session } } = await supabase.auth.getSession()
   if (!session?.access_token) throw new Error('Sessão expirada.')
 
-  const response = await fetch('/api/asaas-assinatura', {
+  const response = await fetch('/api/asaas-assinatura?sync=1', {
     method: 'GET',
     headers: { Authorization: `Bearer ${session.access_token}` },
   })
@@ -77,19 +90,44 @@ async function fetchAssinaturaPayload() {
   return data
 }
 
+async function postSyncAssinatura() {
+  const { data: { session } } = await supabase.auth.getSession()
+  if (!session?.access_token) throw new Error('Sessão expirada.')
+
+  const response = await fetch('/api/asaas-assinatura', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${session.access_token}`,
+    },
+    body: JSON.stringify({ action: 'sync' }),
+  })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(data?.error || 'Não foi possível verificar o pagamento no Asaas.')
+  return data
+}
+
 export default function Planos() {
   const navigate = useNavigate()
   const { profile, refreshSubscriptionStatus } = useAuth()
   const pagamentoSectionRef = useRef(null)
+  const pixSectionRef = useRef(null)
+  const submittingRef = useRef(false)
+  const syncingRef = useRef(false)
+  const lastSyncAtRef = useRef(0)
 
   const [carregando, setCarregando] = useState(true)
+  const [sincronizando, setSincronizando] = useState(false)
   const [statusLoja, setStatusLoja] = useState(null)
   const [faturas, setFaturas] = useState([])
   const [asaasConfigurado, setAsaasConfigurado] = useState(false)
   const [ambienteAsaas, setAmbienteAsaas] = useState('production')
   const [erro, setErro] = useState('')
   const [sucessoMsg, setSucessoMsg] = useState('')
+  const [avisoSync, setAvisoSync] = useState('')
   const [checkoutUrl, setCheckoutUrl] = useState('')
+  const [pixCheckout, setPixCheckout] = useState(null)
+  const [copiadoPix, setCopiadoPix] = useState(false)
 
   const [planoSelecionado, setPlanoSelecionado] = useState('essencial')
   const [metodoSelecionado, setMetodoSelecionado] = useState('PIX_AUTOMATICO')
@@ -112,6 +150,7 @@ export default function Planos() {
     addressNumber: '',
   })
 
+  // 1. Carregamento inicial com sincronização ativa no Asaas
   useEffect(() => {
     let cancelado = false
     void Promise.resolve().then(async () => {
@@ -121,18 +160,42 @@ export default function Planos() {
         const data = await fetchAssinaturaPayload()
         if (cancelado) return
 
-        setStatusLoja(data.status)
+        const st = data.status || null
+        setStatusLoja(st)
         setFaturas(data.faturas || [])
         setAsaasConfigurado(Boolean(data.asaas_configurado))
         setAmbienteAsaas(data.ambiente || 'production')
-        if (data.status?.asaas_checkout_url) {
-          setCheckoutUrl(data.status.asaas_checkout_url)
+
+        if (data.pix_pendente) {
+          setPixCheckout(data.pix_pendente)
+          if (data.pix_pendente.checkout_url) {
+            setCheckoutUrl(data.pix_pendente.checkout_url)
+          }
+        } else {
+          setPixCheckout(null)
+          setCheckoutUrl(st?.asaas_checkout_url || '')
         }
-        if (data.status?.plano_codigo) {
-          setPlanoSelecionado(data.status.plano_codigo)
+
+        if (st?.status === 'ativa' && st?.plano_codigo === 'essencial') {
+          setPlanoSelecionado('escala')
+        } else if (st?.plano_codigo) {
+          setPlanoSelecionado(st.plano_codigo)
         }
-        if (data.status?.metodo_pagamento) {
-          setMetodoSelecionado(data.status.metodo_pagamento)
+
+        if (st?.asaas_pending_metodo_pagamento) {
+          setMetodoSelecionado(st.asaas_pending_metodo_pagamento)
+        } else if (st?.metodo_pagamento) {
+          setMetodoSelecionado(st.metodo_pagamento)
+        }
+
+        if (data.ativado) {
+          setSucessoMsg('Pagamento confirmado no Asaas! Seu plano foi ativado com sucesso.')
+          setAvisoSync('')
+          setPixCheckout(null)
+          setCheckoutUrl('')
+          await refreshSubscriptionStatus()
+        } else if (st?.acesso_liberado) {
+          void refreshSubscriptionStatus()
         }
       } catch (error) {
         if (!cancelado) setErro(error.message)
@@ -143,22 +206,190 @@ export default function Planos() {
     return () => {
       cancelado = true
     }
-  }, [reloadNonce])
+  }, [reloadNonce, refreshSubscriptionStatus])
+
+  const deveMonitorarPagamento = Boolean(
+    pixCheckout
+    || checkoutUrl
+    || statusLoja?.asaas_pending_subscription_id,
+  )
+
+  // 2. Polling automático (4.5s) e checagem ao retornar foco para a aba enquanto aguarda pagamento
+  useEffect(() => {
+    if (!deveMonitorarPagamento) return undefined
+
+    let cancelado = false
+    const executarVerificacaoSilenciosa = async () => {
+      const agora = Date.now()
+      if (
+        cancelado
+        || document.hidden
+        || syncingRef.current
+        || submittingRef.current
+        || agora - lastSyncAtRef.current < 3500
+      ) {
+        return
+      }
+      syncingRef.current = true
+      lastSyncAtRef.current = agora
+      try {
+        const data = await postSyncAssinatura()
+        if (cancelado) return
+        if (data.status) setStatusLoja(data.status)
+        if (Array.isArray(data.faturas)) setFaturas(data.faturas)
+
+        const ativouAgora = Boolean(
+          data.ativado
+          || (data.status?.status === 'ativa' && !data.status?.asaas_pending_subscription_id),
+        )
+
+        if (ativouAgora) {
+          setPixCheckout(null)
+          setCheckoutUrl('')
+          setAvisoSync('')
+          setSucessoMsg('Pagamento confirmado! Seu plano foi ativado e todo o acesso da loja já está liberado.')
+          if (data.status?.plano_codigo === 'essencial') {
+            setPlanoSelecionado('escala')
+          }
+          await refreshSubscriptionStatus()
+        } else if (data.pix_pendente) {
+          setPixCheckout(data.pix_pendente)
+          if (data.pix_pendente.checkout_url) {
+            setCheckoutUrl(data.pix_pendente.checkout_url)
+          }
+        }
+      } catch {
+        // Falhas silenciosas de rede no polling não devem interromper a tela
+      } finally {
+        syncingRef.current = false
+      }
+    }
+
+    const intervalId = window.setInterval(() => {
+      void executarVerificacaoSilenciosa()
+    }, 4500)
+
+    const onWindowFocus = () => {
+      void executarVerificacaoSilenciosa()
+    }
+    const onVisibilityChange = () => {
+      if (!document.hidden) void executarVerificacaoSilenciosa()
+    }
+
+    window.addEventListener('focus', onWindowFocus)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+
+    return () => {
+      cancelado = true
+      window.clearInterval(intervalId)
+      window.removeEventListener('focus', onWindowFocus)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [deveMonitorarPagamento, refreshSubscriptionStatus])
 
   const carregarDados = () => {
     setReloadNonce((prev) => prev + 1)
   }
 
+  const verificarPagamentoManual = async () => {
+    if (syncingRef.current) return
+    syncingRef.current = true
+    lastSyncAtRef.current = Date.now()
+    setSincronizando(true)
+    setErro('')
+    setAvisoSync('')
+    try {
+      const data = await postSyncAssinatura()
+      const st = data.status || null
+      if (st) setStatusLoja(st)
+      if (Array.isArray(data.faturas)) setFaturas(data.faturas)
+
+      const ativouAgora = Boolean(
+        data.ativado
+        || (st?.status === 'ativa' && !st?.asaas_pending_subscription_id),
+      )
+
+      if (ativouAgora) {
+        setPixCheckout(null)
+        setCheckoutUrl('')
+        setSucessoMsg('Pagamento confirmado no Asaas! Seu plano foi ativado e o acesso está liberado.')
+        if (st?.plano_codigo === 'essencial') {
+          setPlanoSelecionado('escala')
+        }
+        await refreshSubscriptionStatus()
+      } else {
+        if (data.pix_pendente) {
+          setPixCheckout(data.pix_pendente)
+          if (data.pix_pendente.checkout_url) setCheckoutUrl(data.pix_pendente.checkout_url)
+        }
+        setAvisoSync(
+          'O pagamento ainda consta como aguardando compensação no Asaas. Assim que for confirmado, o plano será ativado automaticamente.',
+        )
+      }
+    } catch (error) {
+      setErro(error.message)
+    } finally {
+      syncingRef.current = false
+      setSincronizando(false)
+    }
+  }
+
+  const assinaturaAtiva = statusLoja?.status === 'ativa'
+  const planoAtivo = assinaturaAtiva ? statusLoja?.plano_codigo : null
+  const upsellPendente = Boolean(statusLoja?.asaas_pending_subscription_id)
+  const temPendenciaPagamento = Boolean(
+    pixCheckout
+    || checkoutUrl
+    || upsellPendente
+    || statusLoja?.acesso_liberado === false
+    || statusLoja?.status === 'janela_inicial',
+  )
+
+  const ehPlanoAtual = (codigo) => Boolean(assinaturaAtiva && planoAtivo === codigo)
+  const podeContratarPlano = (codigo) => !assinaturaAtiva || (planoAtivo === 'essencial' && codigo === 'escala')
+
   const selecionarPlano = (codigo) => {
+    if (!podeContratarPlano(codigo)) return
     setPlanoSelecionado(codigo)
     setErro('')
     pagamentoSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 
+  const selecionarMetodoPagamento = (codigoMetodo) => {
+    setMetodoSelecionado(codigoMetodo)
+    setErro('')
+    if (codigoMetodo === 'CREDIT_CARD' && pixCheckout) {
+      setAvisoSync(
+        'Você alterou para Cartão de Crédito. Ao confirmar abaixo, o Pix pendente anterior será cancelado automaticamente.',
+      )
+    } else {
+      setAvisoSync('')
+    }
+  }
+
+  const copiarPixCopiaECola = async () => {
+    if (!pixCheckout?.pix_copia_cola) return
+    try {
+      await navigator.clipboard.writeText(pixCheckout.pix_copia_cola)
+      setCopiadoPix(true)
+      window.setTimeout(() => setCopiadoPix(false), 2500)
+    } catch {
+      setErro('Não foi possível copiar automaticamente. Selecione e copie o código Pix manualmente.')
+    }
+  }
+
   const ativarAssinatura = async (event) => {
     event.preventDefault()
+    if (submittingRef.current) return
+
+    if (!podeContratarPlano(planoSelecionado)) {
+      setErro('Este plano já está ativo na sua loja. Apenas upgrade de plano está disponível.')
+      return
+    }
+
     setErro('')
     setSucessoMsg('')
+    setAvisoSync('')
 
     const nomePagador = String(pagador.nome || '').trim()
     const emailPagador = String(pagador.email || '').trim()
@@ -203,6 +434,7 @@ export default function Planos() {
       }
     }
 
+    submittingRef.current = true
     setProcessando(true)
     try {
       const { data: { session } } = await supabase.auth.getSession()
@@ -224,18 +456,51 @@ export default function Planos() {
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data?.error || 'Não foi possível criar a assinatura.')
 
-      if (data.checkout_url) setCheckoutUrl(data.checkout_url)
       if (data.status) setStatusLoja(data.status)
-      await refreshSubscriptionStatus()
-      carregarDados()
-      setSucessoMsg(
-        metodoSelecionado === 'PIX_AUTOMATICO'
-          ? 'Assinatura recorrente criada! Autorize o Pix Automático no link gerado abaixo para ativar imediatamente.'
-          : 'Assinatura recorrente configurada no cartão de crédito!',
-      )
+      if (Array.isArray(data.faturas)) setFaturas(data.faturas)
+
+      if (data.ativado) {
+        setPixCheckout(null)
+        setCheckoutUrl('')
+        setSucessoMsg('Pagamento aprovado e assinatura ativada imediatamente!')
+        if (data.status?.plano_codigo === 'essencial') {
+          setPlanoSelecionado('escala')
+        }
+        await refreshSubscriptionStatus()
+      } else if (metodoSelecionado === 'PIX_AUTOMATICO') {
+        const nextCheckoutUrl = data.checkout_url || ''
+        setCheckoutUrl(nextCheckoutUrl)
+        if (data.pix_qr_code_base64 || data.pix_copia_cola) {
+          setPixCheckout({
+            payment_id: data.payment_id || null,
+            subscription_id: data.subscription_id || null,
+            plano_codigo: planoSelecionado,
+            checkout_url: nextCheckoutUrl || null,
+            pix_qr_code_base64: data.pix_qr_code_base64 || null,
+            pix_copia_cola: data.pix_copia_cola || null,
+            pix_expiracao: data.pix_expiracao || null,
+          })
+          setSucessoMsg('QR Code Pix gerado! Escaneie abaixo ou copie o código Pix Copia e Cola para ativar na hora.')
+          window.setTimeout(() => {
+            pixSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+          }, 120)
+        } else {
+          setPixCheckout(null)
+          setSucessoMsg(
+            'Assinatura recorrente criada! Autorize o Pix no link gerado abaixo — a ativação será detectada automaticamente.',
+          )
+        }
+      } else {
+        setPixCheckout(null)
+        setCheckoutUrl(data.checkout_url || '')
+        setSucessoMsg(
+          'Cobrança enviada no cartão! Estamos aguardando a confirmação automática do Asaas — você também pode clicar em "Já paguei / Verificar pagamento".',
+        )
+      }
     } catch (error) {
       setErro(error.message)
     } finally {
+      submittingRef.current = false
       setProcessando(false)
     }
   }
@@ -246,6 +511,13 @@ export default function Planos() {
   const tokensLimite = statusLoja?.tokens_limite ? Number(statusLoja.tokens_limite) : null
   const percentualTokens = tokensLimite ? Math.min(100, Math.round((tokensConsumidos / tokensLimite) * 100)) : 0
   const percentualEstoque = Math.min(100, Math.round((valorEstoque / 200000) * 100))
+  const planoForm = PLANS[planoSelecionado] || PLANS.essencial
+
+  const qrImageSrc = pixCheckout?.pix_qr_code_base64
+    ? (pixCheckout.pix_qr_code_base64.startsWith('data:')
+      ? pixCheckout.pix_qr_code_base64
+      : `data:image/png;base64,${pixCheckout.pix_qr_code_base64}`)
+    : ''
 
   return (
     <div className="min-h-screen bg-[#F5F5F7] px-4 py-8 sm:py-12">
@@ -276,14 +548,35 @@ export default function Planos() {
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={carregarDados}
-            disabled={carregando}
-            className="self-start sm:self-auto inline-flex items-center gap-2 rounded-xl bg-white border border-black/[0.08] px-4 py-2.5 text-xs font-semibold text-[#1D1D1F] hover:bg-gray-50 transition-colors"
-          >
-            <RefreshCw size={14} className={carregando ? 'animate-spin' : ''} /> Atualizar Status
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            {temPendenciaPagamento && asaasConfigurado && (
+              <button
+                type="button"
+                onClick={() => void verificarPagamentoManual()}
+                disabled={sincronizando}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#1D1D1F] hover:bg-black text-white px-4 py-2.5 text-xs font-semibold transition-colors disabled:opacity-60"
+              >
+                {sincronizando ? (
+                  <>
+                    <Loader2 size={14} className="animate-spin" /> Verificando pagamento...
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 size={14} /> Já paguei / Verificar pagamento
+                  </>
+                )}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={carregarDados}
+              disabled={carregando}
+              className="inline-flex items-center gap-2 rounded-xl bg-white border border-black/[0.08] px-4 py-2.5 text-xs font-semibold text-[#1D1D1F] hover:bg-gray-50 transition-colors"
+            >
+              <RefreshCw size={14} className={carregando ? 'animate-spin' : ''} /> Atualizar Status
+            </button>
+          </div>
         </header>
 
         {erro && (
@@ -293,13 +586,20 @@ export default function Planos() {
           </div>
         )}
 
+        {avisoSync && (
+          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 flex items-start gap-2.5">
+            <AlertTriangle size={18} className="shrink-0 mt-0.5" />
+            <span>{avisoSync}</span>
+          </div>
+        )}
+
         {sucessoMsg && (
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-2.5">
               <CheckCircle2 size={18} className="shrink-0 mt-0.5" />
               <span>{sucessoMsg}</span>
             </div>
-            {checkoutUrl && (
+            {checkoutUrl && !pixCheckout && (
               <a
                 href={checkoutUrl}
                 target="_blank"
@@ -314,22 +614,42 @@ export default function Planos() {
 
         {/* AVISOS DE BLOQUEIO, JANELA INICIAL (5H), CARÊNCIA (3 DIAS) E UPGRADE (7 DIAS) */}
         {statusLoja?.acesso_liberado === false && (
-          <div className="rounded-3xl border border-rose-300 bg-rose-50 p-6 shadow-sm">
-            <p className="text-xs font-bold uppercase tracking-wider text-rose-700">
-              Acesso Operacional Pausado
-            </p>
-            <h2 className="text-lg font-bold text-rose-950 mt-1">
-              {statusLoja.motivo_bloqueio === 'janela_inicial_expirada'
-                ? 'O período inicial de ativação (5h) foi encerrado.'
-                : statusLoja.motivo_bloqueio === 'limite_estoque_excedido'
-                  ? 'Prazo de 7 dias encerrado: seu estoque ativo ultrapassou R$ 200.000,00 no Plano Essencial.'
-                  : statusLoja.motivo_bloqueio === 'inadimplencia_bloqueada'
-                    ? 'A carência de 3 dias por pendência de pagamento foi encerrada.'
-                    : 'Assinatura sem ciclo ativo no momento.'}
-            </h2>
-            <p className="text-sm text-rose-900 mt-1">
-              Escolha um plano e ative a recorrência via Pix Automático ou Cartão de Crédito abaixo para liberar imediatamente toda a operação da loja.
-            </p>
+          <div className="rounded-3xl border border-rose-300 bg-rose-50 p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-rose-700">
+                Acesso Operacional Pausado
+              </p>
+              <h2 className="text-lg font-bold text-rose-950 mt-1">
+                {statusLoja.motivo_bloqueio === 'janela_inicial_expirada'
+                  ? 'O período inicial de ativação (5h) foi encerrado.'
+                  : statusLoja.motivo_bloqueio === 'limite_estoque_excedido'
+                    ? 'Prazo de 7 dias encerrado: seu estoque ativo ultrapassou R$ 200.000,00 no Plano Essencial.'
+                    : statusLoja.motivo_bloqueio === 'inadimplencia_bloqueada'
+                      ? 'A carência de 3 dias por pendência de pagamento foi encerrada.'
+                      : 'Assinatura sem ciclo ativo no momento.'}
+              </h2>
+              <p className="text-sm text-rose-900 mt-1">
+                Escolha um plano e ative a recorrência via Pix Automático ou Cartão de Crédito abaixo. Se já realizou o pagamento, clique para verificar agora.
+              </p>
+            </div>
+            {asaasConfigurado && (
+              <button
+                type="button"
+                onClick={() => void verificarPagamentoManual()}
+                disabled={sincronizando}
+                className="shrink-0 inline-flex items-center justify-center gap-2 rounded-2xl bg-rose-900 hover:bg-rose-950 text-white px-4 py-3 text-xs font-semibold transition-colors disabled:opacity-60"
+              >
+                {sincronizando ? (
+                  <>
+                    <Loader2 size={14} className="animate-spin" /> Sincronizando...
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw size={14} /> Verificar pagamento
+                  </>
+                )}
+              </button>
+            )}
           </div>
         )}
 
@@ -353,6 +673,11 @@ export default function Planos() {
               <h2 className="text-xl font-bold text-[#1D1D1F] mt-0.5">
                 {statusLoja?.plano_codigo ? PLANS[statusLoja.plano_codigo]?.nome : 'Aguardando seleção de plano'}
               </h2>
+              {assinaturaAtiva && statusLoja?.ciclo_atual_fim && (
+                <p className="text-xs text-[#6E6E73] mt-0.5">
+                  Ciclo vigente até {formatarDataBr(statusLoja.ciclo_atual_fim)}
+                </p>
+              )}
             </div>
             <span className={`inline-flex items-center px-3.5 py-1.5 rounded-full text-xs font-bold border ${badgeAtual.cls}`}>
               {badgeAtual.label}
@@ -412,26 +737,48 @@ export default function Planos() {
         {/* 2. OS DOIS PLANOS */}
         <section className="grid grid-cols-1 md:grid-cols-2 gap-5">
           {Object.values(PLANS).map((plano) => {
-            const selecionado = planoSelecionado === plano.codigo
-            const atual = statusLoja?.plano_codigo === plano.codigo && statusLoja?.status === 'ativa'
+            const atual = ehPlanoAtual(plano.codigo)
+            const contratavel = podeContratarPlano(plano.codigo)
+            const isUpsellCard = Boolean(assinaturaAtiva && planoAtivo === 'essencial' && plano.codigo === 'escala')
+            const selecionado = contratavel && planoSelecionado === plano.codigo
+
+            let ctaLabel = `Selecionar ${plano.nome}`
+            if (atual) {
+              ctaLabel = 'Plano Atual Ativo'
+            } else if (assinaturaAtiva && planoAtivo === 'escala' && plano.codigo === 'essencial') {
+              ctaLabel = 'Incluso no Plano Escala'
+            } else if (isUpsellCard) {
+              ctaLabel = selecionado ? 'Selecionado para Upgrade' : 'Fazer Upgrade para Plano Escala'
+            } else if (selecionado) {
+              ctaLabel = 'Selecionado para assinatura'
+            }
+
             return (
               <div
                 key={plano.codigo}
                 onClick={() => selecionarPlano(plano.codigo)}
-                className={`cursor-pointer rounded-3xl border p-6 transition-all flex flex-col justify-between bg-white ${
-                  selecionado
-                    ? 'border-[#1D1D1F] ring-2 ring-[#1D1D1F]/10 shadow-md'
-                    : 'border-black/[0.07] shadow-sm hover:border-black/20'
+                className={`rounded-3xl border p-6 transition-all flex flex-col justify-between bg-white ${
+                  contratavel ? 'cursor-pointer' : 'cursor-default opacity-90'
+                } ${
+                  atual
+                    ? 'border-emerald-300 ring-2 ring-emerald-500/10 shadow-sm'
+                    : selecionado
+                      ? 'border-[#1D1D1F] ring-2 ring-[#1D1D1F]/10 shadow-md'
+                      : 'border-black/[0.07] shadow-sm hover:border-black/20'
                 }`}
               >
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-3">
                     <h3 className="text-lg font-bold text-[#1D1D1F]">{plano.nome}</h3>
-                    {atual && (
-                      <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
-                        Plano Atual
+                    {atual ? (
+                      <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                        Plano Atual Ativo
                       </span>
-                    )}
+                    ) : isUpsellCard ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700">
+                        <TrendingUp size={11} /> Upgrade Disponível
+                      </span>
+                    ) : null}
                   </div>
                   <p className="text-3xl font-black text-[#1D1D1F] tracking-tight">{plano.precoLabel}</p>
                   <p className="text-xs text-[#6E6E73] mt-1.5">{plano.subtitulo}</p>
@@ -448,224 +795,370 @@ export default function Planos() {
 
                 <button
                   type="button"
+                  disabled={!contratavel}
                   onClick={(e) => {
                     e.stopPropagation()
                     selecionarPlano(plano.codigo)
                   }}
                   className={`mt-6 w-full rounded-2xl py-3 text-xs font-semibold transition-colors ${
-                    selecionado
-                      ? 'bg-[#1D1D1F] text-white'
-                      : 'bg-[#F5F5F7] text-[#1D1D1F] hover:bg-[#EBEBED]'
+                    atual
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-not-allowed'
+                      : !contratavel
+                        ? 'bg-gray-100 text-gray-500 cursor-not-allowed'
+                        : selecionado
+                          ? 'bg-[#1D1D1F] text-white'
+                          : 'bg-[#F5F5F7] text-[#1D1D1F] hover:bg-[#EBEBED]'
                   }`}
                 >
-                  {selecionado ? 'Selecionado para assinatura' : `Selecionar ${plano.nome}`}
+                  {ctaLabel}
                 </button>
               </div>
             )
           })}
         </section>
 
-        {/* 3. ASSINATURA RECORRENTE ASAAS (EXCLUSIVAMENTE PIX AUTOMÁTICO OU CARTÃO MENSAL) */}
+        {/* 3. CHECKOUT PIX NATIVO NA TELA (QR CODE + COPIA E COLA + POLLING) */}
+        {pixCheckout && (
+          <section
+            ref={pixSectionRef}
+            className="scroll-mt-6 rounded-3xl border border-emerald-200 bg-white p-6 shadow-sm space-y-5"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-black/[0.06]">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex h-2.5 w-2.5 rounded-full bg-emerald-500 animate-pulse" />
+                  <p className="text-xs font-bold uppercase tracking-wider text-emerald-700">
+                    Pix aguardando pagamento
+                  </p>
+                </div>
+                <h2 className="text-lg font-bold text-[#1D1D1F] mt-1">
+                  Escaneie o QR Code ou use o Pix Copia e Cola
+                </h2>
+                <p className="text-xs text-[#6E6E73] mt-0.5">
+                  Assim que o pagamento for confirmado, a tela detecta automaticamente e libera seu plano na hora.
+                </p>
+              </div>
+              <span className="self-start sm:self-auto rounded-full bg-[#F5F5F7] px-3 py-1 text-xs font-semibold text-[#1D1D1F]">
+                {PLANS[pixCheckout.plano_codigo]?.nome || planoForm.nome}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-[auto_1fr] gap-6 items-center">
+              {qrImageSrc && (
+                <div className="mx-auto md:mx-0 rounded-2xl border border-black/[0.08] bg-white p-4 shadow-xs flex flex-col items-center">
+                  <img
+                    src={qrImageSrc}
+                    alt="QR Code Pix para pagamento da assinatura"
+                    className="w-52 h-52 object-contain"
+                  />
+                  {pixCheckout.pix_expiracao && (
+                    <p className="text-[11px] text-[#6E6E73] mt-2">
+                      Expira em: {formatarDataBr(pixCheckout.pix_expiracao)}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="space-y-4">
+                {pixCheckout.pix_copia_cola && (
+                  <div>
+                    <label className="block text-xs font-semibold text-[#1D1D1F] mb-1.5">
+                      Código Pix Copia e Cola
+                    </label>
+                    <textarea
+                      readOnly
+                      rows={3}
+                      value={pixCheckout.pix_copia_cola}
+                      onFocus={(e) => e.target.select()}
+                      className="w-full rounded-2xl border border-black/10 bg-[#F5F5F7] p-3 text-xs font-mono text-[#1D1D1F] outline-none resize-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void copiarPixCopiaECola()}
+                      className="mt-2 inline-flex items-center gap-2 rounded-xl bg-[#1D1D1F] hover:bg-black text-white px-4 py-2.5 text-xs font-semibold transition-colors"
+                    >
+                      {copiadoPix ? (
+                        <>
+                          <Check size={14} /> Código Pix copiado!
+                        </>
+                      ) : (
+                        <>
+                          <Copy size={14} /> Copiar código Pix
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void verificarPagamentoManual()}
+                    disabled={sincronizando}
+                    className="inline-flex items-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 px-4 py-2.5 text-xs font-semibold transition-colors disabled:opacity-60"
+                  >
+                    {sincronizando ? (
+                      <>
+                        <Loader2 size={14} className="animate-spin" /> Consultando Asaas...
+                      </>
+                    ) : (
+                      <>
+                        <RefreshCw size={14} /> Já paguei / Verificar pagamento
+                      </>
+                    )}
+                  </button>
+
+                  {(pixCheckout.checkout_url || checkoutUrl) && (
+                    <a
+                      href={pixCheckout.checkout_url || checkoutUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#6E6E73] hover:text-[#1D1D1F] px-2 py-2"
+                    >
+                      Abrir fatura no Asaas <ExternalLink size={13} />
+                    </a>
+                  )}
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* 4. ASSINATURA RECORRENTE ASAAS (OU CONFIRMAÇÃO DE PLANO ESCALA ATIVO) */}
         <section
           ref={pagamentoSectionRef}
           className="scroll-mt-6 rounded-3xl border border-black/[0.06] bg-white p-6 shadow-sm"
         >
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-5">
-            <div>
-              <h2 className="text-lg font-bold text-[#1D1D1F]">
-                Cobrança Recorrente ({PLANS[planoSelecionado]?.nome} — {PLANS[planoSelecionado]?.precoLabel})
-              </h2>
-              <p className="text-xs text-[#6E6E73] mt-0.5">
-                Pagamento exclusivamente recorrente via Asaas ({ambienteAsaas === 'sandbox' ? 'Sandbox' : 'Produção'}). Sem Pix avulso.
-              </p>
-            </div>
-            {!asaasConfigurado && (
-              <span className="rounded-full bg-amber-50 border border-amber-200 px-3 py-1 text-[11px] font-semibold text-amber-800">
-                Aguardando credenciais Asaas na Vercel
+          {assinaturaAtiva && planoAtivo === 'escala' && !upsellPendente ? (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="rounded-2xl bg-emerald-50 p-3 text-emerald-700">
+                  <CheckCircle2 size={22} />
+                </div>
+                <div>
+                  <h2 className="text-lg font-bold text-[#1D1D1F]">
+                    Plano Escala ativo e operando sem limites
+                  </h2>
+                  <p className="text-xs text-[#6E6E73] mt-1">
+                    Sua assinatura recorrente está ativa ({statusLoja?.metodo_pagamento === 'CREDIT_CARD' ? 'Cartão de Crédito Mensal' : 'Pix Automático'}).
+                    {statusLoja?.ciclo_atual_fim ? ` Próxima renovação prevista em ${formatarDataBr(statusLoja.ciclo_atual_fim)}.` : ''}
+                  </p>
+                </div>
+              </div>
+              <span className="self-start sm:self-center rounded-full bg-emerald-50 border border-emerald-200 px-3.5 py-1.5 text-xs font-bold text-emerald-700">
+                Assinatura em dia
               </span>
-            )}
-          </div>
-
-          <form onSubmit={ativarAssinatura} className="space-y-5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {RECURRING_METHODS.map((metodo) => {
-                const ativo = metodoSelecionado === metodo.codigo
-                return (
-                  <button
-                    key={metodo.codigo}
-                    type="button"
-                    onClick={() => setMetodoSelecionado(metodo.codigo)}
-                    className={`rounded-2xl border p-4 text-left transition-all flex items-start gap-3 ${
-                      ativo
-                        ? 'border-[#1D1D1F] bg-[#FBFBFD] shadow-sm'
-                        : 'border-black/[0.08] bg-white hover:bg-gray-50'
-                    }`}
-                  >
-                    <span className={`p-2 rounded-xl ${ativo ? 'bg-[#1D1D1F] text-white' : 'bg-[#F5F5F7] text-[#6E6E73]'}`}>
-                      {metodo.codigo === 'PIX_AUTOMATICO' ? <QrCode size={18} /> : <CreditCard size={18} />}
-                    </span>
-                    <div>
-                      <p className="text-sm font-bold text-[#1D1D1F]">{metodo.titulo}</p>
-                      <p className="text-xs text-[#6E6E73] mt-0.5">{metodo.descricao}</p>
-                    </div>
-                  </button>
-                )
-              })}
             </div>
+          ) : (
+            <>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-5">
+                <div>
+                  <h2 className="text-lg font-bold text-[#1D1D1F]">
+                    {assinaturaAtiva && planoAtivo === 'essencial'
+                      ? `Upgrade para ${PLANS.escala.nome} (${PLANS.escala.precoLabel})`
+                      : `Cobrança Recorrente (${planoForm.nome} — ${planoForm.precoLabel})`}
+                  </h2>
+                  <p className="text-xs text-[#6E6E73] mt-0.5">
+                    Pagamento exclusivamente recorrente via Asaas ({ambienteAsaas === 'sandbox' ? 'Sandbox' : 'Produção'}). Sem Pix avulso.
+                  </p>
+                </div>
+                {!asaasConfigurado && (
+                  <span className="rounded-full bg-amber-50 border border-amber-200 px-3 py-1 text-[11px] font-semibold text-amber-800">
+                    Aguardando credenciais Asaas na Vercel
+                  </span>
+                )}
+              </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">Nome / Razão Social</label>
-                <input
-                  type="text"
-                  required
-                  value={pagador.nome}
-                  onChange={(e) => setPagador({ ...pagador, nome: e.target.value })}
-                  className="w-full h-11 rounded-xl border border-black/10 px-3.5 text-sm outline-none focus:border-[#1D1D1F]"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">CPF ou CNPJ</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Somente números"
-                  value={pagador.cpfCnpj}
-                  onChange={(e) => setPagador({ ...pagador, cpfCnpj: e.target.value })}
-                  className="w-full h-11 rounded-xl border border-black/10 px-3.5 text-sm outline-none focus:border-[#1D1D1F]"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">E-mail de Faturamento</label>
-                <input
-                  type="email"
-                  required
-                  value={pagador.email}
-                  onChange={(e) => setPagador({ ...pagador, email: e.target.value })}
-                  className="w-full h-11 rounded-xl border border-black/10 px-3.5 text-sm outline-none focus:border-[#1D1D1F]"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">WhatsApp / Telefone</label>
-                <input
-                  type="text"
-                  placeholder="DDD + Número"
-                  value={pagador.telefone}
-                  onChange={(e) => setPagador({ ...pagador, telefone: e.target.value })}
-                  className="w-full h-11 rounded-xl border border-black/10 px-3.5 text-sm outline-none focus:border-[#1D1D1F]"
-                />
-              </div>
-            </div>
-
-            {metodoSelecionado === 'CREDIT_CARD' && (
-              <div className="rounded-2xl border border-black/[0.06] bg-[#FBFBFD] p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="sm:col-span-2">
-                  <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">Nome impresso no cartão</label>
-                  <input
-                    type="text"
-                    required
-                    value={cartao.holderName}
-                    onChange={(e) => setCartao({ ...cartao, holderName: e.target.value })}
-                    className="w-full h-10 rounded-xl border border-black/10 bg-white px-3 text-sm outline-none focus:border-[#1D1D1F]"
-                  />
+              {assinaturaAtiva && planoAtivo === 'essencial' && (
+                <div className="mb-5 rounded-2xl border border-blue-200 bg-blue-50/70 p-4 text-xs text-blue-900">
+                  <strong>Migração sem cobrança dupla:</strong> ao confirmar o pagamento do Plano Escala, sua assinatura atual do Plano Essencial será cancelada automaticamente no Asaas.
                 </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">Número do cartão</label>
-                  <input
-                    type="text"
-                    required
-                    value={cartao.number}
-                    onChange={(e) => setCartao({ ...cartao, number: e.target.value })}
-                    className="w-full h-10 rounded-xl border border-black/10 bg-white px-3 text-sm outline-none focus:border-[#1D1D1F]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">Mês (MM)</label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={2}
-                    placeholder="08"
-                    value={cartao.expiryMonth}
-                    onChange={(e) => setCartao({ ...cartao, expiryMonth: e.target.value })}
-                    className="w-full h-10 rounded-xl border border-black/10 bg-white px-3 text-sm outline-none focus:border-[#1D1D1F]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">Ano (AAAA)</label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={4}
-                    placeholder="2030"
-                    value={cartao.expiryYear}
-                    onChange={(e) => setCartao({ ...cartao, expiryYear: e.target.value })}
-                    className="w-full h-10 rounded-xl border border-black/10 bg-white px-3 text-sm outline-none focus:border-[#1D1D1F]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">CVV</label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={4}
-                    value={cartao.ccv}
-                    onChange={(e) => setCartao({ ...cartao, ccv: e.target.value })}
-                    className="w-full h-10 rounded-xl border border-black/10 bg-white px-3 text-sm outline-none focus:border-[#1D1D1F]"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">CEP do titular</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="00000000"
-                    value={cartao.postalCode}
-                    onChange={(e) => setCartao({ ...cartao, postalCode: e.target.value })}
-                    className="w-full h-10 rounded-xl border border-black/10 bg-white px-3 text-sm outline-none focus:border-[#1D1D1F]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">Número endereço</label>
-                  <input
-                    type="text"
-                    required
-                    value={cartao.addressNumber}
-                    onChange={(e) => setCartao({ ...cartao, addressNumber: e.target.value })}
-                    className="w-full h-10 rounded-xl border border-black/10 bg-white px-3 text-sm outline-none focus:border-[#1D1D1F]"
-                  />
-                </div>
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={processando}
-              className="w-full rounded-2xl bg-[#1D1D1F] hover:bg-black text-white font-semibold py-4 text-sm transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
-            >
-              {processando ? (
-                <>
-                  <Loader2 size={16} className="animate-spin" /> Configurando assinatura recorrente...
-                </>
-              ) : (
-                `Ativar ${PLANS[planoSelecionado]?.nome} (${PLANS[planoSelecionado]?.precoLabel})`
               )}
-            </button>
 
-            {checkoutUrl && (
-              <a
-                href={checkoutUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="w-full rounded-2xl border border-blue-200 bg-blue-50 text-blue-700 font-semibold py-3 px-4 text-sm flex items-center justify-center gap-2 hover:bg-blue-100 transition-colors"
-              >
-                <ExternalLink size={16} /> Abrir autorização recorrente no Asaas
-              </a>
-            )}
-          </form>
+              <form onSubmit={ativarAssinatura} className="space-y-5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {RECURRING_METHODS.map((metodo) => {
+                    const ativo = metodoSelecionado === metodo.codigo
+                    return (
+                      <button
+                        key={metodo.codigo}
+                        type="button"
+                        onClick={() => selecionarMetodoPagamento(metodo.codigo)}
+                        className={`rounded-2xl border p-4 text-left transition-all flex items-start gap-3 ${
+                          ativo
+                            ? 'border-[#1D1D1F] bg-[#FBFBFD] shadow-sm'
+                            : 'border-black/[0.08] bg-white hover:bg-gray-50'
+                        }`}
+                      >
+                        <span className={`p-2 rounded-xl ${ativo ? 'bg-[#1D1D1F] text-white' : 'bg-[#F5F5F7] text-[#6E6E73]'}`}>
+                          {metodo.codigo === 'PIX_AUTOMATICO' ? <QrCode size={18} /> : <CreditCard size={18} />}
+                        </span>
+                        <div>
+                          <p className="text-sm font-bold text-[#1D1D1F]">{metodo.titulo}</p>
+                          <p className="text-xs text-[#6E6E73] mt-0.5">{metodo.descricao}</p>
+                        </div>
+                      </button>
+                    )
+                  })}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">Nome / Razão Social</label>
+                    <input
+                      type="text"
+                      required
+                      value={pagador.nome}
+                      onChange={(e) => setPagador({ ...pagador, nome: e.target.value })}
+                      className="w-full h-11 rounded-xl border border-black/10 px-3.5 text-sm outline-none focus:border-[#1D1D1F]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">CPF ou CNPJ</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Somente números"
+                      value={pagador.cpfCnpj}
+                      onChange={(e) => setPagador({ ...pagador, cpfCnpj: e.target.value })}
+                      className="w-full h-11 rounded-xl border border-black/10 px-3.5 text-sm outline-none focus:border-[#1D1D1F]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">E-mail de Faturamento</label>
+                    <input
+                      type="email"
+                      required
+                      value={pagador.email}
+                      onChange={(e) => setPagador({ ...pagador, email: e.target.value })}
+                      className="w-full h-11 rounded-xl border border-black/10 px-3.5 text-sm outline-none focus:border-[#1D1D1F]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">WhatsApp / Telefone</label>
+                    <input
+                      type="text"
+                      placeholder="DDD + Número"
+                      value={pagador.telefone}
+                      onChange={(e) => setPagador({ ...pagador, telefone: e.target.value })}
+                      className="w-full h-11 rounded-xl border border-black/10 px-3.5 text-sm outline-none focus:border-[#1D1D1F]"
+                    />
+                  </div>
+                </div>
+
+                {metodoSelecionado === 'CREDIT_CARD' && (
+                  <div className="rounded-2xl border border-black/[0.06] bg-[#FBFBFD] p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">Nome impresso no cartão</label>
+                      <input
+                        type="text"
+                        required
+                        value={cartao.holderName}
+                        onChange={(e) => setCartao({ ...cartao, holderName: e.target.value })}
+                        className="w-full h-10 rounded-xl border border-black/10 bg-white px-3 text-sm outline-none focus:border-[#1D1D1F]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">Número do cartão</label>
+                      <input
+                        type="text"
+                        required
+                        value={cartao.number}
+                        onChange={(e) => setCartao({ ...cartao, number: e.target.value })}
+                        className="w-full h-10 rounded-xl border border-black/10 bg-white px-3 text-sm outline-none focus:border-[#1D1D1F]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">Mês (MM)</label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={2}
+                        placeholder="08"
+                        value={cartao.expiryMonth}
+                        onChange={(e) => setCartao({ ...cartao, expiryMonth: e.target.value })}
+                        className="w-full h-10 rounded-xl border border-black/10 bg-white px-3 text-sm outline-none focus:border-[#1D1D1F]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">Ano (AAAA)</label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={4}
+                        placeholder="2030"
+                        value={cartao.expiryYear}
+                        onChange={(e) => setCartao({ ...cartao, expiryYear: e.target.value })}
+                        className="w-full h-10 rounded-xl border border-black/10 bg-white px-3 text-sm outline-none focus:border-[#1D1D1F]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">CVV</label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={4}
+                        value={cartao.ccv}
+                        onChange={(e) => setCartao({ ...cartao, ccv: e.target.value })}
+                        className="w-full h-10 rounded-xl border border-black/10 bg-white px-3 text-sm outline-none focus:border-[#1D1D1F]"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">CEP do titular</label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="00000000"
+                        value={cartao.postalCode}
+                        onChange={(e) => setCartao({ ...cartao, postalCode: e.target.value })}
+                        className="w-full h-10 rounded-xl border border-black/10 bg-white px-3 text-sm outline-none focus:border-[#1D1D1F]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">Número endereço</label>
+                      <input
+                        type="text"
+                        required
+                        value={cartao.addressNumber}
+                        onChange={(e) => setCartao({ ...cartao, addressNumber: e.target.value })}
+                        className="w-full h-10 rounded-xl border border-black/10 bg-white px-3 text-sm outline-none focus:border-[#1D1D1F]"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={processando || !podeContratarPlano(planoSelecionado)}
+                  className="w-full rounded-2xl bg-[#1D1D1F] hover:bg-black text-white font-semibold py-4 text-sm transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+                >
+                  {processando ? (
+                    <>
+                      <Loader2 size={16} className="animate-spin" /> Configurando assinatura recorrente...
+                    </>
+                  ) : assinaturaAtiva && planoAtivo === 'essencial' ? (
+                    `Fazer Upgrade para ${PLANS.escala.nome} (${PLANS.escala.precoLabel})`
+                  ) : (
+                    `Ativar ${planoForm.nome} (${planoForm.precoLabel})`
+                  )}
+                </button>
+
+                {checkoutUrl && !pixCheckout && (
+                  <a
+                    href={checkoutUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="w-full rounded-2xl border border-blue-200 bg-blue-50 text-blue-700 font-semibold py-3 px-4 text-sm flex items-center justify-center gap-2 hover:bg-blue-100 transition-colors"
+                  >
+                    <ExternalLink size={16} /> Abrir autorização recorrente no Asaas
+                  </a>
+                )}
+              </form>
+            </>
+          )}
         </section>
 
-        {/* 4. HISTÓRICO DE FATURAS */}
+        {/* 5. HISTÓRICO DE FATURAS */}
         <section className="rounded-3xl border border-black/[0.06] bg-white p-6 shadow-sm">
           <div className="flex items-center gap-2 mb-4">
             <FileText size={18} className="text-[#6E6E73]" />
@@ -708,7 +1201,7 @@ export default function Planos() {
           )}
         </section>
 
-        {/* 5. POLÍTICAS E REGRAS TRANSPARENTES DO SERVIÇO */}
+        {/* 6. POLÍTICAS E REGRAS TRANSPARENTES DO SERVIÇO */}
         <section className="rounded-3xl border border-black/[0.06] bg-white p-6 shadow-sm">
           <div className="flex items-center gap-2 mb-4">
             <ShieldCheck size={18} className="text-[#1D1D1F]" />

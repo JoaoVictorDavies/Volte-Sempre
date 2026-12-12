@@ -6,6 +6,9 @@ const PLAN_CATALOG = {
 }
 
 const ALLOWED_METHODS = new Set(['PIX_AUTOMATICO', 'CREDIT_CARD'])
+const PAID_STATUSES = new Set(['CONFIRMED', 'RECEIVED', 'RECEIVED_IN_CASH'])
+const PENDING_STATUSES = new Set(['PENDING', 'AWAITING_RISK_ANALYSIS'])
+const inFlightLojas = new Set()
 
 function getAsaasBaseUrl(env) {
   if (env.ASAAS_API_URL) return String(env.ASAAS_API_URL).replace(/\/+$/, '')
@@ -87,16 +90,42 @@ function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim())
 }
 
-async function fetchFirstSubscriptionPayment({ baseUrl, apiKey, subscriptionId }) {
-  const path = `/subscriptions/${subscriptionId}/payments?limit=1`
-  const firstTry = await asaasRequest({ baseUrl, apiKey, path }).catch(() => ({ data: [] }))
-  if (Array.isArray(firstTry?.data) && firstTry.data.length > 0) {
-    return firstTry.data[0]
+function parseExternalReference(ref) {
+  if (!ref || typeof ref !== 'string') return {}
+  const trimmed = ref.trim()
+  if (trimmed.includes('|')) {
+    const [lojaIdRaw, planoRaw, metodoRaw] = trimmed.split('|').map((item) => item.trim())
+    return {
+      loja_id: lojaIdRaw || null,
+      plano_codigo: planoRaw === 'essencial' || planoRaw === 'escala' ? planoRaw : null,
+      metodo_pagamento: metodoRaw === 'PIX_AUTOMATICO' || metodoRaw === 'CREDIT_CARD' ? metodoRaw : null,
+    }
   }
+  try {
+    const parsed = JSON.parse(trimmed)
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
 
-  await new Promise((resolve) => setTimeout(resolve, 600))
-  const secondTry = await asaasRequest({ baseUrl, apiKey, path }).catch(() => ({ data: [] }))
-  return Array.isArray(secondTry?.data) ? (secondTry.data[0] || null) : null
+function toIsoOrNow(dateValue, fallbackDate = new Date()) {
+  if (!dateValue) return fallbackDate.toISOString()
+  const parsed = new Date(dateValue)
+  return Number.isNaN(parsed.getTime()) ? fallbackDate.toISOString() : parsed.toISOString()
+}
+
+function isWithinCurrentCycle(payment, now = new Date()) {
+  const dateCandidate = payment?.paymentDate || payment?.confirmedDate || payment?.dueDate || payment?.dateCreated
+  if (!dateCandidate) return true
+  const parsed = new Date(dateCandidate)
+  if (Number.isNaN(parsed.getTime())) return true
+  const diffDays = (now.getTime() - parsed.getTime()) / 86400000
+  return diffDays <= 35
+}
+
+function hasExtendedSchemaColumns(row) {
+  return Boolean(row && Object.prototype.hasOwnProperty.call(row, 'asaas_pending_subscription_id'))
 }
 
 function getTodayIsoBr() {
@@ -108,6 +137,342 @@ function getTodayIsoBr() {
     day: '2-digit',
   })
   return formatter.format(now)
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function cancelSubscriptionAndPendingInvoices({
+  baseUrl,
+  apiKey,
+  supabaseAdmin,
+  lojaId,
+  subscriptionId,
+}) {
+  if (!subscriptionId) return
+  await asaasRequest({
+    baseUrl,
+    apiKey,
+    path: `/subscriptions/${subscriptionId}`,
+    method: 'DELETE',
+  }).catch(() => null)
+
+  await supabaseAdmin
+    .from('assinaturas_faturas')
+    .update({
+      status: 'CANCELLED',
+      atualizado_em: new Date().toISOString(),
+    })
+    .eq('loja_id', lojaId)
+    .eq('asaas_subscription_id', subscriptionId)
+    .eq('status', 'PENDING')
+}
+
+async function fetchSubscriptionPayments({
+  baseUrl,
+  apiKey,
+  subscriptionId,
+  waitForCardConfirmation = false,
+}) {
+  if (!subscriptionId) return []
+  const path = `/subscriptions/${subscriptionId}/payments?limit=10`
+  let list = await asaasRequest({ baseUrl, apiKey, path })
+    .then((res) => (Array.isArray(res?.data) ? res.data : []))
+    .catch(() => [])
+
+  if (list.length === 0) {
+    await delay(700)
+    list = await asaasRequest({ baseUrl, apiKey, path })
+      .then((res) => (Array.isArray(res?.data) ? res.data : []))
+      .catch(() => [])
+  }
+
+  if (waitForCardConfirmation && list.length > 0 && !list.some((item) => PAID_STATUSES.has(item.status))) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await delay(1000)
+      const nextList = await asaasRequest({ baseUrl, apiKey, path })
+        .then((res) => (Array.isArray(res?.data) ? res.data : []))
+        .catch(() => [])
+      if (nextList.length > 0) {
+        list = nextList
+        if (list.some((item) => PAID_STATUSES.has(item.status))) break
+      }
+    }
+  }
+
+  return list
+}
+
+function pickRelevantPayment(payments) {
+  if (!Array.isArray(payments) || payments.length === 0) return null
+  return (
+    payments.find((item) => PAID_STATUSES.has(item.status))
+    || payments.find((item) => PENDING_STATUSES.has(item.status))
+    || payments[0]
+    || null
+  )
+}
+
+async function fetchPixQrCode({ baseUrl, apiKey, paymentId }) {
+  if (!paymentId) return null
+  const path = `/payments/${paymentId}/pixQrCode`
+  let data = await asaasRequest({ baseUrl, apiKey, path }).catch(() => null)
+  if (!data?.encodedImage && !data?.payload) {
+    await delay(500)
+    data = await asaasRequest({ baseUrl, apiKey, path }).catch(() => null)
+  }
+  if (!data?.encodedImage && !data?.payload) return null
+  return {
+    pix_qr_code_base64: data.encodedImage || null,
+    pix_copia_cola: data.payload || null,
+    pix_expiracao: data.expirationDate || null,
+  }
+}
+
+async function activatePaidSubscription({
+  supabaseAdmin,
+  baseUrl,
+  apiKey,
+  assinaturaAtual,
+  lojaId,
+  paidPayment,
+  subscriptionIdFallback,
+  planoFallback,
+  metodoFallback,
+  eventTag,
+}) {
+  const now = new Date()
+  const hasExtended = hasExtendedSchemaColumns(assinaturaAtual)
+  const paidSubId = paidPayment?.subscription || subscriptionIdFallback || assinaturaAtual?.asaas_subscription_id || null
+  const refData = parseExternalReference(paidPayment?.externalReference)
+
+  const valorPago = Number(paidPayment?.value || 0)
+  const planoCodigo = refData.plano_codigo
+    || planoFallback
+    || (valorPago >= 400 ? 'escala' : null)
+    || assinaturaAtual?.plano_codigo
+    || 'essencial'
+
+  const metodoPagamento = refData.metodo_pagamento
+    || metodoFallback
+    || (paidPayment?.billingType === 'CREDIT_CARD'
+      ? 'CREDIT_CARD'
+      : paidPayment?.billingType === 'PIX'
+        ? 'PIX_AUTOMATICO'
+        : null)
+    || assinaturaAtual?.metodo_pagamento
+    || 'PIX_AUTOMATICO'
+
+  if (assinaturaAtual?.asaas_subscription_id && paidSubId && assinaturaAtual.asaas_subscription_id !== paidSubId) {
+    await cancelSubscriptionAndPendingInvoices({
+      baseUrl,
+      apiKey,
+      supabaseAdmin,
+      lojaId,
+      subscriptionId: assinaturaAtual.asaas_subscription_id,
+    })
+  }
+
+  const paidAtIso = toIsoOrNow(paidPayment?.paymentDate || paidPayment?.confirmedDate, now)
+  const cycleEnd = new Date(new Date(paidAtIso).getTime() + 30 * 86400000)
+  const checkoutUrl = paidPayment?.invoiceUrl || paidPayment?.bankSlipUrl || null
+
+  const updatePatch = {
+    loja_id: lojaId,
+    plano_codigo: planoCodigo,
+    status: 'ativa',
+    metodo_pagamento: metodoPagamento,
+    valor_mensal: PLAN_CATALOG[planoCodigo]?.valor || valorPago || assinaturaAtual?.valor_mensal || null,
+    asaas_customer_id: paidPayment?.customer || assinaturaAtual?.asaas_customer_id || null,
+    asaas_subscription_id: paidSubId,
+    asaas_checkout_url: null,
+    inadimplente_desde: null,
+    ciclo_atual_inicio: paidAtIso,
+    ciclo_atual_fim: cycleEnd.toISOString(),
+    excedente_estoque_desde: planoCodigo === 'escala' ? null : assinaturaAtual?.excedente_estoque_desde || null,
+    ultimo_evento_asaas: eventTag,
+    atualizado_em: now.toISOString(),
+    ...(hasExtended
+      ? {
+        asaas_pending_subscription_id: null,
+        asaas_pending_plano_codigo: null,
+        asaas_pending_metodo_pagamento: null,
+        asaas_pending_payment_id: null,
+      }
+      : {}),
+  }
+
+  const { data: updatedAssinatura, error: upsertAssinaturaError } = await supabaseAdmin
+    .from('assinaturas_loja')
+    .upsert(updatePatch, { onConflict: 'loja_id' })
+    .select('*')
+    .single()
+  if (upsertAssinaturaError) throw upsertAssinaturaError
+
+  if (paidPayment?.id) {
+    const { error: upsertFaturaError } = await supabaseAdmin.from('assinaturas_faturas').upsert({
+      loja_id: lojaId,
+      asaas_payment_id: paidPayment.id,
+      asaas_subscription_id: paidSubId,
+      plano_codigo: planoCodigo,
+      metodo_pagamento: metodoPagamento,
+      valor: Number(paidPayment.value || PLAN_CATALOG[planoCodigo]?.valor || 0),
+      status: paidPayment.status,
+      vencimento: paidPayment.dueDate || null,
+      pago_em: paidAtIso,
+      invoice_url: checkoutUrl,
+      payload_resumo: {
+        source: eventTag,
+        billingType: paidPayment.billingType || null,
+      },
+      atualizado_em: now.toISOString(),
+    }, { onConflict: 'asaas_payment_id' })
+    if (upsertFaturaError) throw upsertFaturaError
+  }
+
+  return updatedAssinatura
+}
+
+async function sincronizarAssinaturaComAsaas({
+  supabaseAdmin,
+  baseUrl,
+  apiKey,
+  assinaturaAtual,
+  lojaId,
+}) {
+  if (!assinaturaAtual) {
+    return { sincronizado: false, ativado: false, assinatura: null, pix_pendente: null }
+  }
+
+  const now = new Date()
+  const hasExtended = hasExtendedSchemaColumns(assinaturaAtual)
+  let paidPayment = null
+  let paidFromSubId = null
+  let planoFallback = null
+  let metodoFallback = null
+
+  // 1. Verifica assinatura pendente (ex: upsell Essencial -> Escala aguardando pagamento)
+  if (hasExtended && assinaturaAtual.asaas_pending_subscription_id) {
+    const pendingPayments = await fetchSubscriptionPayments({
+      baseUrl,
+      apiKey,
+      subscriptionId: assinaturaAtual.asaas_pending_subscription_id,
+    })
+    const paid = pendingPayments.find((item) => PAID_STATUSES.has(item.status) && isWithinCurrentCycle(item, now))
+    if (paid) {
+      paidPayment = paid
+      paidFromSubId = assinaturaAtual.asaas_pending_subscription_id
+      planoFallback = assinaturaAtual.asaas_pending_plano_codigo || 'escala'
+      metodoFallback = assinaturaAtual.asaas_pending_metodo_pagamento || null
+    }
+  }
+
+  // 2. Verifica assinatura principal caso não esteja ativa ou ainda sem ciclo definido
+  if (!paidPayment && assinaturaAtual.asaas_subscription_id && (assinaturaAtual.status !== 'ativa' || !assinaturaAtual.ciclo_atual_fim)) {
+    const mainPayments = await fetchSubscriptionPayments({
+      baseUrl,
+      apiKey,
+      subscriptionId: assinaturaAtual.asaas_subscription_id,
+    })
+    const paid = mainPayments.find((item) => PAID_STATUSES.has(item.status) && isWithinCurrentCycle(item, now))
+    if (paid) {
+      paidPayment = paid
+      paidFromSubId = assinaturaAtual.asaas_subscription_id
+      planoFallback = assinaturaAtual.plano_codigo || null
+      metodoFallback = assinaturaAtual.metodo_pagamento || null
+    }
+  }
+
+  // 3. Fallback de recuperação pelo cliente no Asaas (resgata pagamentos perdidos por race condition)
+  if (!paidPayment && assinaturaAtual.status !== 'ativa' && assinaturaAtual.asaas_customer_id) {
+    const customerPaymentsRes = await asaasRequest({
+      baseUrl,
+      apiKey,
+      path: `/payments?customer=${assinaturaAtual.asaas_customer_id}&limit=15`,
+    }).catch(() => ({ data: [] }))
+
+    const candidates = (Array.isArray(customerPaymentsRes?.data) ? customerPaymentsRes.data : [])
+      .filter((item) => PAID_STATUSES.has(item.status) && Boolean(item.subscription) && isWithinCurrentCycle(item, now))
+      .sort((a, b) => {
+        const dateA = new Date(a.paymentDate || a.confirmedDate || a.dateCreated || 0).getTime()
+        const dateB = new Date(b.paymentDate || b.confirmedDate || b.dateCreated || 0).getTime()
+        return dateB - dateA
+      })
+
+    if (candidates.length > 0) {
+      paidPayment = candidates[0]
+      paidFromSubId = paidPayment.subscription
+    }
+  }
+
+  if (paidPayment) {
+    const updatedAssinatura = await activatePaidSubscription({
+      supabaseAdmin,
+      baseUrl,
+      apiKey,
+      assinaturaAtual,
+      lojaId,
+      paidPayment,
+      subscriptionIdFallback: paidFromSubId,
+      planoFallback,
+      metodoFallback,
+      eventTag: 'ACTIVE_SYNC_CONFIRMED',
+    })
+    return {
+      sincronizado: true,
+      ativado: true,
+      assinatura: updatedAssinatura,
+      pix_pendente: null,
+    }
+  }
+
+  // 4. Se não confirmou ainda, devolve QR Code Pix pendente para continuar exibindo na tela
+  let pixPendente = null
+  const pendingSubId = hasExtended && assinaturaAtual.asaas_pending_subscription_id
+    ? assinaturaAtual.asaas_pending_subscription_id
+    : (assinaturaAtual.status !== 'ativa' ? assinaturaAtual.asaas_subscription_id : null)
+
+  const pendingMetodo = hasExtended && assinaturaAtual.asaas_pending_subscription_id
+    ? assinaturaAtual.asaas_pending_metodo_pagamento
+    : assinaturaAtual.metodo_pagamento
+
+  if (pendingSubId && pendingMetodo === 'PIX_AUTOMATICO') {
+    const pendingList = await fetchSubscriptionPayments({
+      baseUrl,
+      apiKey,
+      subscriptionId: pendingSubId,
+    })
+    const pendingPixPayment = pendingList.find(
+      (item) => PENDING_STATUSES.has(item.status) && item.billingType === 'PIX',
+    )
+    if (pendingPixPayment?.id) {
+      const qrData = await fetchPixQrCode({
+        baseUrl,
+        apiKey,
+        paymentId: pendingPixPayment.id,
+      })
+      if (qrData) {
+        pixPendente = {
+          payment_id: pendingPixPayment.id,
+          subscription_id: pendingSubId,
+          plano_codigo:
+            (hasExtended && assinaturaAtual.asaas_pending_plano_codigo)
+            || assinaturaAtual.plano_codigo
+            || 'essencial',
+          checkout_url: pendingPixPayment.invoiceUrl || pendingPixPayment.bankSlipUrl || assinaturaAtual.asaas_checkout_url || null,
+          ...qrData,
+        }
+      }
+    }
+  }
+
+  return {
+    sincronizado: true,
+    ativado: false,
+    assinatura: assinaturaAtual,
+    pix_pendente: pixPendente,
+  }
 }
 
 export default async function handler(req, res) {
@@ -158,7 +523,36 @@ export default async function handler(req, res) {
       })
     }
 
+    const supabaseAdmin = serviceRoleKey
+      ? createClient(supabaseUrl, serviceRoleKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      })
+      : null
+
+    const shouldRunAsaas = Boolean(asaasApiKey && supabaseAdmin)
+    const baseUrl = getAsaasBaseUrl(env)
+
     if (req.method === 'GET') {
+      let syncInfo = { sincronizado: false, ativado: false, pix_pendente: null }
+
+      if (shouldRunAsaas && req.query?.sync !== '0') {
+        const { data: assinaturaAtual } = await supabaseAdmin
+          .from('assinaturas_loja')
+          .select('*')
+          .eq('loja_id', profile.loja_id)
+          .maybeSingle()
+
+        if (assinaturaAtual) {
+          syncInfo = await sincronizarAssinaturaComAsaas({
+            supabaseAdmin,
+            baseUrl,
+            apiKey: asaasApiKey,
+            assinaturaAtual,
+            lojaId: profile.loja_id,
+          }).catch(() => ({ sincronizado: false, ativado: false, pix_pendente: null }))
+        }
+      }
+
       const [statusRes, faturasRes] = await Promise.all([
         supabaseUser.rpc('obter_status_assinatura_loja'),
         supabaseUser
@@ -175,19 +569,61 @@ export default async function handler(req, res) {
       return res.status(200).json({
         status: statusRes.data || null,
         faturas: faturasRes.data || [],
-        asaas_configurado: Boolean(asaasApiKey && serviceRoleKey),
+        asaas_configurado: shouldRunAsaas,
         ambiente,
+        sincronizado: syncInfo.sincronizado,
+        ativado: syncInfo.ativado,
+        pix_pendente: syncInfo.pix_pendente,
       })
     }
 
-    // POST: criar ou atualizar assinatura recorrente no Asaas
-    if (!asaasApiKey || !serviceRoleKey) {
+    // POST exige credenciais Asaas + Service Role Key
+    if (!shouldRunAsaas) {
       return res.status(503).json({
         error:
           'Integração Asaas aguardando credenciais na Vercel (ASAAS_API_KEY e SUPABASE_SERVICE_ROLE_KEY). Consulte o checklist de configuração.',
       })
     }
 
+    // Ação explícita de sincronização ativa ("Já paguei / Verificar pagamento" ou polling)
+    if (req.body?.action === 'sync') {
+      await supabaseUser.rpc('obter_status_assinatura_loja').catch(() => null)
+      const { data: assinaturaAtual, error: fetchError } = await supabaseAdmin
+        .from('assinaturas_loja')
+        .select('*')
+        .eq('loja_id', profile.loja_id)
+        .maybeSingle()
+      if (fetchError) throw fetchError
+
+      const syncInfo = await sincronizarAssinaturaComAsaas({
+        supabaseAdmin,
+        baseUrl,
+        apiKey: asaasApiKey,
+        assinaturaAtual,
+        lojaId: profile.loja_id,
+      })
+
+      const [statusRes, faturasRes] = await Promise.all([
+        supabaseUser.rpc('obter_status_assinatura_loja'),
+        supabaseUser
+          .from('assinaturas_faturas')
+          .select('*')
+          .eq('loja_id', profile.loja_id)
+          .order('criado_em', { ascending: false })
+          .limit(24),
+      ])
+
+      return res.status(200).json({
+        success: true,
+        sincronizado: syncInfo.sincronizado,
+        ativado: syncInfo.ativado,
+        pix_pendente: syncInfo.pix_pendente,
+        status: statusRes.data || null,
+        faturas: faturasRes.data || [],
+      })
+    }
+
+    // POST: criar assinatura recorrente ou upsell no Asaas
     const planoCodigo = req.body?.plano_codigo
     const metodoPagamento = req.body?.metodo_pagamento
     const plano = PLAN_CATALOG[planoCodigo]
@@ -270,154 +706,306 @@ export default async function handler(req, res) {
       }
     }
 
-    const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    })
-
-    const { data: assinaturaAtual } = await supabaseAdmin
-      .from('assinaturas_loja')
-      .select('*')
-      .eq('loja_id', profile.loja_id)
-      .maybeSingle()
-
-    const baseUrl = getAsaasBaseUrl(env)
-
-    // 1. Localiza ou cria cliente no Asaas (validando se customerId salvo existe no ambiente atual)
-    let customerId = assinaturaAtual?.asaas_customer_id || null
-    if (customerId) {
-      const existingCustomer = await asaasRequest({
-        baseUrl,
-        apiKey: asaasApiKey,
-        path: `/customers/${customerId}`,
-      }).catch(() => null)
-      if (!existingCustomer?.id || existingCustomer.deleted) {
-        customerId = null
-      }
-    }
-
-    if (!customerId) {
-      const existingCustomers = await asaasRequest({
-        baseUrl,
-        apiKey: asaasApiKey,
-        path: `/customers?cpfCnpj=${cpfCnpj}`,
+    // Trava de idempotência em memória + banco para impedir cliques duplos / requisições simultâneas
+    if (inFlightLojas.has(profile.loja_id)) {
+      return res.status(429).json({
+        error: 'Já existe um processamento de pagamento em andamento. Aguarde alguns segundos.',
       })
-      if (Array.isArray(existingCustomers?.data) && existingCustomers.data.length > 0) {
-        customerId = existingCustomers.data[0].id
-      } else {
-        const createdCustomer = await asaasRequest({
+    }
+    inFlightLojas.add(profile.loja_id)
+
+    let dbLockAcquired = false
+    try {
+      // Garante que a linha de assinaturas_loja exista
+      await supabaseUser.rpc('obter_status_assinatura_loja').catch(() => null)
+
+      const { data: initialRow, error: initialRowError } = await supabaseAdmin
+        .from('assinaturas_loja')
+        .select('*')
+        .eq('loja_id', profile.loja_id)
+        .maybeSingle()
+      if (initialRowError) throw initialRowError
+
+      const hasExtended = hasExtendedSchemaColumns(initialRow)
+      if (hasExtended) {
+        const nowIso = new Date().toISOString()
+        const lockUntilIso = new Date(Date.now() + 25000).toISOString()
+        const { data: lockedRow, error: lockError } = await supabaseAdmin
+          .from('assinaturas_loja')
+          .update({ processando_ate: lockUntilIso })
+          .eq('loja_id', profile.loja_id)
+          .or(`processando_ate.is.null,processando_ate.lt.${nowIso}`)
+          .select('loja_id')
+          .maybeSingle()
+        if (lockError) throw lockError
+        if (!lockedRow) {
+          return res.status(429).json({
+            error: 'Já existe uma operação de pagamento em andamento para esta loja. Aguarde alguns segundos.',
+          })
+        }
+        dbLockAcquired = true
+      }
+
+      // 1. Sincronização prévia obrigatória antes de criar qualquer cobrança
+      const syncPre = await sincronizarAssinaturaComAsaas({
+        supabaseAdmin,
+        baseUrl,
+        apiKey: asaasApiKey,
+        assinaturaAtual: initialRow,
+        lojaId: profile.loja_id,
+      })
+
+      const assinaturaAtual = syncPre.assinatura || initialRow
+
+      // 2. Bloqueio rígido de assinatura duplicada no mesmo plano ou downgrade com ciclo ativo
+      const isAtiva = assinaturaAtual?.status === 'ativa'
+      if (isAtiva && assinaturaAtual?.plano_codigo === plano.codigo) {
+        return res.status(409).json({
+          error: `${plano.nome} já está ativo na sua loja. Não é possível assinar o mesmo plano novamente.`,
+        })
+      }
+      if (isAtiva && assinaturaAtual?.plano_codigo === 'escala' && plano.codigo === 'essencial') {
+        return res.status(400).json({
+          error: 'Sua loja já possui o Plano Escala ativo. Apenas upgrade de plano está disponível.',
+        })
+      }
+
+      const isUpsell = Boolean(isAtiva && assinaturaAtual?.plano_codigo === 'essencial' && plano.codigo === 'escala')
+
+      // 3. Localiza ou cria cliente no Asaas (validando se customerId salvo existe no ambiente atual)
+      let customerId = assinaturaAtual?.asaas_customer_id || null
+      if (customerId) {
+        const existingCustomer = await asaasRequest({
           baseUrl,
           apiKey: asaasApiKey,
-          path: '/customers',
-          method: 'POST',
-          body: {
-            name: nomePagador,
-            cpfCnpj,
-            email: emailPagador,
-            mobilePhone: telefonePagador || undefined,
-            externalReference: String(profile.loja_id).slice(0, 100),
-          },
-        })
-        customerId = createdCustomer.id
+          path: `/customers/${customerId}`,
+        }).catch(() => null)
+        if (!existingCustomer?.id || existingCustomer.deleted) {
+          customerId = null
+        }
       }
-    }
 
-    // 2. Cancela assinatura anterior se houver troca de plano ou método
-    if (assinaturaAtual?.asaas_subscription_id) {
-      await asaasRequest({
+      if (!customerId) {
+        const existingCustomers = await asaasRequest({
+          baseUrl,
+          apiKey: asaasApiKey,
+          path: `/customers?cpfCnpj=${cpfCnpj}`,
+        })
+        if (Array.isArray(existingCustomers?.data) && existingCustomers.data.length > 0) {
+          customerId = existingCustomers.data[0].id
+        } else {
+          const createdCustomer = await asaasRequest({
+            baseUrl,
+            apiKey: asaasApiKey,
+            path: '/customers',
+            method: 'POST',
+            body: {
+              name: nomePagador,
+              cpfCnpj,
+              email: emailPagador,
+              mobilePhone: telefonePagador || undefined,
+              externalReference: String(profile.loja_id).slice(0, 100),
+            },
+          })
+          customerId = createdCustomer.id
+        }
+      }
+
+      // 4. Limpa assinatura pendente anterior (evita assinaturas órfãs ao trocar de Pix <-> Cartão ou tentar upsell novamente)
+      if (isUpsell) {
+        if (hasExtended && assinaturaAtual?.asaas_pending_subscription_id) {
+          await cancelSubscriptionAndPendingInvoices({
+            baseUrl,
+            apiKey: asaasApiKey,
+            supabaseAdmin,
+            lojaId: profile.loja_id,
+            subscriptionId: assinaturaAtual.asaas_pending_subscription_id,
+          })
+        }
+      } else {
+        if (assinaturaAtual?.asaas_subscription_id) {
+          await cancelSubscriptionAndPendingInvoices({
+            baseUrl,
+            apiKey: asaasApiKey,
+            supabaseAdmin,
+            lojaId: profile.loja_id,
+            subscriptionId: assinaturaAtual.asaas_subscription_id,
+          })
+        }
+        if (
+          hasExtended
+          && assinaturaAtual?.asaas_pending_subscription_id
+          && assinaturaAtual.asaas_pending_subscription_id !== assinaturaAtual.asaas_subscription_id
+        ) {
+          await cancelSubscriptionAndPendingInvoices({
+            baseUrl,
+            apiKey: asaasApiKey,
+            supabaseAdmin,
+            lojaId: profile.loja_id,
+            subscriptionId: assinaturaAtual.asaas_pending_subscription_id,
+          })
+        }
+      }
+
+      // 5. Cria a nova assinatura recorrente no Asaas
+      const externalReference = `${profile.loja_id}|${plano.codigo}|${metodoPagamento}`.slice(0, 100)
+      const subscriptionBody = {
+        customer: customerId,
+        billingType: metodoPagamento === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'PIX',
+        value: plano.valor,
+        nextDueDate: getTodayIsoBr(),
+        cycle: 'MONTHLY',
+        description: `Volte!Sempre - ${plano.nome} (${profile.lojas?.nome || 'Loja'})`.slice(0, 255),
+        externalReference,
+        ...(cardPayload || {}),
+        ...(req.headers['x-forwarded-for']
+          ? { remoteIp: String(req.headers['x-forwarded-for']).split(',')[0].trim() }
+          : {}),
+      }
+
+      const subscription = await asaasRequest({
         baseUrl,
         apiKey: asaasApiKey,
-        path: `/subscriptions/${assinaturaAtual.asaas_subscription_id}`,
-        method: 'DELETE',
-      }).catch(() => null)
-    }
+        path: '/subscriptions',
+        method: 'POST',
+        body: subscriptionBody,
+      })
 
-    const externalReference = `${profile.loja_id}|${plano.codigo}|${metodoPagamento}`.slice(0, 100)
+      // 6. Consulta a primeira cobrança gerada pela assinatura recorrente
+      const paymentsList = await fetchSubscriptionPayments({
+        baseUrl,
+        apiKey: asaasApiKey,
+        subscriptionId: subscription.id,
+        waitForCardConfirmation: metodoPagamento === 'CREDIT_CARD',
+      })
+      const firstPayment = pickRelevantPayment(paymentsList)
+      const checkoutUrl = firstPayment?.invoiceUrl || firstPayment?.bankSlipUrl || null
+      const pagoNaHora = Boolean(firstPayment && PAID_STATUSES.has(firstPayment.status))
 
-    const subscriptionBody = {
-      customer: customerId,
-      billingType: metodoPagamento === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'PIX',
-      value: plano.valor,
-      nextDueDate: getTodayIsoBr(),
-      cycle: 'MONTHLY',
-      description: `Volte!Sempre - ${plano.nome} (${profile.lojas?.nome || 'Loja'})`.slice(0, 255),
-      externalReference,
-      ...(cardPayload || {}),
-      ...(req.headers['x-forwarded-for']
-        ? { remoteIp: String(req.headers['x-forwarded-for']).split(',')[0].trim() }
-        : {}),
-    }
-
-    const subscription = await asaasRequest({
-      baseUrl,
-      apiKey: asaasApiKey,
-      path: '/subscriptions',
-      method: 'POST',
-      body: subscriptionBody,
-    })
-
-    // 3. Consulta a primeira cobrança gerada pela assinatura recorrente
-    const firstPayment = await fetchFirstSubscriptionPayment({
-      baseUrl,
-      apiKey: asaasApiKey,
-      subscriptionId: subscription.id,
-    })
-    const checkoutUrl = firstPayment?.invoiceUrl || firstPayment?.bankSlipUrl || null
-    const pagoNaHora = firstPayment && (firstPayment.status === 'CONFIRMED' || firstPayment.status === 'RECEIVED')
-
-    const now = new Date()
-    const nextMonth = new Date(now.getTime() + 30 * 86400000)
-
-    const assinaturaPatch = {
-      loja_id: profile.loja_id,
-      plano_codigo: plano.codigo,
-      metodo_pagamento: metodoPagamento,
-      valor_mensal: plano.valor,
-      asaas_customer_id: customerId,
-      asaas_subscription_id: subscription.id,
-      asaas_checkout_url: checkoutUrl,
-      atualizado_em: now.toISOString(),
-      ...(pagoNaHora
-        ? {
-          status: 'ativa',
-          inadimplente_desde: null,
-          ciclo_atual_inicio: now.toISOString(),
-          ciclo_atual_fim: nextMonth.toISOString(),
-          excedente_estoque_desde: plano.codigo === 'escala' ? null : assinaturaAtual?.excedente_estoque_desde || null,
+      let pixData = null
+      if (pagoNaHora) {
+        await activatePaidSubscription({
+          supabaseAdmin,
+          baseUrl,
+          apiKey: asaasApiKey,
+          assinaturaAtual,
+          lojaId: profile.loja_id,
+          paidPayment: firstPayment,
+          subscriptionIdFallback: subscription.id,
+          planoFallback: plano.codigo,
+          metodoFallback: metodoPagamento,
+          eventTag: 'CHECKOUT_CONFIRMED',
+        })
+      } else {
+        if (metodoPagamento === 'PIX_AUTOMATICO' && firstPayment?.id) {
+          pixData = await fetchPixQrCode({
+            baseUrl,
+            apiKey: asaasApiKey,
+            paymentId: firstPayment.id,
+          })
         }
-        : {}),
+
+        const nowIso = new Date().toISOString()
+        if (isUpsell && hasExtended) {
+          // Mantém Plano Essencial ativo enquanto o upgrade para Escala aguarda pagamento
+          const { error: upsertUpsellPendingError } = await supabaseAdmin
+            .from('assinaturas_loja')
+            .update({
+              asaas_customer_id: customerId,
+              asaas_pending_subscription_id: subscription.id,
+              asaas_pending_plano_codigo: plano.codigo,
+              asaas_pending_metodo_pagamento: metodoPagamento,
+              asaas_pending_payment_id: firstPayment?.id || null,
+              asaas_checkout_url: checkoutUrl,
+              atualizado_em: nowIso,
+            })
+            .eq('loja_id', profile.loja_id)
+          if (upsertUpsellPendingError) throw upsertUpsellPendingError
+        } else {
+          if (isUpsell && assinaturaAtual?.asaas_subscription_id) {
+            await cancelSubscriptionAndPendingInvoices({
+              baseUrl,
+              apiKey: asaasApiKey,
+              supabaseAdmin,
+              lojaId: profile.loja_id,
+              subscriptionId: assinaturaAtual.asaas_subscription_id,
+            })
+          }
+
+          const { error: upsertAssinaturaError } = await supabaseAdmin
+            .from('assinaturas_loja')
+            .upsert({
+              loja_id: profile.loja_id,
+              plano_codigo: plano.codigo,
+              metodo_pagamento: metodoPagamento,
+              valor_mensal: plano.valor,
+              asaas_customer_id: customerId,
+              asaas_subscription_id: subscription.id,
+              asaas_checkout_url: checkoutUrl,
+              atualizado_em: nowIso,
+              ...(hasExtended
+                ? {
+                  asaas_pending_subscription_id: null,
+                  asaas_pending_plano_codigo: null,
+                  asaas_pending_metodo_pagamento: null,
+                  asaas_pending_payment_id: null,
+                }
+                : {}),
+            }, { onConflict: 'loja_id' })
+          if (upsertAssinaturaError) throw upsertAssinaturaError
+        }
+
+        if (firstPayment?.id) {
+          const { error: upsertFaturaError } = await supabaseAdmin.from('assinaturas_faturas').upsert({
+            loja_id: profile.loja_id,
+            asaas_payment_id: firstPayment.id,
+            asaas_subscription_id: subscription.id,
+            plano_codigo: plano.codigo,
+            metodo_pagamento: metodoPagamento,
+            valor: Number(firstPayment.value || plano.valor),
+            status: firstPayment.status,
+            vencimento: firstPayment.dueDate || null,
+            pago_em: null,
+            invoice_url: checkoutUrl,
+            atualizado_em: nowIso,
+          }, { onConflict: 'asaas_payment_id' })
+          if (upsertFaturaError) throw upsertFaturaError
+        }
+      }
+
+      const [updatedStatus, updatedFaturas] = await Promise.all([
+        supabaseUser.rpc('obter_status_assinatura_loja'),
+        supabaseUser
+          .from('assinaturas_faturas')
+          .select('*')
+          .eq('loja_id', profile.loja_id)
+          .order('criado_em', { ascending: false })
+          .limit(24),
+      ])
+
+      return res.status(200).json({
+        success: true,
+        subscription_id: subscription.id,
+        payment_id: firstPayment?.id || null,
+        checkout_url: checkoutUrl,
+        status_pagamento: firstPayment?.status || 'PENDING',
+        ativado: pagoNaHora,
+        pix_qr_code_base64: pixData?.pix_qr_code_base64 || null,
+        pix_copia_cola: pixData?.pix_copia_cola || null,
+        pix_expiracao: pixData?.pix_expiracao || null,
+        status: updatedStatus.data || null,
+        faturas: updatedFaturas.data || [],
+      })
+    } finally {
+      inFlightLojas.delete(profile.loja_id)
+      if (dbLockAcquired) {
+        await supabaseAdmin
+          .from('assinaturas_loja')
+          .update({ processando_ate: null })
+          .eq('loja_id', profile.loja_id)
+          .catch(() => null)
+      }
     }
-
-    const { error: upsertAssinaturaError } = await supabaseAdmin
-      .from('assinaturas_loja')
-      .upsert(assinaturaPatch, { onConflict: 'loja_id' })
-    if (upsertAssinaturaError) throw upsertAssinaturaError
-
-    if (firstPayment?.id) {
-      const { error: upsertFaturaError } = await supabaseAdmin.from('assinaturas_faturas').upsert({
-        loja_id: profile.loja_id,
-        asaas_payment_id: firstPayment.id,
-        asaas_subscription_id: subscription.id,
-        plano_codigo: plano.codigo,
-        metodo_pagamento: metodoPagamento,
-        valor: Number(firstPayment.value || plano.valor),
-        status: firstPayment.status,
-        vencimento: firstPayment.dueDate || null,
-        pago_em: pagoNaHora ? now.toISOString() : null,
-        invoice_url: checkoutUrl,
-        atualizado_em: now.toISOString(),
-      }, { onConflict: 'asaas_payment_id' })
-      if (upsertFaturaError) throw upsertFaturaError
-    }
-
-    const updatedStatus = await supabaseUser.rpc('obter_status_assinatura_loja')
-
-    return res.status(200).json({
-      success: true,
-      subscription_id: subscription.id,
-      checkout_url: checkoutUrl,
-      status_pagamento: firstPayment?.status || 'PENDING',
-      status: updatedStatus.data || null,
-    })
   } catch (error) {
     console.error('Erro na assinatura Asaas:', error)
     return res.status(500).json({
