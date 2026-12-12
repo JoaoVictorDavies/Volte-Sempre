@@ -55,6 +55,17 @@ const ChartIcon = () => (
   </svg>
 )
 
+const CalendarClockIcon = () => (
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5" />
+    <path d="M16 2v4" />
+    <path d="M8 2v4" />
+    <path d="M3 10h5" />
+    <path d="M17.5 17.5 16 16.3V14" />
+    <circle cx="16" cy="16" r="6" />
+  </svg>
+)
+
 // Novo SVG para Inteligência Artificial
 const SparklesIcon = () => (
   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -137,6 +148,31 @@ export default function AdminHome() {
                 </p>
               </div>
               <div className="mt-6 flex items-center text-orange-500 text-sm font-medium gap-1 transition-all duration-300 group-hover:gap-2">
+                Acessar <ChevronRightIcon />
+              </div>
+            </Link>
+
+            {/* Card — Controle de Validades */}
+            <Link
+              to="/validades"
+              className="group flex flex-col justify-between bg-white rounded-3xl p-8 transition-all duration-300 ease-in-out hover:scale-[1.02] hover:shadow-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+              style={{ boxShadow: '0 2px 20px rgba(0,0,0,0.06)' }}
+            >
+              <div>
+                <div className="w-10 h-10 rounded-2xl bg-amber-50 flex items-center justify-center text-amber-600 mb-5">
+                  <CalendarClockIcon />
+                </div>
+                <h3 className="text-lg font-semibold text-[#1D1D1F] leading-snug" style={{ letterSpacing: '-0.01em' }}>
+                  Controle de Validades
+                  <span className="ml-2 text-xs font-medium text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full align-middle">
+                    Lotes
+                  </span>
+                </h3>
+                <p className="text-[#86868B] mt-2 text-sm leading-relaxed">
+                  Acompanhe os vencimentos dos lotes ativos por setor, do mais próximo de vencer ao mais distante.
+                </p>
+              </div>
+              <div className="mt-6 flex items-center text-amber-600 text-sm font-medium gap-1 transition-all duration-300 group-hover:gap-2">
                 Acessar <ChevronRightIcon />
               </div>
             </Link>

@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../services/supabase'
 import { motion, AnimatePresence } from 'framer-motion'
-import { ArrowLeft, Barcode, Camera, CheckCircle, PackagePlus, Loader2, DollarSign, Hash, Boxes, Zap, Globe } from 'lucide-react'
+import { ArrowLeft, Barcode, Camera, CheckCircle, PackagePlus, Loader2, DollarSign, Hash, Boxes, Zap, Globe, Calendar } from 'lucide-react'
 import LeitorCamera from '../components/LeitorCamera'
 import RegistroIALote from '../components/RegistroIALote'
 import { useAuth } from '../context/useAuth'
@@ -80,6 +80,7 @@ export default function RegistroRapido() {
     precoCusto: '',
     precoVenda: '',
     estoque: '',
+    dataValidade: '',
     fotoUrlExterna: null 
   })
 
@@ -172,6 +173,7 @@ export default function RegistroRapido() {
           unit_price: parseNumber(dados.precoVenda),
           unit_cost: parseNumber(dados.precoCusto),
           quantity: parseInt(dados.estoque, 10) || 0,
+          data_validade: dados.dataValidade || null,
           imagem_url: dados.fotoUrlExterna,
           tipo: 'solo',
         },
@@ -251,7 +253,7 @@ export default function RegistroRapido() {
             <button onClick={() => navigate('/estoque')} className="w-full py-4 bg-[#1D1D1F] text-white font-bold rounded-2xl shadow-lg hover:bg-black transition-colors">
               Ver no Estoque
             </button>
-            <button onClick={() => { setSucesso(false); setEtapa(1); setDados({codigoBarras:'', nome:'', setorId:'', marcaId:'', precoCusto:'', precoVenda:'', estoque:'', fotoUrlExterna: null}) }} className="w-full py-4 bg-gray-100 text-gray-700 font-bold rounded-2xl hover:bg-gray-200 transition-colors">
+            <button onClick={() => { setSucesso(false); setEtapa(1); setDados({codigoBarras:'', nome:'', setorId:'', marcaId:'', precoCusto:'', precoVenda:'', estoque:'', dataValidade:'', fotoUrlExterna: null}) }} className="w-full py-4 bg-gray-100 text-gray-700 font-bold rounded-2xl hover:bg-gray-200 transition-colors">
               Cadastrar Outro
             </button>
           </div>
@@ -416,6 +418,22 @@ export default function RegistroRapido() {
                         className="w-full h-12 bg-gray-50 border border-green-200 rounded-xl text-gray-800 pl-8 pr-2 font-bold text-sm outline-none focus:bg-green-50 focus:border-green-400"
                       />
                     </div>
+                  </div>
+                </div>
+
+                {/* DATA DE VALIDADE (OPCIONAL) */}
+                <div className="flex flex-col gap-1.5 w-full">
+                  <label className="text-xs font-bold text-gray-400 uppercase tracking-wide pl-1">
+                    Data de Validade (Opcional)
+                  </label>
+                  <div className="relative">
+                    <div className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"><Calendar size={14} /></div>
+                    <input
+                      type="date"
+                      value={dados.dataValidade}
+                      onChange={e => setDados({ ...dados, dataValidade: e.target.value })}
+                      className="w-full h-12 bg-gray-50 border border-gray-200 rounded-xl text-gray-800 pl-9 pr-3 font-semibold text-sm outline-none focus:bg-white focus:border-blue-400 transition-colors"
+                    />
                   </div>
                 </div>
               </div>

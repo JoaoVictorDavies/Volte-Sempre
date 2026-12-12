@@ -20,6 +20,7 @@ import CadastroProduto from './pages/CadastroProduto'
 import RegistroIA from './pages/RegistroIA'
 import OrganizacaoCatalogo from './pages/OrganizacaoCatalogo'
 import Estoque from './pages/Estoque'
+import Validades from './pages/Validades'
 import Financeiro from './pages/Financeiro'
 import TesteImpressora from './pages/TesteImpressora'
 import Equipe from './pages/Equipe'
@@ -107,6 +108,7 @@ function AppRoutes() {
                 <Route path="/registro-ia" element={<RegistroIA />} />
                 <Route path="/organizacao-catalogo" element={<OrganizacaoCatalogo />} />
                 <Route path="/estoque" element={<Estoque />} />
+                <Route path="/validades" element={<Validades />} />
                 <Route path="/financeiro" element={<Financeiro />} />
                 <Route path="/teste-impressora" element={<TesteImpressora />} />
                 <Route path="/equipe" element={<Equipe />} />

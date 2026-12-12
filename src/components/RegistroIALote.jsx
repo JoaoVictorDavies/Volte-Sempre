@@ -3,7 +3,7 @@ import { supabase } from '../services/supabase'
 import { GoogleGenerativeAI } from '@google/generative-ai'
 import imageCompression from 'browser-image-compression'
 import { motion } from 'framer-motion'
-import { Camera, FileText, Image as ImageIcon, Trash2, CheckCircle, PackagePlus, Loader2, Sparkles, DollarSign, Hash, Layers, Barcode } from 'lucide-react'
+import { Camera, FileText, Image as ImageIcon, Trash2, CheckCircle, PackagePlus, Loader2, Sparkles, DollarSign, Hash, Layers, Barcode, Calendar } from 'lucide-react'
 import LeitorCamera from './LeitorCamera' // Importando o leitor de código
 import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
@@ -18,6 +18,42 @@ const parseNumber = (value) => {
 }
 
 const normalize = (str) => str ? str.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim() : ''
+
+function normalizeDateInput(raw) {
+  if (!raw || typeof raw !== 'string') return ''
+  const value = raw.trim()
+  if (!value) return ''
+
+  let year
+  let month
+  let day
+  const isoMatch = value.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/)
+  const brMatch = value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/)
+  const monthYearMatch = value.match(/^(\d{1,2})\/(\d{4})$/)
+  const yearMonthMatch = value.match(/^(\d{4})-(\d{1,2})$/)
+
+  if (isoMatch) {
+    [, year, month, day] = isoMatch
+  } else if (brMatch) {
+    [, day, month, year] = brMatch
+  } else if (monthYearMatch) {
+    [, month, year] = monthYearMatch
+    day = '01'
+  } else if (yearMonthMatch) {
+    [, year, month] = yearMonthMatch
+    day = '01'
+  } else {
+    return ''
+  }
+
+  const y = Number(year)
+  const m = Number(month)
+  const d = Number(day)
+  if (!y || m < 1 || m > 12 || d < 1 || d > 31) return ''
+  const dt = new Date(y, m - 1, d)
+  if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return ''
+  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+}
 
 export default function RegistroIALote({ onVoltar }) {
   const { profile, user } = useAuth()
@@ -174,13 +210,14 @@ export default function RegistroIALote({ onVoltar }) {
         const prompt = `
           Você é um assistente de perfumaria experiente. Analise esta imagem ou este PDF de produto.
           Extraia as informações e retorne APENAS um objeto JSON válido.
-          O JSON deve conter exatamente estas 3 chaves:
+          O JSON deve conter exatamente estas 4 chaves:
           "nome": o nome completo do produto com volume (ex: Malbec Black Desodorante Colônia 100ml).
           "marca": a marca principal do produto (ex: O Boticário, Natura, Eudora).
           "setor": sugira o setor (ex: Perfumaria, Corpo e Banho, Maquiagem).
+          "data_validade": data de validade encontrada na embalagem, etiqueta ou PDF no formato YYYY-MM-DD (ex: "2027-09-30"), ou "" caso não exista ou não esteja legível. Se houver apenas mês e ano (ex: 09/2027), use o último dia do mês em YYYY-MM-DD.
         `
 
-        let jsonIA = { nome: '', marca: '', setor: '' }
+        let jsonIA = { nome: '', marca: '', setor: '', data_validade: '' }
         try {
           const result = await model.generateContent([prompt, imagePart])
           const responseText = result.response.text()
@@ -202,6 +239,8 @@ export default function RegistroIALote({ onVoltar }) {
           if (marcaEncontrada) matchedMarcaId = marcaEncontrada.id
         }
 
+        const dataValidadeDetectada = normalizeDateInput(jsonIA.data_validade)
+
         resultadosProcessados.push({
           idUnico: fotoAtual.id,
           arquivoOriginal: fotoAtual.file,
@@ -214,7 +253,9 @@ export default function RegistroIALote({ onVoltar }) {
           marcaId: matchedMarcaId,
           estoque: '',
           precoCusto: '',
-          precoVenda: ''
+          precoVenda: '',
+          dataValidade: dataValidadeDetectada,
+          dataValidadeIA: Boolean(dataValidadeDetectada)
         })
       }
 
@@ -282,6 +323,7 @@ export default function RegistroIALote({ onVoltar }) {
             unit_price: parseNumber(prod.precoVenda),
             unit_cost: parseNumber(prod.precoCusto),
             quantity: parseInt(prod.estoque, 10) || 0,
+            data_validade: prod.dataValidade || null,
             imagem_url: imageUrlFinal,
             tipo: 'solo',
           },
@@ -514,6 +556,28 @@ export default function RegistroIALote({ onVoltar }) {
                     <div className="absolute left-2 top-1/2 -translate-y-1/2 text-green-500"><DollarSign size={12} /></div>
                     <input type="text" inputMode="decimal" placeholder="Venda" value={produto.precoVenda} onChange={e => atualizarProduto(produto.idUnico, 'precoVenda', e.target.value)}
                       className="w-full h-10 bg-green-50 border border-green-200 rounded-lg text-gray-800 pl-6 pr-1 font-bold text-xs outline-none focus:bg-white focus:border-green-400"
+                    />
+                  </div>
+                </div>
+
+                <div className="mt-3">
+                  <div className="flex items-center justify-between mb-1 pl-0.5">
+                    <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">
+                      Validade (Opcional)
+                    </label>
+                    {produto.dataValidadeIA && (
+                      <span className="text-[10px] font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full">
+                        Identificada pela IA — confira
+                      </span>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <div className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400"><Calendar size={13} /></div>
+                    <input
+                      type="date"
+                      value={produto.dataValidade || ''}
+                      onChange={e => atualizarProduto(produto.idUnico, 'dataValidade', e.target.value)}
+                      className="w-full h-10 bg-gray-50 border border-gray-200 rounded-lg text-gray-800 pl-8 pr-2 font-semibold text-xs outline-none focus:bg-white focus:border-blue-400"
                     />
                   </div>
                 </div>

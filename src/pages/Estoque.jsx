@@ -306,8 +306,13 @@ function ProdutoItem({ produto, onAtualizar, produtoDestacadoId }) {
                       <div className={`w-2 h-8 rounded-full ${lote.status === 'ativo' ? 'bg-green-400' : 'bg-orange-400'}`} title={`Status: ${lote.status}`}></div>
                       <div>
                         <p className="text-sm font-bold text-gray-700">Lote {index + 1} <span className="text-xs font-normal text-gray-400 ml-1">({lote.status})</span></p>
-                        <p className="text-xs text-gray-500 flex items-center gap-1 mt-0.5">
+                        <p className="text-xs text-gray-500 flex items-center gap-1 mt-0.5 flex-wrap">
                           <Calendar size={12} /> {new Date(lote.criado_em).toLocaleDateString('pt-BR')}
+                          {lote.data_validade && (
+                            <span className="ml-2 text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded font-semibold">
+                              Validade: {lote.data_validade.split('-').reverse().join('/')}
+                            </span>
+                          )}
                         </p>
                       </div>
                     </div>

@@ -108,6 +108,7 @@ create table if not exists public.estoque_lotes (
   preco_custo numeric(12,2) not null check (preco_custo >= 0),
   status text not null default 'ativo'
     check (status in ('ativo', 'esgotado', 'inativo')),
+  data_validade date,
   criado_em timestamptz not null default now(),
   unique (id, loja_id),
   foreign key (produto_id, loja_id)
@@ -303,6 +304,9 @@ create index if not exists marcas_setor_idx on public.marcas (loja_id, setor_id)
 create index if not exists produtos_marca_idx on public.produtos (loja_id, marca_id);
 create index if not exists estoque_lotes_produto_idx
   on public.estoque_lotes (loja_id, produto_id, status);
+create index if not exists estoque_lotes_validade_idx
+  on public.estoque_lotes (loja_id, data_validade)
+  where data_validade is not null and quantidade_atual > 0;
 create index if not exists clientes_nome_idx on public.clientes (loja_id, nome);
 create index if not exists caixa_sessoes_status_idx
   on public.caixa_sessoes (loja_id, status, aberto_em desc);

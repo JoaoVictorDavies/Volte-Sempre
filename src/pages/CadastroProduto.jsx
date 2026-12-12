@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../services/supabase'
 import { motion, AnimatePresence } from 'framer-motion'
-import { ArrowLeft, ArrowRight, CheckCircle, Tag, FileText, Barcode, DollarSign, Hash, ChevronRight, PackagePlus, Camera, Check, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, CheckCircle, Tag, FileText, Barcode, DollarSign, Hash, ChevronRight, PackagePlus, Camera, Check, X, Calendar } from 'lucide-react'
 import LeitorCamera from '../components/LeitorCamera'
 import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
@@ -150,7 +150,7 @@ export default function CadastroProduto() {
   const [dados, setDados] = useState({
     setorId: '', setorNome: '', marcaId: '', marcaNome: '',
     tipo: 'solo', nome: '', precoCusto: '', precoVenda: '',
-    estoque: '', codigoBarras: ''
+    estoque: '', codigoBarras: '', dataValidade: ''
   })
 
   // === VALIDAÇÃO DE CAMPOS VAZIOS ===
@@ -335,6 +335,7 @@ export default function CadastroProduto() {
           quantity: parseInt(dados.estoque, 10) || 0,
           unit_cost: Number((parseFloat(dados.precoCusto) || 0).toFixed(2)),
           unit_price: Number((parseFloat(dados.precoVenda) || 0).toFixed(2)),
+          data_validade: dados.dataValidade || null,
         },
       })
 
@@ -349,7 +350,7 @@ export default function CadastroProduto() {
   const reiniciarFormulario = () => {
     setDados({
       setorId: '', setorNome: '', marcaId: '', marcaNome: '',
-      tipo: 'solo', nome: '', precoCusto: '', precoVenda: '', estoque: '', codigoBarras: ''
+      tipo: 'solo', nome: '', precoCusto: '', precoVenda: '', estoque: '', codigoBarras: '', dataValidade: ''
     })
     setProdutoExistente(null)
     setIsLoteMode(false)
@@ -498,6 +499,10 @@ export default function CadastroProduto() {
                     icon={Tag} label="Atualizar Preço de Venda?" type="number" placeholder="0,00" inputMode="decimal"
                     value={dados.precoVenda} onChange={e => setDados({ ...dados, precoVenda: e.target.value })}
                   />
+                  <StyledInput
+                    icon={Calendar} label="Data de Validade (Opcional)" type="date"
+                    value={dados.dataValidade} onChange={e => setDados({ ...dados, dataValidade: e.target.value })}
+                  />
 
                   <div className="mt-4">
                     <PrimaryButton onClick={finalizarCadastro} disabled={carregando || !formValido} icon={carregando ? null : CheckCircle}>
@@ -572,6 +577,7 @@ export default function CadastroProduto() {
                   <StyledInput icon={Hash} label="Estoque Inicial" type="number" placeholder="0" inputMode="numeric" value={dados.estoque} onChange={e => setDados({ ...dados, estoque: e.target.value })} />
                   <StyledInput icon={DollarSign} label="Custo Unitário (R$)" type="number" placeholder="0,00" inputMode="decimal" value={dados.precoCusto} onChange={e => setDados({ ...dados, precoCusto: e.target.value })} />
                   <StyledInput icon={Tag} label="Preço de Venda (R$)" type="number" placeholder="0,00" inputMode="decimal" value={dados.precoVenda} onChange={e => setDados({ ...dados, precoVenda: e.target.value })} />
+                  <StyledInput icon={Calendar} label="Data de Validade (Opcional)" type="date" value={dados.dataValidade} onChange={e => setDados({ ...dados, dataValidade: e.target.value })} />
 
                   <div className="mt-2">
                     <PrimaryButton onClick={finalizarCadastro} disabled={carregando || !formValido} icon={carregando ? null : CheckCircle}>
