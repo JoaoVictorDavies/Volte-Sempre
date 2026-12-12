@@ -1,465 +1,487 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../services/supabase'
-import { motion, AnimatePresence } from 'framer-motion'
-import { ArrowLeft, Barcode, Camera, CheckCircle, PackagePlus, Loader2, DollarSign, Hash, Boxes, Zap, Globe, Calendar } from 'lucide-react'
-import LeitorCamera from '../components/LeitorCamera'
+import { motion } from 'framer-motion'
+import {
+  ArrowLeft, ArrowUp, FileSpreadsheet, Loader2, ShieldCheck, Sparkles, RefreshCw,
+} from 'lucide-react'
 import RegistroIALote from '../components/RegistroIALote'
+import AgenteVolteActionCard from '../components/AgenteVolteActionCard'
 import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
 
-const parseNumber = (value) => {
-  if (!value) return 0
-  const stringValue = String(value).replace(',', '.')
-  return parseFloat(stringValue) || 0
-}
-
-const normalize = (str) => str ? str.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim() : ''
-
-// ==========================================
-// 🧠 CÉREBRO LOCAL: DICIONÁRIO DE PREFIXOS GS1
-// ==========================================
-const PREFIXOS_MARCAS = [
-  { prefixo: '7891033', marca: 'O Boticário', setorSugerido: 'Perfumaria' },
-  { prefixo: '7891060', marca: 'Natura', setorSugerido: 'Perfumaria' },
-  { prefixo: '7891150', marca: 'Natura', setorSugerido: 'Perfumaria' },
-  { prefixo: '7891017', marca: 'Avon', setorSugerido: 'Perfumaria' },
-  { prefixo: '7891031', marca: 'Avon', setorSugerido: 'Maquiagem' },
-  { prefixo: '7898084', marca: 'Eudora', setorSugerido: 'Perfumaria' },
-  { prefixo: '7898275', marca: 'Eudora', setorSugerido: 'Perfumaria' },
-  { prefixo: '7899035', marca: 'Jequiti', setorSugerido: 'Perfumaria' },
-  { prefixo: '7898496', marca: 'Jequiti', setorSugerido: 'Perfumaria' },
-  { prefixo: '088', marca: 'Mary Kay', setorSugerido: 'Maquiagem' } 
+const QUICK_PROMPTS = [
+  'Cadastrar marca Wepink no setor Perfumaria',
+  'Criar setor Cosméticos Árabes',
+  'Cadastrar produto novo com preço e validade',
+  'Alterar preço de um produto',
 ]
 
-// ==========================================
-// 🌐 TENTATIVA EXTERNA MULTI-API (FALLBACKS)
-// ==========================================
-const buscarProdutoNaInternet = async (codigo) => {
-  // Tenta Open Beauty Facts
-  try {
-    const res = await fetch(`https://br.openbeautyfacts.org/api/v0/product/${codigo}.json`)
-    const data = await res.json()
-    if (data.status === 1 && data.product) {
-      return { nome: data.product.product_name, marca: data.product.brands, fotoUrl: data.product.image_url }
-    }
-  } catch (error) { console.warn('OpenBeauty falhou:', error) }
-
-  // Tenta UPCItemDB (Gratuito, limite alto, base gigante)
-  try {
-    const res = await fetch(`https://api.upcitemdb.com/prod/trial/lookup?upc=${codigo}`)
-    const data = await res.json()
-    if (data.items && data.items.length > 0) {
-      return { nome: data.items[0].title, marca: data.items[0].brand, fotoUrl: data.items[0].images[0] }
-    }
-  } catch (error) { console.warn('UPCItemDB falhou:', error) }
-
-  return null
+function normalizeText(value) {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
 }
 
-export default function RegistroRapido() {
+export default function RegistroIA() {
   const navigate = useNavigate()
   const { profile, user } = useAuth()
 
-  const [modo, setModo] = useState(null) 
-  const [setoresDoBanco, setSetoresDoBanco] = useState([])
-  const [marcasDoBanco, setMarcasDoBanco] = useState([])
+  const [abaAtiva, setAbaAtiva] = useState('agente') // 'agente' | 'lote'
+  const [setores, setSetores] = useState([])
+  const [marcas, setMarcas] = useState([])
+  const [carregandoContexto, setCarregandoContexto] = useState(true)
 
-  const [etapa, setEtapa] = useState(1) 
-  const [carregando, setCarregando] = useState(false)
-  const [status, setStatus] = useState('') 
-  const [sucesso, setSucesso] = useState(false)
+  const [mensagens, setMensagens] = useState([])
+  const [entrada, setEntrada] = useState('')
+  const [enviando, setEnviando] = useState(false)
+  const chatEndRef = useRef(null)
 
-  const [cameraBarcodeAtiva, setCameraBarcodeAtiva] = useState(false)
-
-  const [dados, setDados] = useState({
-    codigoBarras: '',
-    nome: '',
-    setorId: '',
-    marcaId: '',
-    precoCusto: '',
-    precoVenda: '',
-    estoque: '',
-    dataValidade: '',
-    fotoUrlExterna: null 
-  })
-
-  useEffect(() => {
+  const carregarContextoLoja = useCallback(async () => {
     if (!profile) return
-    async function carregarEstrutura() {
-      try {
-        const [resSetores, resMarcas] = await Promise.all([
-          supabase.from('setores').select('*').eq('loja_id', profile.loja_id),
-          supabase.from('marcas').select('*').eq('loja_id', profile.loja_id)
-        ])
-        if (!resSetores.error) setSetoresDoBanco(resSetores.data || [])
-        if (!resMarcas.error) setMarcasDoBanco(resMarcas.data || [])
-      } catch (error) {
-        console.error("Erro ao carregar dados:", error)
-      }
+    setCarregandoContexto(true)
+    try {
+      const [resSetores, resMarcas] = await Promise.all([
+        supabase.from('setores').select('id, nome').eq('loja_id', profile.loja_id).order('nome'),
+        supabase.from('marcas').select('id, nome, setor_id').eq('loja_id', profile.loja_id).order('nome'),
+      ])
+      if (resSetores.error) throw resSetores.error
+      if (resMarcas.error) throw resMarcas.error
+      setSetores(resSetores.data || [])
+      setMarcas(resMarcas.data || [])
+    } catch (error) {
+      console.error('Erro ao carregar contexto do catálogo:', error)
+    } finally {
+      setCarregandoContexto(false)
     }
-    carregarEstrutura()
   }, [profile])
 
-  // === PASSO 1: LER O CÓDIGO E PROCESSAR INSTANTANEAMENTE ===
-  const processarCodigo = async (codigo) => {
-    setDados(prev => ({ ...prev, codigoBarras: codigo }))
-    setCameraBarcodeAtiva(false)
-    
-    setCarregando(true)
-    setStatus('Buscando na internet...')
+  useEffect(() => {
+    void carregarContextoLoja()
+  }, [carregarContextoLoja])
 
-    // 1. Tenta API Externa
-    const produtoExterno = await buscarProdutoNaInternet(codigo)
-    
-    let matchedMarcaId = ''
-    let matchedSetorId = ''
-    let nomeSugerido = produtoExterno?.nome || ''
-    let fotoSugerida = produtoExterno?.fotoUrl || null
-    let marcaSugeridaTexto = produtoExterno?.marca || null
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [mensagens, enviando])
 
-    // 2. Se a API falhou, usamos o nosso Dicionário Local (Ultra Rápido)
-    if (!marcaSugeridaTexto) {
-      setStatus('Procurando no dicionário offline...')
-      const matchLocal = PREFIXOS_MARCAS.find(p => codigo.startsWith(p.prefixo))
-      if (matchLocal) {
-        marcaSugeridaTexto = matchLocal.marca
-      }
+  const enviarMensagem = async (textoOpcional) => {
+    const texto = (typeof textoOpcional === 'string' ? textoOpcional : entrada).trim()
+    if (!texto || enviando || !profile || !user) return
+
+    const userMsg = {
+      id: crypto.randomUUID(),
+      role: 'user',
+      text: texto,
     }
+    const proximasMensagens = [...mensagens, userMsg]
+    setMensagens(proximasMensagens)
+    if (typeof textoOpcional !== 'string') setEntrada('')
+    setEnviando(true)
 
-    // 3. Tenta casar a marca/setor detectada com o Banco de Dados do usuário
-    if (marcaSugeridaTexto) {
-      const marcaTextoNorm = normalize(marcaSugeridaTexto)
-      const marcaEncontrada = marcasDoBanco.find(m => normalize(m.nome).includes(marcaTextoNorm) || marcaTextoNorm.includes(normalize(m.nome)))
-      
-      if (marcaEncontrada) {
-        matchedMarcaId = marcaEncontrada.id
-        matchedSetorId = marcaEncontrada.setor_id
-      }
-    }
-
-    setDados(prev => ({
-      ...prev,
-      nome: nomeSugerido,
-      marcaId: matchedMarcaId,
-      setorId: matchedSetorId,
-      fotoUrlExterna: fotoSugerida
-    }))
-    
-    setCarregando(false)
-    setStatus('')
-    setEtapa(2) // Vai direto pra tela final
-  }
-
-  // === PASSO 2: FINALIZAR CADASTRO ===
-  const finalizarCadastro = async () => {
-    if (!dados.nome || dados.estoque === '' || dados.precoVenda === '' || !dados.setorId || !dados.marcaId) {
-      alert("Atenção! Verifique se Nome, Setor, Marca, Estoque e Preço de Venda estão preenchidos.")
-      return
-    }
-
-    setCarregando(true)
-    setStatus('Salvando no sistema...')
-    
     try {
-      await callIdempotentRpc({
-        userId: user.id,
-        operation: `registro_rapido_${dados.codigoBarras || normalize(dados.nome)}`,
-        functionName: 'registrar_entrada_estoque',
-        payload: {
-          name: dados.nome,
-          codigo_barras: dados.codigoBarras || null,
-          marca_id: dados.marcaId,
-          unit_price: parseNumber(dados.precoVenda),
-          unit_cost: parseNumber(dados.precoCusto),
-          quantity: parseInt(dados.estoque, 10) || 0,
-          data_validade: dados.dataValidade || null,
-          imagem_url: dados.fotoUrlExterna,
-          tipo: 'solo',
+      const { data: { session } } = await supabase.auth.getSession()
+      if (!session?.access_token) {
+        throw new Error('Sessão expirada. Entre novamente para conversar com o agente.')
+      }
+
+      const historyPayload = proximasMensagens.map((msg) => ({
+        role: msg.role,
+        text: msg.text,
+      }))
+
+      const response = await fetch('/api/agente-volte', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
         },
+        body: JSON.stringify({ messages: historyPayload }),
       })
 
-      setSucesso(true)
+      const data = await response.json()
+      if (!response.ok) {
+        throw new Error(data?.error || 'Não foi possível obter resposta do Agente Volte AI.')
+      }
+
+      setMensagens((prev) => [
+        ...prev,
+        {
+          id: crypto.randomUUID(),
+          role: 'assistant',
+          text: data.reply,
+          proposedAction: data.proposed_action || null,
+          actionStatus: data.proposed_action ? 'pendente' : null,
+          actionError: null,
+        },
+      ])
     } catch (error) {
-      alert('Erro ao cadastrar: ' + error.message)
+      setMensagens((prev) => [
+        ...prev,
+        {
+          id: crypto.randomUUID(),
+          role: 'assistant',
+          text: `Não consegui processar sua solicitação: ${error.message}`,
+          proposedAction: null,
+          actionStatus: null,
+          actionError: null,
+        },
+      ])
     } finally {
-      setCarregando(false)
-      setStatus('')
+      setEnviando(false)
     }
   }
 
-  const marcasDisponiveis = marcasDoBanco.filter(m => m.setor_id === dados.setorId)
+  const ensureSetor = async (setorId, novoSetorNome) => {
+    if (setorId) return setorId
+    const nomeLimpo = (novoSetorNome || '').trim()
+    if (!nomeLimpo) throw new Error('Informe o setor de destino.')
 
-  // =========================================================
-  // RENDERIZAÇÕES 
-  // =========================================================
-  if (modo === 'lote') return <RegistroIALote onVoltar={() => setModo(null)} />
+    const existente = setores.find((s) => normalizeText(s.nome) === normalizeText(nomeLimpo))
+    if (existente) return existente.id
 
-  if (modo === null) {
-    return (
-      <div className="min-h-screen bg-[#F5F5F7] flex flex-col items-center px-4 py-10 relative">
-        <div className="w-full max-w-md mb-8 flex justify-between items-center px-2">
-          <button onClick={() => navigate('/admin-home')} className="p-2 bg-white rounded-full shadow-sm text-gray-500 hover:text-gray-800 transition-colors">
-            <ArrowLeft size={20} />
-          </button>
-          <span className="font-bold text-sm tracking-widest uppercase text-blue-600 flex items-center gap-1.5">
-            <Zap size={16} /> Registro Rápido
-          </span>
-          <div className="w-9" />
-        </div>
-
-        <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="w-full max-w-md mt-4">
-          <h2 className="text-2xl font-bold text-[#1D1D1F] mb-2 tracking-tight px-2">Como deseja cadastrar?</h2>
-          <p className="text-[#86868B] text-sm mb-8 px-2">Esqueça a I.A. lenta. Use o modo rápido por prefixos de código de barras.</p>
-
-          <div className="flex flex-col gap-4">
-            <button onClick={() => setModo('individual')} className="group flex items-start gap-4 p-6 bg-white rounded-3xl shadow-sm border border-gray-100 hover:shadow-md hover:border-blue-200 transition-all text-left">
-              <div className="w-14 h-14 rounded-2xl bg-blue-50 flex items-center justify-center text-blue-600 shrink-0 group-hover:scale-110 transition-transform">
-                <Globe size={28} />
-              </div>
-              <div>
-                <h3 className="text-lg font-bold text-gray-800 mb-1">Produto Único (Auto-Busca)</h3>
-                <p className="text-sm text-gray-500 leading-relaxed">Bipe o código. O sistema descobre a marca instantaneamente via dicionário local ou internet.</p>
-              </div>
-            </button>
-
-            <button onClick={() => setModo('lote')} className="group flex items-start gap-4 p-6 bg-white rounded-3xl shadow-sm border border-gray-100 hover:shadow-md hover:border-orange-200 transition-all text-left">
-              <div className="w-14 h-14 rounded-2xl bg-orange-50 flex items-center justify-center text-orange-500 shrink-0 group-hover:scale-110 transition-transform">
-                <Boxes size={28} />
-              </div>
-              <div>
-                <h3 className="text-lg font-bold text-gray-800 mb-1">Caixa / Lote</h3>
-                <p className="text-sm text-gray-500 leading-relaxed">Múltiplos produtos de uma vez.</p>
-              </div>
-            </button>
-          </div>
-        </motion.div>
-      </div>
-    )
+    const { data, error } = await supabase
+      .from('setores')
+      .insert([{ nome: nomeLimpo, loja_id: profile.loja_id }])
+      .select('id, nome')
+      .single()
+    if (error) throw error
+    return data.id
   }
 
-  if (sucesso) {
-    return (
-      <div className="min-h-screen bg-[#F5F5F7] flex items-center justify-center px-4 py-12">
-        <motion.div initial={{ opacity: 0, scale: 0.94 }} animate={{ opacity: 1, scale: 1 }} className="w-full max-w-sm bg-white rounded-3xl p-10 text-center shadow-xl">
-          <div className="flex justify-center mb-6">
-            <div className="w-16 h-16 rounded-full bg-green-50 flex items-center justify-center">
-              <CheckCircle size={34} className="text-green-500" />
-            </div>
-          </div>
-          <h2 className="font-bold text-[#1D1D1F] text-2xl mb-2">Cadastrado!</h2>
-          <p className="text-[#86868B] text-sm mb-10">Produto adicionado ao seu estoque na velocidade da luz.</p>
-          <div className="flex flex-col gap-3">
-            <button onClick={() => navigate('/estoque')} className="w-full py-4 bg-[#1D1D1F] text-white font-bold rounded-2xl shadow-lg hover:bg-black transition-colors">
-              Ver no Estoque
-            </button>
-            <button onClick={() => { setSucesso(false); setEtapa(1); setDados({codigoBarras:'', nome:'', setorId:'', marcaId:'', precoCusto:'', precoVenda:'', estoque:'', dataValidade:'', fotoUrlExterna: null}) }} className="w-full py-4 bg-gray-100 text-gray-700 font-bold rounded-2xl hover:bg-gray-200 transition-colors">
-              Cadastrar Outro
-            </button>
-          </div>
-        </motion.div>
-      </div>
+  const ensureMarca = async (marcaId, novaMarcaNome, setorId) => {
+    if (marcaId) return marcaId
+    const nomeLimpo = (novaMarcaNome || '').trim()
+    if (!nomeLimpo) throw new Error('Informe a marca do produto.')
+    if (!setorId) throw new Error('Selecione ou informe um setor para vincular a nova marca.')
+
+    const existente = marcas.find(
+      (m) => m.setor_id === setorId && normalizeText(m.nome) === normalizeText(nomeLimpo),
     )
+    if (existente) return existente.id
+
+    const { data, error } = await supabase
+      .from('marcas')
+      .insert([{ nome: nomeLimpo, setor_id: setorId, loja_id: profile.loja_id }])
+      .select('id, nome, setor_id')
+      .single()
+    if (error) throw error
+    return data.id
   }
 
-  if (carregando) {
-    return (
-      <div className="min-h-screen bg-[#F5F5F7] flex flex-col items-center justify-center px-4">
-        <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="bg-white p-8 rounded-3xl shadow-xl flex flex-col items-center max-w-xs w-full text-center">
-          <Zap size={40} className="text-blue-500 mb-6 animate-pulse" />
-          <Loader2 size={32} className="text-gray-200 animate-spin absolute" />
-          <h3 className="font-bold text-gray-800 text-lg mb-2 mt-4">Processando...</h3>
-          <p className="text-sm text-gray-500 font-medium animate-pulse">{status}</p>
-        </motion.div>
-      </div>
-    )
+  const executarAcaoAprovada = async (messageId, editedAction) => {
+    if (!profile || !user) return
+
+    const updateCardState = (patch) => {
+      setMensagens((prev) => prev.map((m) => (m.id === messageId ? { ...m, ...patch } : m)))
+    }
+
+    updateCardState({ actionStatus: 'aplicando', actionError: null })
+
+    try {
+      const { type, data } = editedAction
+
+      if (type === 'criar_setor') {
+        const nomeSetor = (data.nome || '').trim()
+        if (!nomeSetor) throw new Error('O nome do setor é obrigatório.')
+        if (setores.some((s) => normalizeText(s.nome) === normalizeText(nomeSetor))) {
+          throw new Error(`O setor "${nomeSetor}" já existe nesta loja.`)
+        }
+        const { error } = await supabase
+          .from('setores')
+          .insert([{ nome: nomeSetor, loja_id: profile.loja_id }])
+        if (error) throw error
+      } else if (type === 'criar_marca') {
+        const nomeMarca = (data.nome || '').trim()
+        if (!nomeMarca) throw new Error('O nome da marca é obrigatório.')
+        const setorId = await ensureSetor(data.setor_id, data.novo_setor_nome)
+        if (marcas.some((m) => m.setor_id === setorId && normalizeText(m.nome) === normalizeText(nomeMarca))) {
+          throw new Error(`A marca "${nomeMarca}" já está cadastrada neste setor.`)
+        }
+        const { error } = await supabase
+          .from('marcas')
+          .insert([{ nome: nomeMarca, setor_id: setorId, loja_id: profile.loja_id }])
+        if (error) throw error
+      } else if (type === 'cadastrar_produto') {
+        const nomeProduto = (data.nome || '').trim()
+        const precoVenda = Number(String(data.preco_venda ?? '').replace(',', '.'))
+        const precoCusto = data.preco_custo !== '' && data.preco_custo !== null && data.preco_custo !== undefined
+          ? Number(String(data.preco_custo).replace(',', '.'))
+          : Number((precoVenda * 0.5).toFixed(2))
+        const quantidade = Number.parseInt(String(data.quantidade_inicial ?? '0'), 10) || 0
+
+        if (!nomeProduto) throw new Error('O nome do produto é obrigatório.')
+        if (!Number.isFinite(precoVenda) || precoVenda < 0) throw new Error('Preço de venda inválido.')
+        if (!Number.isFinite(precoCusto) || precoCusto < 0) throw new Error('Preço de custo inválido.')
+        if (quantidade < 0) throw new Error('Quantidade inicial inválida.')
+
+        const setorId = data.setor_id || data.novo_setor_nome
+          ? await ensureSetor(data.setor_id, data.novo_setor_nome)
+          : null
+        const marcaId = await ensureMarca(data.marca_id, data.nova_marca_nome, setorId)
+
+        await callIdempotentRpc({
+          userId: user.id,
+          operation: `agente_produto_${messageId}`,
+          functionName: 'registrar_entrada_estoque',
+          payload: {
+            product_id: null,
+            name: nomeProduto,
+            tipo: data.tipo === 'kit_fixo' ? 'kit_fixo' : 'solo',
+            codigo_barras: (data.codigo_barras || '').trim() || null,
+            marca_id: marcaId,
+            quantity: quantidade,
+            unit_cost: Number(precoCusto.toFixed(2)),
+            unit_price: Number(precoVenda.toFixed(2)),
+            data_validade: data.data_validade || null,
+          },
+        })
+      } else if (type === 'atualizar_produto') {
+        if (!data.produto_id) throw new Error('Produto alvo não identificado.')
+        const nomeProduto = (data.nome || '').trim()
+        const precoVenda = Number(String(data.preco_venda ?? '').replace(',', '.'))
+        const precoCusto = Number(String(data.preco_custo ?? '').replace(',', '.'))
+
+        if (!nomeProduto) throw new Error('O nome do produto não pode ficar vazio.')
+        if (!Number.isFinite(precoVenda) || precoVenda < 0) throw new Error('Preço de venda inválido.')
+        if (!Number.isFinite(precoCusto) || precoCusto < 0) throw new Error('Preço de custo inválido.')
+
+        let marcaId = data.marca_id || null
+        if (data.nova_marca_nome) {
+          const setorId = data.setor_id || data.novo_setor_nome
+            ? await ensureSetor(data.setor_id, data.novo_setor_nome)
+            : null
+          marcaId = await ensureMarca(null, data.nova_marca_nome, setorId)
+        }
+
+        const updatePayload = {
+          nome: nomeProduto,
+          codigo_barras: (data.codigo_barras || '').trim() || null,
+          preco_venda: Number(precoVenda.toFixed(2)),
+          preco_custo: Number(precoCusto.toFixed(2)),
+        }
+        if (marcaId) updatePayload.marca_id = marcaId
+
+        const { error } = await supabase
+          .from('produtos')
+          .update(updatePayload)
+          .eq('id', data.produto_id)
+          .eq('loja_id', profile.loja_id)
+        if (error) throw error
+      }
+
+      await carregarContextoLoja()
+      updateCardState({
+        proposedAction: editedAction,
+        actionStatus: 'aplicado',
+        actionError: null,
+      })
+    } catch (error) {
+      updateCardState({
+        actionStatus: 'pendente',
+        actionError: error.message || 'Não foi possível aplicar a alteração.',
+      })
+    }
+  }
+
+  const cancelarAcao = (messageId) => {
+    setMensagens((prev) => prev.map((m) => (
+      m.id === messageId ? { ...m, actionStatus: 'cancelado', actionError: null } : m
+    )))
   }
 
   return (
-    <div className="min-h-screen bg-[#F5F5F7] flex flex-col items-center px-4 py-10 relative">
-      <div className="w-full max-w-md mb-8 flex justify-between items-center px-2">
-        <button onClick={() => setModo(null)} disabled={carregando} className="p-2 bg-white rounded-full shadow-sm text-gray-500 hover:text-gray-800 transition-colors disabled:opacity-50">
-          <ArrowLeft size={20} />
-        </button>
-        <span className="font-bold text-sm tracking-widest uppercase text-blue-600 flex items-center gap-1.5">
-          <Zap size={16} /> Turbo Form
-        </span>
-        <div className="w-9" />
-      </div>
+    <div className="min-h-[calc(100vh-4rem)] bg-[#F5F5F7] px-4 py-6 sm:py-8">
+      <div className="max-w-3xl mx-auto flex flex-col gap-5">
 
-      <div className="w-full max-w-md">
-        <AnimatePresence mode="wait">
-          
-          {/* ETAPA 1: APENAS LER CÓDIGO */}
-          {etapa === 1 && (
-            <motion.div key="e1" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} className="bg-white rounded-3xl p-8 shadow-sm border border-gray-100 text-center">
-              <div className="w-20 h-20 bg-blue-50 rounded-2xl flex items-center justify-center text-blue-600 mx-auto mb-6 shadow-inner">
-                <Barcode size={40} />
+        {/* CABEÇALHO EDITORIAL + ALTERNÂNCIA DE ABAS */}
+        <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => navigate('/admin-home')}
+              className="w-10 h-10 rounded-full bg-white border border-black/[0.06] shadow-sm flex items-center justify-center text-[#6E6E73] hover:text-[#1D1D1F] transition-colors shrink-0"
+              aria-label="Voltar ao Painel"
+            >
+              <ArrowLeft size={18} />
+            </button>
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-xl sm:text-2xl font-bold text-[#1D1D1F] tracking-tight">
+                  Agente Volte AI
+                </h1>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white border border-black/[0.08] text-[#6E6E73]">
+                  <Sparkles size={11} /> Assistente
+                </span>
               </div>
-              <h2 className="text-2xl font-bold text-gray-800 mb-2 tracking-tight">Código do Produto</h2>
-              <p className="text-gray-500 text-sm mb-6">Bipe o código de barras. Vamos tentar deduzir a marca automaticamente.</p>
-              
-              <div className="flex flex-col gap-3">
-                <button onClick={() => setCameraBarcodeAtiva(true)} className="w-full py-5 font-bold text-white bg-blue-600 rounded-2xl hover:bg-blue-700 shadow-xl shadow-blue-500/30 transition-transform active:scale-95 flex items-center justify-center gap-2 text-lg">
-                  <Camera size={24} /> Bipar Código
-                </button>
-                
-                <div className="relative mt-2">
-                  <div className="absolute inset-0 flex items-center"><div className="w-full border-t border-gray-200"></div></div>
-                  <div className="relative flex justify-center text-sm"><span className="px-2 bg-white text-gray-400">ou digite manualmente</span></div>
-                </div>
+              <p className="text-xs text-[#6E6E73] mt-0.5">
+                {carregandoContexto
+                  ? 'Sincronizando estrutura da loja...'
+                  : `${setores.length} ${setores.length === 1 ? 'setor' : 'setores'} e ${marcas.length} ${marcas.length === 1 ? 'marca' : 'marcas'} carregados`}
+              </p>
+            </div>
+          </div>
 
-                <div className="flex gap-2">
-                  <input type="number" inputMode="numeric" placeholder="Ex: 7891060..." value={dados.codigoBarras} onChange={e => setDados({...dados, codigoBarras: e.target.value})} className="flex-1 bg-gray-50 border border-gray-200 rounded-xl px-4 font-bold text-gray-700 outline-none focus:border-blue-400" />
-                  <button onClick={() => processarCodigo(dados.codigoBarras)} disabled={dados.codigoBarras.length < 5} className="px-5 bg-gray-800 text-white rounded-xl font-bold disabled:opacity-50">OK</button>
-                </div>
+          <div className="inline-flex p-1 rounded-2xl bg-black/[0.05] self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => setAbaAtiva('agente')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                abaAtiva === 'agente'
+                  ? 'bg-white text-[#1D1D1F] shadow-sm'
+                  : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+              }`}
+            >
+              <Sparkles size={14} /> Agente Volte AI
+            </button>
+            <button
+              type="button"
+              onClick={() => setAbaAtiva('lote')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                abaAtiva === 'lote'
+                  ? 'bg-white text-[#1D1D1F] shadow-sm'
+                  : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+              }`}
+            >
+              <FileSpreadsheet size={14} /> Importar Nota / PDF
+            </button>
+          </div>
+        </header>
+
+        {abaAtiva === 'lote' ? (
+          <div className="pt-2">
+            <RegistroIALote onVoltar={() => { setAbaAtiva('agente'); void carregarContextoLoja() }} />
+          </div>
+        ) : (
+          <div className="bg-white rounded-3xl border border-black/[0.06] shadow-sm flex flex-col min-h-[540px] max-h-[calc(100vh-12rem)] overflow-hidden">
+
+            {/* BARRA DISCRETA DE GUARDRAIL */}
+            <div className="px-5 py-3 border-b border-black/[0.05] bg-[#FBFBFD] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-[11px] font-medium text-[#6E6E73]">
+                <ShieldCheck size={14} className="text-[#1D1D1F] shrink-0" />
+                <span>
+                  Operações pontuais assistidas • Nenhuma alteração é gravada sem sua confirmação inline.
+                </span>
               </div>
-              
-              <button onClick={() => setEtapa(2)} className="mt-8 text-sm text-gray-400 font-bold hover:text-gray-600 transition-colors underline-offset-4 hover:underline">
-                Pular código de barras
+              <button
+                type="button"
+                onClick={() => void carregarContextoLoja()}
+                disabled={carregandoContexto}
+                title="Atualizar setores e marcas"
+                className="text-[#86868B] hover:text-[#1D1D1F] p-1.5 rounded-lg transition-colors shrink-0 disabled:opacity-40"
+              >
+                <RefreshCw size={14} className={carregandoContexto ? 'animate-spin' : ''} />
               </button>
-            </motion.div>
-          )}
+            </div>
 
-          {/* ETAPA 2: FORMULÁRIO FINAL DIRETO */}
-          {etapa === 2 && (
-            <motion.div key="e2" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} className="bg-white rounded-3xl p-6 shadow-sm border border-gray-100 pb-8">
-              
-              {/* ALERTA DE AUTO-DETECT */}
-              {dados.marcaId ? (
-                <div className="bg-green-50 border border-green-200 rounded-xl p-3 mb-5 flex items-start gap-3">
-                  <CheckCircle size={20} className="text-green-500 shrink-0 mt-0.5" />
-                  <div>
-                    <p className="text-sm font-bold text-green-800">Marca Detectada!</p>
-                    <p className="text-xs text-green-600">O sistema pré-preencheu o setor e a marca com base no código.</p>
+            {/* ÁREA DA CONVERSA */}
+            <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5">
+              {mensagens.length === 0 ? (
+                <motion.div
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  className="h-full flex flex-col justify-center items-center text-center max-w-lg mx-auto py-8"
+                >
+                  <div className="w-12 h-12 rounded-2xl bg-[#F5F5F7] border border-black/[0.06] flex items-center justify-center text-[#1D1D1F] mb-4">
+                    <Sparkles size={22} strokeWidth={1.6} />
                   </div>
-                </div>
-              ) : dados.codigoBarras && (
-                <div className="bg-yellow-50 border border-yellow-200 rounded-xl p-3 mb-5">
-                  <p className="text-sm font-bold text-yellow-800">Código não reconhecido.</p>
-                  <p className="text-xs text-yellow-700">Por favor, selecione a marca e o setor manualmente.</p>
+                  <h2 className="text-lg sm:text-xl font-bold text-[#1D1D1F] tracking-tight">
+                    Como posso ajudar no catálogo hoje?
+                  </h2>
+                  <p className="text-sm text-[#6E6E73] mt-2 leading-relaxed">
+                    Peça para criar setores, vincular marcas ao setor certo, cadastrar um produto com estoque e validade ou ajustar um item específico.
+                  </p>
+
+                  <div className="flex flex-wrap justify-center gap-2 mt-6">
+                    {QUICK_PROMPTS.map((prompt) => (
+                      <button
+                        key={prompt}
+                        type="button"
+                        onClick={() => void enviarMensagem(prompt)}
+                        className="px-3.5 py-2 rounded-full text-xs font-medium text-[#1D1D1F] bg-[#F5F5F7] hover:bg-[#EBEBED] border border-black/[0.05] transition-colors cursor-pointer"
+                      >
+                        {prompt}
+                      </button>
+                    ))}
+                  </div>
+                </motion.div>
+              ) : (
+                mensagens.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
+                  >
+                    <div
+                      className={`max-w-[92%] sm:max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                        msg.role === 'user'
+                          ? 'bg-[#1D1D1F] text-white'
+                          : 'bg-[#F5F5F7] text-[#1D1D1F] border border-black/[0.04]'
+                      }`}
+                    >
+                      <p className="whitespace-pre-wrap">{msg.text}</p>
+
+                      {msg.proposedAction && (
+                        <AgenteVolteActionCard
+                          action={msg.proposedAction}
+                          status={msg.actionStatus}
+                          errorMessage={msg.actionError}
+                          setores={setores}
+                          marcas={marcas}
+                          onConfirm={(editedAction) => void executarAcaoAprovada(msg.id, editedAction)}
+                          onCancel={() => cancelarAcao(msg.id)}
+                        />
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+
+              {enviando && (
+                <div className="flex items-start">
+                  <div className="rounded-2xl px-4 py-3 bg-[#F5F5F7] border border-black/[0.04] text-xs font-medium text-[#6E6E73] flex items-center gap-2">
+                    <Loader2 size={14} className="animate-spin text-[#1D1D1F]" />
+                    <span>Analisando catálogo da loja...</span>
+                  </div>
                 </div>
               )}
 
-              {/* NOME E FOTO */}
-              <div className="flex gap-4 mb-6">
-                {dados.fotoUrlExterna && (
-                  <img src={dados.fotoUrlExterna} alt="Produto" className="w-16 h-16 object-cover rounded-xl shadow-sm bg-white border border-gray-100" />
-                )}
-                <div className="flex-1 min-w-0 flex flex-col justify-center">
-                  <p className="text-xs font-bold text-blue-600 uppercase tracking-widest mb-0.5">Nome do Produto</p>
-                  <input 
-                    type="text" 
-                    placeholder="Ex: Malbec 100ml"
-                    value={dados.nome} 
-                    onChange={e => setDados({...dados, nome: e.target.value})}
-                    autoFocus={!dados.nome} // Foca automático se a internet não tiver achado o nome
-                    className="w-full font-bold text-gray-800 text-sm bg-transparent border-b-2 border-gray-200 focus:border-blue-400 outline-none pb-1 transition-colors"
-                  />
-                </div>
-              </div>
+              <div ref={chatEndRef} />
+            </div>
 
-              <div className="space-y-4 mb-8">
-                {/* SETOR E MARCA */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="flex flex-col gap-1.5 w-full">
-                    <label className="text-xs font-bold text-gray-400 uppercase tracking-wide pl-1">Setor</label>
-                    <select 
-                      value={dados.setorId} 
-                      onChange={e => setDados({...dados, setorId: e.target.value, marcaId: ''})} 
-                      className="w-full h-12 bg-gray-50 border border-gray-200 rounded-xl text-gray-800 px-3 font-semibold text-sm outline-none focus:bg-white focus:border-blue-400 transition-colors"
-                    >
-                      <option value="">Selecione...</option>
-                      {setoresDoBanco.map(s => <option key={s.id} value={s.id}>{s.nome}</option>)}
-                    </select>
-                  </div>
-
-                  <div className="flex flex-col gap-1.5 w-full">
-                    <label className="text-xs font-bold text-gray-400 uppercase tracking-wide pl-1">Marca</label>
-                    <select 
-                      value={dados.marcaId} 
-                      onChange={e => setDados({...dados, marcaId: e.target.value})}
-                      disabled={!dados.setorId}
-                      className="w-full h-12 bg-gray-50 border border-gray-200 rounded-xl text-gray-800 px-3 font-semibold text-sm outline-none focus:bg-white focus:border-blue-400 transition-colors disabled:opacity-50"
-                    >
-                      <option value="">Selecione...</option>
-                      {marcasDisponiveis.map(m => <option key={m.id} value={m.id}>{m.nome}</option>)}
-                    </select>
-                  </div>
-                </div>
-
-                {/* VALORES E ESTOQUE */}
-                <div className="grid grid-cols-3 gap-3">
-                  <div className="flex flex-col gap-1.5 w-full">
-                    <label className="text-xs font-bold text-gray-400 uppercase tracking-wide pl-1">Qtd</label>
-                    <div className="relative">
-                      <div className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"><Hash size={14} /></div>
-                      <input type="number" inputMode="numeric" placeholder="0" value={dados.estoque} onChange={e => setDados({...dados, estoque: e.target.value})}
-                        className="w-full h-12 bg-gray-50 border border-gray-200 rounded-xl text-gray-800 pl-8 pr-2 font-bold text-sm outline-none focus:bg-white focus:border-blue-400"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col gap-1.5 w-full">
-                    <label className="text-xs font-bold text-gray-400 uppercase tracking-wide pl-1">Custo</label>
-                    <div className="relative">
-                      <div className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"><DollarSign size={14} /></div>
-                      <input type="text" inputMode="decimal" placeholder="0,00" value={dados.precoCusto} onChange={e => setDados({...dados, precoCusto: e.target.value})}
-                        className="w-full h-12 bg-gray-50 border border-gray-200 rounded-xl text-gray-800 pl-8 pr-2 font-bold text-sm outline-none focus:bg-white focus:border-blue-400"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col gap-1.5 w-full">
-                    <label className="text-xs font-bold text-gray-400 uppercase tracking-wide pl-1">Venda</label>
-                    <div className="relative">
-                      <div className="absolute left-3 top-1/2 -translate-y-1/2 text-green-500"><DollarSign size={14} /></div>
-                      <input type="text" inputMode="decimal" placeholder="0,00" value={dados.precoVenda} onChange={e => setDados({...dados, precoVenda: e.target.value})}
-                        className="w-full h-12 bg-gray-50 border border-green-200 rounded-xl text-gray-800 pl-8 pr-2 font-bold text-sm outline-none focus:bg-green-50 focus:border-green-400"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* DATA DE VALIDADE (OPCIONAL) */}
-                <div className="flex flex-col gap-1.5 w-full">
-                  <label className="text-xs font-bold text-gray-400 uppercase tracking-wide pl-1">
-                    Data de Validade (Opcional)
-                  </label>
-                  <div className="relative">
-                    <div className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"><Calendar size={14} /></div>
-                    <input
-                      type="date"
-                      value={dados.dataValidade}
-                      onChange={e => setDados({ ...dados, dataValidade: e.target.value })}
-                      className="w-full h-12 bg-gray-50 border border-gray-200 rounded-xl text-gray-800 pl-9 pr-3 font-semibold text-sm outline-none focus:bg-white focus:border-blue-400 transition-colors"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex gap-3">
-                <button onClick={() => setEtapa(1)} className="p-4 bg-gray-100 rounded-2xl text-gray-500 hover:bg-gray-200 transition-colors">
-                  <ArrowLeft size={24} />
-                </button>
-                <button 
-                  onClick={finalizarCadastro}
-                  disabled={carregando}
-                  className="flex-1 py-5 font-bold text-white bg-[#1D1D1F] rounded-2xl hover:bg-black shadow-xl shadow-gray-200 transition-transform active:scale-95 flex items-center justify-center gap-2 text-lg disabled:opacity-70 disabled:cursor-not-allowed"
+            {/* INPUT DE MENSAGEM */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                void enviarMensagem()
+              }}
+              className="p-4 border-t border-black/[0.06] bg-white"
+            >
+              <div className="flex items-center gap-2 bg-[#F5F5F7] rounded-2xl p-1.5 pl-4 border border-black/[0.06] focus-within:border-black/25 focus-within:bg-white transition-all">
+                <input
+                  type="text"
+                  value={entrada}
+                  onChange={(e) => setEntrada(e.target.value)}
+                  disabled={enviando}
+                  placeholder="Ex: Adicione a marca Wepink ou cadastre um perfume..."
+                  className="flex-1 bg-transparent text-sm text-[#1D1D1F] placeholder-[#86868B] outline-none py-2 disabled:opacity-60"
+                />
+                <button
+                  type="submit"
+                  disabled={enviando || !entrada.trim()}
+                  className="w-10 h-10 rounded-xl bg-[#1D1D1F] hover:bg-black text-white flex items-center justify-center transition-colors disabled:bg-gray-300 disabled:cursor-not-allowed shrink-0"
+                  aria-label="Enviar mensagem"
                 >
-                  <PackagePlus size={22} /> Salvar Produto
+                  {enviando ? <Loader2 size={16} className="animate-spin" /> : <ArrowUp size={18} />}
                 </button>
               </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+              <p className="text-[11px] text-[#86868B] mt-2 text-center">
+                Para cadastros em lote por foto ou PDF, use a aba <strong>Importar Nota / PDF</strong> acima.
+              </p>
+            </form>
+          </div>
+        )}
       </div>
-
-      {cameraBarcodeAtiva && (
-        <div className="fixed inset-0 z-[100] bg-black">
-          <LeitorCamera onSucesso={processarCodigo} onFechar={() => setCameraBarcodeAtiva(false)} />
-        </div>
-      )}
     </div>
   )
 }

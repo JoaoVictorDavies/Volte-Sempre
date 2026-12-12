@@ -194,12 +194,12 @@ export default function AdminHome() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
 
-            {/* NOVO CARD: CADASTRO COM IA */}
+            {/* NOVO CARD: AGENTE VOLTE AI */}
             <Link
               to="/registro-ia"
               className="group flex flex-col justify-between bg-white rounded-3xl p-8 transition-all duration-300 ease-in-out hover:scale-[1.02] hover:shadow-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-fuchsia-500"
               style={{ boxShadow: '0 2px 20px rgba(0,0,0,0.06)' }}
-              aria-label="Ir para Registro Inteligente"
+              aria-label="Ir para Agente Volte AI"
             >
               <div>
                 <div className="w-10 h-10 rounded-2xl bg-fuchsia-50 flex items-center justify-center text-fuchsia-500 mb-5">
@@ -209,13 +209,13 @@ export default function AdminHome() {
                   className="text-lg font-semibold text-[#1D1D1F] leading-snug"
                   style={{ letterSpacing: '-0.01em' }}
                 >
-                  Registro Inteligente
+                  Agente Volte AI
                   <span className="ml-2 text-xs font-medium text-fuchsia-500 bg-fuchsia-50 px-2 py-0.5 rounded-full align-middle">
-                    I.A.
+                    Assistente
                   </span>
                 </h3>
                 <p className="text-[#86868B] mt-2 text-sm leading-relaxed">
-                  Fotografe o rótulo da embalagem e deixe a inteligência artificial ler os textos e extrair os dados.
+                  Converse com o assistente para criar setores, marcas, cadastrar produtos ou importar notas e PDFs.
                 </p>
               </div>
               <div className="mt-6 flex items-center text-fuchsia-500 text-sm font-medium gap-1 transition-all duration-300 group-hover:gap-2">
