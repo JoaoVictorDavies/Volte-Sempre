@@ -35,6 +35,70 @@ function cleanDigits(value) {
   return String(value || '').replace(/\D/g, '')
 }
 
+function isValidCpf(digits) {
+  if (!/^\d{11}$/.test(digits) || /^(\d)\1{10}$/.test(digits)) return false
+  let sum = 0
+  for (let i = 0; i < 9; i += 1) {
+    sum += Number(digits[i]) * (10 - i)
+  }
+  let check1 = (sum * 10) % 11
+  if (check1 === 10) check1 = 0
+  if (check1 !== Number(digits[9])) return false
+
+  sum = 0
+  for (let i = 0; i < 10; i += 1) {
+    sum += Number(digits[i]) * (11 - i)
+  }
+  let check2 = (sum * 10) % 11
+  if (check2 === 10) check2 = 0
+  return check2 === Number(digits[10])
+}
+
+function isValidCnpj(digits) {
+  if (!/^\d{14}$/.test(digits) || /^(\d)\1{13}$/.test(digits)) return false
+  const weights1 = [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]
+  const weights2 = [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]
+
+  let sum = 0
+  for (let i = 0; i < 12; i += 1) {
+    sum += Number(digits[i]) * weights1[i]
+  }
+  let rem = sum % 11
+  const check1 = rem < 2 ? 0 : 11 - rem
+  if (check1 !== Number(digits[12])) return false
+
+  sum = 0
+  for (let i = 0; i < 13; i += 1) {
+    sum += Number(digits[i]) * weights2[i]
+  }
+  rem = sum % 11
+  const check2 = rem < 2 ? 0 : 11 - rem
+  return check2 === Number(digits[13])
+}
+
+function isValidCpfCnpj(raw) {
+  const digits = cleanDigits(raw)
+  if (digits.length === 11) return isValidCpf(digits)
+  if (digits.length === 14) return isValidCnpj(digits)
+  return false
+}
+
+function isValidEmail(email) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim())
+}
+
+async function fetchFirstSubscriptionPayment({ baseUrl, apiKey, subscriptionId }) {
+  const path = `/subscriptions/${subscriptionId}/payments?limit=1`
+  const firstTry = await asaasRequest({ baseUrl, apiKey, path }).catch(() => ({ data: [] }))
+  if (Array.isArray(firstTry?.data) && firstTry.data.length > 0) {
+    return firstTry.data[0]
+  }
+
+  await new Promise((resolve) => setTimeout(resolve, 600))
+  const secondTry = await asaasRequest({ baseUrl, apiKey, path }).catch(() => ({ data: [] }))
+  return Array.isArray(secondTry?.data) ? (secondTry.data[0] || null) : null
+}
+
 function getTodayIsoBr() {
   const now = new Date()
   const formatter = new Intl.DateTimeFormat('en-CA', {
@@ -143,9 +207,19 @@ export default async function handler(req, res) {
     const emailPagador = String(pagador.email || profile.email || '').trim()
     const telefonePagador = cleanDigits(pagador.telefone)
 
-    if (!nomePagador || (cpfCnpj.length !== 11 && cpfCnpj.length !== 14) || !emailPagador) {
+    if (!nomePagador) {
       return res.status(400).json({
-        error: 'Informe nome completo, CPF/CNPJ válido e e-mail do responsável financeiro.',
+        error: 'Informe o nome completo ou razão social do responsável financeiro.',
+      })
+    }
+    if (!isValidCpfCnpj(cpfCnpj)) {
+      return res.status(400).json({
+        error: 'Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido para cadastro no Asaas.',
+      })
+    }
+    if (!isValidEmail(emailPagador)) {
+      return res.status(400).json({
+        error: 'Informe um e-mail de faturamento válido.',
       })
     }
 
@@ -154,6 +228,7 @@ export default async function handler(req, res) {
       const cartao = req.body?.cartao || {}
       const number = cleanDigits(cartao.number)
       const expiryMonth = cleanDigits(cartao.expiryMonth).padStart(2, '0')
+      const expiryMonthNum = Number(expiryMonth)
       const expiryYear = cleanDigits(cartao.expiryYear)
       const ccv = cleanDigits(cartao.ccv)
       const holderName = String(cartao.holderName || nomePagador).trim()
@@ -163,13 +238,15 @@ export default async function handler(req, res) {
       if (
         number.length < 13
         || expiryMonth.length !== 2
+        || expiryMonthNum < 1
+        || expiryMonthNum > 12
         || (expiryYear.length !== 2 && expiryYear.length !== 4)
         || ccv.length < 3
         || postalCode.length !== 8
         || !addressNumber
       ) {
         return res.status(400).json({
-          error: 'Preencha todos os dados do cartão de crédito, CEP (8 dígitos) e número do endereço.',
+          error: 'Preencha todos os dados do cartão de crédito (mês 01-12), CEP (8 dígitos) e número do endereço.',
         })
       }
 
@@ -205,8 +282,19 @@ export default async function handler(req, res) {
 
     const baseUrl = getAsaasBaseUrl(env)
 
-    // 1. Localiza ou cria cliente no Asaas
+    // 1. Localiza ou cria cliente no Asaas (validando se customerId salvo existe no ambiente atual)
     let customerId = assinaturaAtual?.asaas_customer_id || null
+    if (customerId) {
+      const existingCustomer = await asaasRequest({
+        baseUrl,
+        apiKey: asaasApiKey,
+        path: `/customers/${customerId}`,
+      }).catch(() => null)
+      if (!existingCustomer?.id || existingCustomer.deleted) {
+        customerId = null
+      }
+    }
+
     if (!customerId) {
       const existingCustomers = await asaasRequest({
         baseUrl,
@@ -226,7 +314,7 @@ export default async function handler(req, res) {
             cpfCnpj,
             email: emailPagador,
             mobilePhone: telefonePagador || undefined,
-            externalReference: profile.loja_id,
+            externalReference: String(profile.loja_id).slice(0, 100),
           },
         })
         customerId = createdCustomer.id
@@ -243,11 +331,7 @@ export default async function handler(req, res) {
       }).catch(() => null)
     }
 
-    const externalReference = JSON.stringify({
-      loja_id: profile.loja_id,
-      plano_codigo: plano.codigo,
-      metodo_pagamento: metodoPagamento,
-    })
+    const externalReference = `${profile.loja_id}|${plano.codigo}|${metodoPagamento}`.slice(0, 100)
 
     const subscriptionBody = {
       customer: customerId,
@@ -255,7 +339,7 @@ export default async function handler(req, res) {
       value: plano.valor,
       nextDueDate: getTodayIsoBr(),
       cycle: 'MONTHLY',
-      description: `Volte!Sempre - ${plano.nome} (${profile.lojas?.nome || 'Loja'})`,
+      description: `Volte!Sempre - ${plano.nome} (${profile.lojas?.nome || 'Loja'})`.slice(0, 255),
       externalReference,
       ...(cardPayload || {}),
       ...(req.headers['x-forwarded-for']
@@ -272,14 +356,12 @@ export default async function handler(req, res) {
     })
 
     // 3. Consulta a primeira cobrança gerada pela assinatura recorrente
-    const paymentsList = await asaasRequest({
+    const firstPayment = await fetchFirstSubscriptionPayment({
       baseUrl,
       apiKey: asaasApiKey,
-      path: `/subscriptions/${subscription.id}/payments?limit=1`,
-    }).catch(() => ({ data: [] }))
-
-    const firstPayment = Array.isArray(paymentsList?.data) ? paymentsList.data[0] : null
-    const checkoutUrl = firstPayment?.invoiceUrl || null
+      subscriptionId: subscription.id,
+    })
+    const checkoutUrl = firstPayment?.invoiceUrl || firstPayment?.bankSlipUrl || null
     const pagoNaHora = firstPayment && (firstPayment.status === 'CONFIRMED' || firstPayment.status === 'RECEIVED')
 
     const now = new Date()
@@ -305,12 +387,13 @@ export default async function handler(req, res) {
         : {}),
     }
 
-    await supabaseAdmin
+    const { error: upsertAssinaturaError } = await supabaseAdmin
       .from('assinaturas_loja')
       .upsert(assinaturaPatch, { onConflict: 'loja_id' })
+    if (upsertAssinaturaError) throw upsertAssinaturaError
 
     if (firstPayment?.id) {
-      await supabaseAdmin.from('assinaturas_faturas').upsert({
+      const { error: upsertFaturaError } = await supabaseAdmin.from('assinaturas_faturas').upsert({
         loja_id: profile.loja_id,
         asaas_payment_id: firstPayment.id,
         asaas_subscription_id: subscription.id,
@@ -320,9 +403,10 @@ export default async function handler(req, res) {
         status: firstPayment.status,
         vencimento: firstPayment.dueDate || null,
         pago_em: pagoNaHora ? now.toISOString() : null,
-        invoice_url: firstPayment.invoiceUrl || null,
+        invoice_url: checkoutUrl,
         atualizado_em: now.toISOString(),
       }, { onConflict: 'asaas_payment_id' })
+      if (upsertFaturaError) throw upsertFaturaError
     }
 
     const updatedStatus = await supabaseUser.rpc('obter_status_assinatura_loja')

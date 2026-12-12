@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   AlertTriangle, ArrowLeft, Check, CheckCircle2, CreditCard, ExternalLink,
@@ -16,9 +16,71 @@ const STATUS_BADGE = {
   suspensa: { label: 'Suspensa', cls: 'bg-rose-50 text-rose-700 border-rose-200' },
 }
 
+function limparDigitos(valor) {
+  return String(valor || '').replace(/\D/g, '')
+}
+
+function validarCpf(digits) {
+  if (!/^\d{11}$/.test(digits) || /^(\d)\1{10}$/.test(digits)) return false
+  let soma = 0
+  for (let i = 0; i < 9; i += 1) soma += Number(digits[i]) * (10 - i)
+  let dv1 = (soma * 10) % 11
+  if (dv1 === 10) dv1 = 0
+  if (dv1 !== Number(digits[9])) return false
+
+  soma = 0
+  for (let i = 0; i < 10; i += 1) soma += Number(digits[i]) * (11 - i)
+  let dv2 = (soma * 10) % 11
+  if (dv2 === 10) dv2 = 0
+  return dv2 === Number(digits[10])
+}
+
+function validarCnpj(digits) {
+  if (!/^\d{14}$/.test(digits) || /^(\d)\1{13}$/.test(digits)) return false
+  const pesos1 = [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]
+  const pesos2 = [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]
+
+  let soma = 0
+  for (let i = 0; i < 12; i += 1) soma += Number(digits[i]) * pesos1[i]
+  let resto = soma % 11
+  const dv1 = resto < 2 ? 0 : 11 - resto
+  if (dv1 !== Number(digits[12])) return false
+
+  soma = 0
+  for (let i = 0; i < 13; i += 1) soma += Number(digits[i]) * pesos2[i]
+  resto = soma % 11
+  const dv2 = resto < 2 ? 0 : 11 - resto
+  return dv2 === Number(digits[13])
+}
+
+function validarCpfCnpj(valor) {
+  const digits = limparDigitos(valor)
+  if (digits.length === 11) return validarCpf(digits)
+  if (digits.length === 14) return validarCnpj(digits)
+  return false
+}
+
+function validarEmail(valor) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(valor || '').trim())
+}
+
+async function fetchAssinaturaPayload() {
+  const { data: { session } } = await supabase.auth.getSession()
+  if (!session?.access_token) throw new Error('Sessão expirada.')
+
+  const response = await fetch('/api/asaas-assinatura', {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${session.access_token}` },
+  })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(data?.error || 'Erro ao carregar assinatura.')
+  return data
+}
+
 export default function Planos() {
   const navigate = useNavigate()
   const { profile, refreshSubscriptionStatus } = useAuth()
+  const pagamentoSectionRef = useRef(null)
 
   const [carregando, setCarregando] = useState(true)
   const [statusLoja, setStatusLoja] = useState(null)
@@ -32,6 +94,7 @@ export default function Planos() {
   const [planoSelecionado, setPlanoSelecionado] = useState('essencial')
   const [metodoSelecionado, setMetodoSelecionado] = useState('PIX_AUTOMATICO')
   const [processando, setProcessando] = useState(false)
+  const [reloadNonce, setReloadNonce] = useState(0)
 
   const [pagador, setPagador] = useState({
     nome: profile?.nome || '',
@@ -49,49 +112,98 @@ export default function Planos() {
     addressNumber: '',
   })
 
-  const carregarDados = useCallback(async () => {
-    setCarregando(true)
-    setErro('')
-    try {
-      const { data: { session } } = await supabase.auth.getSession()
-      if (!session?.access_token) throw new Error('Sessão expirada.')
-
-      const response = await fetch('/api/asaas-assinatura', {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${session.access_token}` },
-      })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data?.error || 'Erro ao carregar assinatura.')
-
-      setStatusLoja(data.status)
-      setFaturas(data.faturas || [])
-      setAsaasConfigurado(Boolean(data.asaas_configurado))
-      setAmbienteAsaas(data.ambiente || 'production')
-      if (data.status?.asaas_checkout_url) {
-        setCheckoutUrl(data.status.asaas_checkout_url)
-      }
-      if (data.status?.plano_codigo) {
-        setPlanoSelecionado(data.status.plano_codigo)
-      }
-      if (data.status?.metodo_pagamento) {
-        setMetodoSelecionado(data.status.metodo_pagamento)
-      }
-    } catch (error) {
-      setErro(error.message)
-    } finally {
-      setCarregando(false)
-    }
-  }, [])
-
   useEffect(() => {
-    void Promise.resolve().then(carregarDados)
-  }, [carregarDados])
+    let cancelado = false
+    void Promise.resolve().then(async () => {
+      setCarregando(true)
+      setErro('')
+      try {
+        const data = await fetchAssinaturaPayload()
+        if (cancelado) return
+
+        setStatusLoja(data.status)
+        setFaturas(data.faturas || [])
+        setAsaasConfigurado(Boolean(data.asaas_configurado))
+        setAmbienteAsaas(data.ambiente || 'production')
+        if (data.status?.asaas_checkout_url) {
+          setCheckoutUrl(data.status.asaas_checkout_url)
+        }
+        if (data.status?.plano_codigo) {
+          setPlanoSelecionado(data.status.plano_codigo)
+        }
+        if (data.status?.metodo_pagamento) {
+          setMetodoSelecionado(data.status.metodo_pagamento)
+        }
+      } catch (error) {
+        if (!cancelado) setErro(error.message)
+      } finally {
+        if (!cancelado) setCarregando(false)
+      }
+    })
+    return () => {
+      cancelado = true
+    }
+  }, [reloadNonce])
+
+  const carregarDados = () => {
+    setReloadNonce((prev) => prev + 1)
+  }
+
+  const selecionarPlano = (codigo) => {
+    setPlanoSelecionado(codigo)
+    setErro('')
+    pagamentoSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
 
   const ativarAssinatura = async (event) => {
     event.preventDefault()
-    setProcessando(true)
     setErro('')
     setSucessoMsg('')
+
+    const nomePagador = String(pagador.nome || '').trim()
+    const emailPagador = String(pagador.email || '').trim()
+    if (!nomePagador) {
+      setErro('Informe o nome completo ou razão social do responsável financeiro.')
+      return
+    }
+    if (!validarCpfCnpj(pagador.cpfCnpj)) {
+      setErro('Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido para cadastrar no Asaas.')
+      return
+    }
+    if (!validarEmail(emailPagador)) {
+      setErro('Informe um e-mail de faturamento válido.')
+      return
+    }
+
+    if (metodoSelecionado === 'CREDIT_CARD') {
+      const holderName = String(cartao.holderName || nomePagador).trim()
+      const cardNumber = limparDigitos(cartao.number)
+      const expiryMonth = limparDigitos(cartao.expiryMonth).padStart(2, '0')
+      const expiryMonthNum = Number(expiryMonth)
+      const expiryYear = limparDigitos(cartao.expiryYear)
+      const ccv = limparDigitos(cartao.ccv)
+      const postalCode = limparDigitos(cartao.postalCode)
+      const addressNumber = String(cartao.addressNumber || '').trim()
+
+      if (!holderName || cardNumber.length < 13) {
+        setErro('Informe o nome impresso e um número de cartão de crédito válido.')
+        return
+      }
+      if (expiryMonth.length !== 2 || expiryMonthNum < 1 || expiryMonthNum > 12 || (expiryYear.length !== 2 && expiryYear.length !== 4)) {
+        setErro('Informe um mês (01 a 12) e ano válidos para a validade do cartão.')
+        return
+      }
+      if (ccv.length < 3 || ccv.length > 4) {
+        setErro('Informe o código de segurança (CVV) com 3 ou 4 dígitos.')
+        return
+      }
+      if (postalCode.length !== 8 || !addressNumber) {
+        setErro('Informe o CEP (8 dígitos) e o número do endereço do titular do cartão.')
+        return
+      }
+    }
+
+    setProcessando(true)
     try {
       const { data: { session } } = await supabase.auth.getSession()
       if (!session?.access_token) throw new Error('Sessão expirada.')
@@ -109,13 +221,13 @@ export default function Planos() {
           ...(metodoSelecionado === 'CREDIT_CARD' ? { cartao } : {}),
         }),
       })
-      const data = await response.json()
+      const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data?.error || 'Não foi possível criar a assinatura.')
 
       if (data.checkout_url) setCheckoutUrl(data.checkout_url)
       if (data.status) setStatusLoja(data.status)
       await refreshSubscriptionStatus()
-      await carregarDados()
+      carregarDados()
       setSucessoMsg(
         metodoSelecionado === 'PIX_AUTOMATICO'
           ? 'Assinatura recorrente criada! Autorize o Pix Automático no link gerado abaixo para ativar imediatamente.'
@@ -166,7 +278,7 @@ export default function Planos() {
 
           <button
             type="button"
-            onClick={() => void carregarDados()}
+            onClick={carregarDados}
             disabled={carregando}
             className="self-start sm:self-auto inline-flex items-center gap-2 rounded-xl bg-white border border-black/[0.08] px-4 py-2.5 text-xs font-semibold text-[#1D1D1F] hover:bg-gray-50 transition-colors"
           >
@@ -182,9 +294,21 @@ export default function Planos() {
         )}
 
         {sucessoMsg && (
-          <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800 flex items-start gap-2.5">
-            <CheckCircle2 size={18} className="shrink-0 mt-0.5" />
-            <span>{sucessoMsg}</span>
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <CheckCircle2 size={18} className="shrink-0 mt-0.5" />
+              <span>{sucessoMsg}</span>
+            </div>
+            {checkoutUrl && (
+              <a
+                href={checkoutUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white px-3.5 py-2 text-xs font-semibold transition-colors"
+              >
+                Abrir fatura / autorização <ExternalLink size={13} />
+              </a>
+            )}
           </div>
         )}
 
@@ -293,7 +417,7 @@ export default function Planos() {
             return (
               <div
                 key={plano.codigo}
-                onClick={() => setPlanoSelecionado(plano.codigo)}
+                onClick={() => selecionarPlano(plano.codigo)}
                 className={`cursor-pointer rounded-3xl border p-6 transition-all flex flex-col justify-between bg-white ${
                   selecionado
                     ? 'border-[#1D1D1F] ring-2 ring-[#1D1D1F]/10 shadow-md'
@@ -324,7 +448,10 @@ export default function Planos() {
 
                 <button
                   type="button"
-                  onClick={() => setPlanoSelecionado(plano.codigo)}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    selecionarPlano(plano.codigo)
+                  }}
                   className={`mt-6 w-full rounded-2xl py-3 text-xs font-semibold transition-colors ${
                     selecionado
                       ? 'bg-[#1D1D1F] text-white'
@@ -339,7 +466,10 @@ export default function Planos() {
         </section>
 
         {/* 3. ASSINATURA RECORRENTE ASAAS (EXCLUSIVAMENTE PIX AUTOMÁTICO OU CARTÃO MENSAL) */}
-        <section className="rounded-3xl border border-black/[0.06] bg-white p-6 shadow-sm">
+        <section
+          ref={pagamentoSectionRef}
+          className="scroll-mt-6 rounded-3xl border border-black/[0.06] bg-white p-6 shadow-sm"
+        >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-5">
             <div>
               <h2 className="text-lg font-bold text-[#1D1D1F]">

@@ -1,13 +1,33 @@
 import { createClient } from '@supabase/supabase-js'
 
+const PLAN_VALUES = {
+  essencial: 197.9,
+  escala: 497.9,
+}
+
 function parseExternalReference(ref) {
   if (!ref || typeof ref !== 'string') return {}
+  const trimmed = ref.trim()
+  if (trimmed.includes('|')) {
+    const [lojaIdRaw, planoRaw, metodoRaw] = trimmed.split('|').map((item) => item.trim())
+    return {
+      loja_id: lojaIdRaw || null,
+      plano_codigo: planoRaw === 'essencial' || planoRaw === 'escala' ? planoRaw : null,
+      metodo_pagamento: metodoRaw === 'PIX_AUTOMATICO' || metodoRaw === 'CREDIT_CARD' ? metodoRaw : null,
+    }
+  }
   try {
-    const parsed = JSON.parse(ref)
+    const parsed = JSON.parse(trimmed)
     return parsed && typeof parsed === 'object' ? parsed : {}
   } catch {
     return {}
   }
+}
+
+function toIsoOrNow(dateValue, fallbackDate = new Date()) {
+  if (!dateValue) return fallbackDate.toISOString()
+  const parsed = new Date(dateValue)
+  return Number.isNaN(parsed.getTime()) ? fallbackDate.toISOString() : parsed.toISOString()
 }
 
 export default async function handler(req, res) {
@@ -43,24 +63,39 @@ export default async function handler(req, res) {
 
   try {
     const subscriptionId = payment?.subscription || subscription?.id || null
+    const customerId = payment?.customer || subscription?.customer || null
     const refData = parseExternalReference(payment?.externalReference || subscription?.externalReference)
 
     let assinatura = null
     if (subscriptionId) {
-      const { data } = await supabaseAdmin
+      const { data, error } = await supabaseAdmin
         .from('assinaturas_loja')
         .select('*')
         .eq('asaas_subscription_id', subscriptionId)
         .maybeSingle()
+      if (error) throw error
       assinatura = data
     }
 
     if (!assinatura && refData.loja_id) {
-      const { data } = await supabaseAdmin
+      const { data, error } = await supabaseAdmin
         .from('assinaturas_loja')
         .select('*')
         .eq('loja_id', refData.loja_id)
         .maybeSingle()
+      if (error) throw error
+      assinatura = data
+    }
+
+    if (!assinatura && customerId) {
+      const { data, error } = await supabaseAdmin
+        .from('assinaturas_loja')
+        .select('*')
+        .eq('asaas_customer_id', customerId)
+        .order('atualizado_em', { ascending: false })
+        .limit(1)
+        .maybeSingle()
+      if (error) throw error
       assinatura = data
     }
 
@@ -76,70 +111,69 @@ export default async function handler(req, res) {
 
     if (payment?.id) {
       const paid = event === 'PAYMENT_CONFIRMED' || event === 'PAYMENT_RECEIVED'
-      await supabaseAdmin.from('assinaturas_faturas').upsert({
+      const { error: faturaError } = await supabaseAdmin.from('assinaturas_faturas').upsert({
         loja_id: assinatura.loja_id,
         asaas_payment_id: payment.id,
-        asaas_subscription_id: subscriptionId,
+        asaas_subscription_id: subscriptionId || assinatura.asaas_subscription_id || null,
         plano_codigo: planoCodigo,
         metodo_pagamento: metodoPagamento,
-        valor: Number(payment.value || assinatura.valor_mensal || 0),
+        valor: Number(payment.value || PLAN_VALUES[planoCodigo] || assinatura.valor_mensal || 0),
         status: payment.status || event,
         vencimento: payment.dueDate || null,
-        pago_em: paid ? (payment.paymentDate || now.toISOString()) : null,
-        invoice_url: payment.invoiceUrl || null,
+        pago_em: paid ? toIsoOrNow(payment.paymentDate || payment.confirmedDate, now) : null,
+        invoice_url: payment.invoiceUrl || payment.bankSlipUrl || null,
         payload_resumo: { event, billingType: payment.billingType || null },
         atualizado_em: now.toISOString(),
       }, { onConflict: 'asaas_payment_id' })
+      if (faturaError) throw faturaError
     }
 
+    let updatePayload = null
     if (event === 'PAYMENT_CONFIRMED' || event === 'PAYMENT_RECEIVED') {
       const cycleEnd = new Date(now.getTime() + 30 * 86400000)
-      await supabaseAdmin
-        .from('assinaturas_loja')
-        .update({
-          status: 'ativa',
-          plano_codigo: planoCodigo,
-          metodo_pagamento: metodoPagamento,
-          inadimplente_desde: null,
-          ciclo_atual_inicio: now.toISOString(),
-          ciclo_atual_fim: cycleEnd.toISOString(),
-          excedente_estoque_desde: planoCodigo === 'escala' ? null : assinatura.excedente_estoque_desde,
-          ultimo_evento_asaas: event,
-          atualizado_em: now.toISOString(),
-        })
-        .eq('loja_id', assinatura.loja_id)
+      updatePayload = {
+        status: 'ativa',
+        plano_codigo: planoCodigo,
+        metodo_pagamento: metodoPagamento,
+        valor_mensal: PLAN_VALUES[planoCodigo] || assinatura.valor_mensal,
+        asaas_subscription_id: subscriptionId || assinatura.asaas_subscription_id || null,
+        asaas_customer_id: customerId || assinatura.asaas_customer_id || null,
+        inadimplente_desde: null,
+        ciclo_atual_inicio: now.toISOString(),
+        ciclo_atual_fim: cycleEnd.toISOString(),
+        excedente_estoque_desde: planoCodigo === 'escala' ? null : assinatura.excedente_estoque_desde,
+        ultimo_evento_asaas: event,
+        atualizado_em: now.toISOString(),
+      }
     } else if (event === 'PAYMENT_OVERDUE') {
-      await supabaseAdmin
-        .from('assinaturas_loja')
-        .update({
-          status: 'inadimplente',
-          inadimplente_desde: assinatura.inadimplente_desde || now.toISOString(),
-          ultimo_evento_asaas: event,
-          atualizado_em: now.toISOString(),
-        })
-        .eq('loja_id', assinatura.loja_id)
+      updatePayload = {
+        status: 'inadimplente',
+        inadimplente_desde: assinatura.inadimplente_desde || now.toISOString(),
+        ultimo_evento_asaas: event,
+        atualizado_em: now.toISOString(),
+      }
     } else if (
       event === 'SUBSCRIPTION_INACTIVATED'
       || event === 'SUBSCRIPTION_DELETED'
       || event === 'PAYMENT_REFUNDED'
     ) {
-      await supabaseAdmin
-        .from('assinaturas_loja')
-        .update({
-          status: event === 'PAYMENT_REFUNDED' ? 'suspensa' : 'cancelada',
-          ultimo_evento_asaas: event,
-          atualizado_em: now.toISOString(),
-        })
-        .eq('loja_id', assinatura.loja_id)
+      updatePayload = {
+        status: event === 'PAYMENT_REFUNDED' ? 'suspensa' : 'cancelada',
+        ultimo_evento_asaas: event,
+        atualizado_em: now.toISOString(),
+      }
     } else {
-      await supabaseAdmin
-        .from('assinaturas_loja')
-        .update({
-          ultimo_evento_asaas: event,
-          atualizado_em: now.toISOString(),
-        })
-        .eq('loja_id', assinatura.loja_id)
+      updatePayload = {
+        ultimo_evento_asaas: event,
+        atualizado_em: now.toISOString(),
+      }
     }
+
+    const { error: updateError } = await supabaseAdmin
+      .from('assinaturas_loja')
+      .update(updatePayload)
+      .eq('loja_id', assinatura.loja_id)
+    if (updateError) throw updateError
 
     return res.status(200).json({ received: true })
   } catch (error) {
