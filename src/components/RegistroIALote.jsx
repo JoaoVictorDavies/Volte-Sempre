@@ -168,8 +168,8 @@ export default function RegistroIALote({ onVoltar }) {
           Você é um assistente de perfumaria experiente. Analise esta imagem ou este PDF de produto.
           Extraia as informações e retorne APENAS um objeto JSON válido.
           O JSON deve conter exatamente estas 4 chaves:
-          "nome": o nome completo do produto com volume (ex: Malbec Black Desodorante Colônia 100ml).
-          "marca": a marca principal do produto (ex: O Boticário, Natura, Eudora).
+          "nome": o nome completo do produto com volume (ex: Colônia Volte Essências 100ml).
+          "marca": a marca principal do produto (ex: Volte Perfumaria, Volte Care, Volte Home).
           "setor": sugira o setor (ex: Perfumaria, Corpo e Banho, Maquiagem).
           "data_validade": data de validade encontrada na embalagem, etiqueta ou PDF no formato YYYY-MM-DD (ex: "2027-09-30"), ou "" caso não exista ou não esteja legível. Se houver apenas mês e ano (ex: 09/2027), use o último dia do mês em YYYY-MM-DD.
         `

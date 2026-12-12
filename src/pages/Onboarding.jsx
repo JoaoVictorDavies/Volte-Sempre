@@ -28,6 +28,7 @@ import {
   Wrench,
 } from 'lucide-react'
 import BrandLogo from '../components/BrandLogo'
+import BrandWordmark from '../components/BrandWordmark'
 import LegalAcceptance from '../components/LegalAcceptance'
 import { useAuth } from '../context/useAuth'
 import { supabase } from '../services/supabase'
@@ -429,7 +430,7 @@ export default function Onboarding() {
           <div className="mt-3.5 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <BrandLogo className="h-7 w-7" />
-              <span className="text-xs font-bold tracking-tight text-[#1D1D1F]">Volte!Sempre</span>
+              <BrandWordmark variant="light" className="text-xs" />
             </div>
 
             <div className="flex items-center gap-2">
@@ -649,7 +650,7 @@ export default function Onboarding() {
                     <div className="rounded-2xl border border-black/[0.08] bg-[#F5F5F7] p-4 space-y-3">
                       <div className="flex justify-end">
                         <div className="rounded-2xl rounded-br-sm bg-[#1D1D1F] px-3.5 py-2 text-xs text-white max-w-[85%]">
-                          Cadastrar marca Wepink no setor Perfumaria
+                          Cadastrar marca Volte Essências no setor Perfumaria
                         </div>
                       </div>
 
@@ -741,7 +742,7 @@ export default function Onboarding() {
                         }}
                         maxLength={120}
                         autoComplete="organization"
-                        placeholder="Ex.: Águas Aromáticas, Farmácia Central..."
+                        placeholder="Ex.: Volte Perfumaria, Drogarias Volte, Volte Construções..."
                         className="w-full rounded-2xl border border-black/[0.12] bg-[#F5F5F7] px-4 py-3.5 text-base font-medium text-[#1D1D1F] outline-none transition focus:border-[#1D1D1F] focus:bg-white"
                       />
                       <p className="text-xs text-[#86868B]">

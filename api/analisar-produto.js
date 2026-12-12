@@ -64,7 +64,7 @@ REGRAS RÍGIDAS DE EXTRAÇÃO:
 
 Retorne EXCLUSIVAMENTE um objeto JSON válido com estas exatas 6 chaves:
 {
-  "nome": "Nome completo visível do produto (ex: Colônia Malbec Black 100ml), ou string vazia se ilegível",
+  "nome": "Nome completo visível do produto (ex: Colônia Volte Essências 100ml), ou string vazia se ilegível",
   "marca": "Marca visível na embalagem, ou string vazia se ilegível",
   "setor": "Setor correspondente da loja ou sugerido, ou string vazia se incerto",
   "volume_peso": "Conteúdo líquido visível (ex: 100ml, 200g, 60 cápsulas), ou string vazia",

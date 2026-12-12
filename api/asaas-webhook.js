@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js'
+import { sendModularNotification } from '../lib/onesignalServer.js'
 
 const PLAN_VALUES = {
   essencial: 197.9,
@@ -279,6 +280,34 @@ export default async function handler(req, res) {
         .update(updatePayload)
         .eq('loja_id', assinatura.loja_id)
       if (updateError) throw updateError
+
+      try {
+        if (PAID_EVENTS.has(event)) {
+          await sendModularNotification({
+            supabaseAdmin,
+            env,
+            lojaId: assinatura.loja_id,
+            modulo: 'planos',
+            onlyOwner: true,
+            titulo: 'Assinatura Confirmada',
+            mensagem: `Pagamento confirmado! O plano ${planoCodigo === 'escala' ? 'Escala' : 'Essencial'} está ativo na sua loja.`,
+            url: '/planos',
+          })
+        } else if (event === 'PAYMENT_OVERDUE') {
+          await sendModularNotification({
+            supabaseAdmin,
+            env,
+            lojaId: assinatura.loja_id,
+            modulo: 'planos',
+            onlyOwner: true,
+            titulo: 'Pendência de Pagamento',
+            mensagem: 'Uma cobrança recorrente está vencida. Regularize em até 3 dias de carência para manter o acesso liberado.',
+            url: '/planos',
+          })
+        }
+      } catch (notifErr) {
+        console.warn('Falha ao notificar evento Asaas via OneSignal:', notifErr)
+      }
     }
 
     return res.status(200).json({ received: true })

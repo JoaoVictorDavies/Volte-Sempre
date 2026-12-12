@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowLeft, ArrowRight } from 'lucide-react'
 import BrandLogo from '../components/BrandLogo'
+import BrandWordmark from '../components/BrandWordmark'
 import { useAuth } from '../context/useAuth'
 
 export default function Login() {
@@ -25,7 +26,9 @@ export default function Login() {
     <main className="flex min-h-screen items-center justify-center bg-[#11100e] px-5 py-12 text-[#f8f6ef]">
       <section className="w-full max-w-md rounded-[2rem] border border-white/10 bg-white/[0.04] p-8 text-center shadow-2xl sm:p-10">
         <BrandLogo className="mx-auto h-16 w-16" />
-        <p className="mt-7 text-xs font-semibold uppercase tracking-[0.2em] text-[#ffdb4d]">Volte!Sempre</p>
+        <p className="mt-7 text-xs font-semibold uppercase tracking-[0.2em] text-white/75">
+          <BrandWordmark variant="dark" />
+        </p>
         <h1 className="mt-3 text-3xl font-semibold tracking-[-0.04em]">Entre na sua loja</h1>
         <p className="mt-3 text-sm leading-6 text-white/55">
           Use sua conta Google para acessar o ponto de venda com segurança.

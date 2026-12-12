@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import { createClient } from '@supabase/supabase-js'
+import { sendModularNotification } from '../lib/onesignalServer.js'
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const DELEGABLE_PERMISSION_KEYS = [
@@ -443,6 +444,21 @@ export default async function handler(req, res) {
           .eq('termos_versao', '1.0.0')
           .eq('privacidade_versao', '1.0.0')
           .maybeSingle()
+
+        try {
+          await sendModularNotification({
+            supabaseAdmin,
+            env: globalThis.process?.env || {},
+            lojaId: convite.loja_id,
+            modulo: 'equipe',
+            excludeUserId: targetUserId,
+            titulo: 'Acesso de Equipe Ativado',
+            mensagem: `${nomeFuncionario} ativou o acesso à loja por QR Code / link.`,
+            url: '/equipe',
+          })
+        } catch (notifErr) {
+          console.warn('Falha ao enviar notificação de ativação de funcionário:', notifErr)
+        }
 
         return res.status(200).json({
           access_token: session.access_token,

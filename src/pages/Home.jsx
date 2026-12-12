@@ -6,6 +6,7 @@ import {
   Smartphone, Sparkles, Truck,
 } from 'lucide-react'
 import BrandLogo from '../components/BrandLogo'
+import BrandWordmark from '../components/BrandWordmark'
 import LegalAcceptance from '../components/LegalAcceptance'
 import AppByVolte from '../components/AppByVolte'
 import { useAuth } from '../context/useAuth'
@@ -257,7 +258,7 @@ export default function Home() {
       <header className="mx-auto flex w-full max-w-7xl items-center justify-between px-5 py-5 sm:px-8">
         <a href="/" className="flex items-center gap-3" aria-label="Volte!Sempre, início">
           <BrandLogo className="h-10 w-10" />
-          <span className="text-sm font-semibold tracking-tight sm:text-base">Volte!Sempre</span>
+          <BrandWordmark variant="dark" className="text-sm sm:text-base" />
         </a>
         <nav className="hidden items-center gap-7 text-xs text-white/55 md:flex">
           <a className="transition hover:text-white" href="#recursos">Recursos</a>
@@ -391,11 +392,11 @@ export default function Home() {
 
       <footer className="flex flex-col items-center justify-between gap-4 bg-[#11100e] px-5 py-7 text-xs text-white/40 sm:flex-row sm:px-8">
         <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2">
-          <span>© {new Date().getFullYear()} Volte!Sempre</span>
+          <span>© 2024 <BrandWordmark variant="dark" /></span>
           <a href="/politicas?aba=privacidade" className="transition hover:text-white">Política de Privacidade</a>
           <a href="/politicas?aba=termos" className="transition hover:text-white">Termos de Uso</a>
         </div>
-        <span className="[&_span]:text-white/50 [&_svg]:h-5 [&_svg]:w-5"><AppByVolte /></span>
+        <AppByVolte dark />
       </footer>
     </main>
   )

@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../services/supabase'
-import { dispararNotificacao } from '../services/notificacoes' // Importando a notificação
+import { dispararAlertaDiarioUnico, dispararNotificacao } from '../services/notificacoes'
 import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
 import { 
@@ -62,6 +62,22 @@ export default function Fiado() {
       .eq('loja_id', profile.loja_id)
       .eq('status', 'aberta')
     if (erroContas) throw erroContas
+
+    const limiteAtraso = Date.now() - (30 * 86400000)
+    const contasEmAtraso = (contas || []).filter(
+      (conta) => (Number(conta.valor_total) - Number(conta.valor_pago)) > 0
+        && conta.criado_em
+        && new Date(conta.criado_em).getTime() <= limiteAtraso,
+    )
+    if (contasEmAtraso.length > 0) {
+      void dispararAlertaDiarioUnico(
+        'fiado_atrasadas',
+        'Fichas em Acompanhamento',
+        `${contasEmAtraso.length} ficha(s) a prazo estão em aberto há mais de 30 dias.`,
+        profile.loja_id,
+        { modulo: 'fiado', url: '/fiado' },
+      )
+    }
 
     return (listaClientes || []).map((cliente) => {
       const contasDoCliente = (contas || []).filter(conta => conta.cliente_id === cliente.id)
@@ -277,10 +293,11 @@ export default function Fiado() {
 
       // Dispara a notificação de nova dívida
       await dispararNotificacao(
-        "📝 Nova Ficha Vinculada!", 
+        'Nova Ficha Vinculada',
         `Uma compra do caixa (R$ ${valorFicha.toFixed(2)}) foi vinculada à ficha de ${clienteSelecionado.nome}.`,
         profile.loja_id,
-      ).catch(err => console.error("Erro notificação:", err))
+        { modulo: 'fiado', url: '/fiado' },
+      ).catch(err => console.error('Erro notificação:', err))
 
       alert("Compra vinculada com sucesso!")
       setModalVincularVenda(false)
@@ -318,10 +335,11 @@ export default function Fiado() {
 
       // Dispara a notificação
       await dispararNotificacao(
-        "📝 Nova Dívida Adicionada", 
-        `Uma compra de R$ ${valor.toFixed(2)} foi adicionada à ficha de ${clienteSelecionado.nome}.`,
+        'Nova Venda a Prazo',
+        `Lançamento de R$ ${valor.toFixed(2)} adicionado à ficha de ${clienteSelecionado.nome}.`,
         profile.loja_id,
-      ).catch(err => console.error("Erro notificação:", err))
+        { modulo: 'fiado', url: '/fiado' },
+      ).catch(err => console.error('Erro notificação:', err))
 
       alert("Débito manual lançado!")
       setModalNovoDebito(false)
@@ -359,12 +377,16 @@ export default function Fiado() {
         },
       })
 
-      // Notificação de Abatimento
+      const saldoRestante = Math.max(0, Number(clienteSelecionado.saldoDevido || 0) - valorAbater)
+      const quitada = saldoRestante <= 0.009
       await dispararNotificacao(
-        "💵 Pagamento Recebido!", 
-        `${clienteSelecionado.nome} abateu R$ ${Number(novoPagamento.valor).toFixed(2)} da sua dívida.`,
+        quitada ? 'Ficha Quitada' : 'Pagamento em Ficha Recebido',
+        quitada
+          ? `${clienteSelecionado.nome} quitou integralmente o saldo com R$ ${valorAbater.toFixed(2)}.`
+          : `${clienteSelecionado.nome} abateu R$ ${valorAbater.toFixed(2)}. Saldo restante: R$ ${saldoRestante.toFixed(2)}.`,
         profile.loja_id,
-      ).catch(err => console.error("Erro notificação:", err))
+        { modulo: 'fiado', url: '/fiado' },
+      ).catch(err => console.error('Erro notificação:', err))
 
       alert("Pagamento registrado com sucesso!")
       setModalPagamento(false)

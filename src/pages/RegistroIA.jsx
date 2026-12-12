@@ -8,12 +8,13 @@ import {
 import RegistroIALote from '../components/RegistroIALote'
 import CadastroPorFoto from '../components/CadastroPorFoto'
 import AgenteVolteActionCard from '../components/AgenteVolteActionCard'
+import { VolteText } from '../components/BrandWordmark'
 import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
 import { getDefaultHomeRoute } from '../constants/permissions'
 
 const QUICK_PROMPTS = [
-  'Cadastrar marca Wepink no setor Perfumaria',
+  'Cadastrar marca Volte Essências no setor Perfumaria',
   'Criar setor Cosméticos Árabes',
   'Cadastrar produto novo com preço e validade',
   'Alterar preço de um produto',
@@ -326,11 +327,11 @@ export default function RegistroIA() {
   }
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] bg-[#F5F5F7] px-4 py-6 sm:py-8">
-      <div className="max-w-3xl mx-auto flex flex-col gap-5">
+    <div className="h-full flex flex-col overflow-hidden bg-[#F5F5F7] px-4 py-3 sm:py-4">
+      <div className="max-w-3xl w-full mx-auto flex-1 min-h-0 flex flex-col gap-3.5 overflow-hidden">
 
-        {/* CABEÇALHO EDITORIAL + ALTERNÂNCIA DE ABAS */}
-        <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        {/* CABEÇALHO EDITORIAL + ALTERNÂNCIA DE ABAS FIXOS NO TOPO */}
+        <header className="shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -343,7 +344,7 @@ export default function RegistroIA() {
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-xl sm:text-2xl font-bold text-[#1D1D1F] tracking-tight">
-                  Agente Volte AI
+                  Agente <VolteText variant="light" /> AI
                 </h1>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white border border-black/[0.08] text-[#6E6E73]">
                   <Sparkles size={11} /> Assistente
@@ -367,7 +368,7 @@ export default function RegistroIA() {
                   : 'text-[#6E6E73] hover:text-[#1D1D1F]'
               }`}
             >
-              <Sparkles size={14} /> Agente Volte AI
+              <Sparkles size={14} /> Agente <VolteText variant="light" /> AI
             </button>
             <button
               type="button"
@@ -395,11 +396,11 @@ export default function RegistroIA() {
         </header>
 
         {abaAtiva === 'lote' ? (
-          <div className="pt-2">
+          <div className="flex-1 min-h-0 overflow-y-auto pt-1 pb-4 pr-0.5">
             <RegistroIALote onVoltar={() => { setAbaAtiva('agente'); void carregarContextoLoja() }} />
           </div>
         ) : abaAtiva === 'foto' ? (
-          <div className="pt-2">
+          <div className="flex-1 min-h-0 overflow-y-auto pt-1 pb-4 pr-0.5">
             <CadastroPorFoto
               lojaId={profile?.loja_id}
               setores={setores}
@@ -409,10 +410,10 @@ export default function RegistroIA() {
             />
           </div>
         ) : (
-          <div className="bg-white rounded-3xl border border-black/[0.06] shadow-sm flex flex-col min-h-[540px] max-h-[calc(100vh-12rem)] overflow-hidden">
+          <div className="flex-1 min-h-0 bg-white rounded-3xl border border-black/[0.06] shadow-sm flex flex-col overflow-hidden">
 
             {/* BARRA DISCRETA DE GUARDRAIL */}
-            <div className="px-5 py-3 border-b border-black/[0.05] bg-[#FBFBFD] flex items-center justify-between gap-3">
+            <div className="shrink-0 px-5 py-3 border-b border-black/[0.05] bg-[#FBFBFD] flex items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-[11px] font-medium text-[#6E6E73]">
                 <ShieldCheck size={14} className="text-[#1D1D1F] shrink-0" />
                 <span>
@@ -529,7 +530,7 @@ export default function RegistroIA() {
                   value={entrada}
                   onChange={(e) => setEntrada(e.target.value)}
                   disabled={enviando}
-                  placeholder="Ex: Adicione a marca Wepink ou cadastre um perfume..."
+                  placeholder="Ex: Adicione a marca Volte Essências ou cadastre um produto..."
                   className="flex-1 bg-transparent text-sm text-[#1D1D1F] placeholder-[#86868B] outline-none py-2 disabled:opacity-60"
                 />
                 <button

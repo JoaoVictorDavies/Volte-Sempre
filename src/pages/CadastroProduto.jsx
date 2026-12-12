@@ -573,7 +573,7 @@ export default function CadastroProduto() {
                 <StepLabel>Informações Finais</StepLabel>
 
                 <div className="flex flex-col gap-4">
-                  <StyledInput icon={FileText} label="Nome do Produto" placeholder="Ex: Perfume Malbec" value={dados.nome} onChange={e => setDados({ ...dados, nome: e.target.value })} />
+                  <StyledInput icon={FileText} label="Nome do Produto" placeholder="Ex: Colônia Volte 100ml" value={dados.nome} onChange={e => setDados({ ...dados, nome: e.target.value })} />
                   <StyledInput icon={Hash} label="Estoque Inicial" type="number" placeholder="0" inputMode="numeric" value={dados.estoque} onChange={e => setDados({ ...dados, estoque: e.target.value })} />
                   <StyledInput icon={DollarSign} label="Custo Unitário (R$)" type="number" placeholder="0,00" inputMode="decimal" value={dados.precoCusto} onChange={e => setDados({ ...dados, precoCusto: e.target.value })} />
                   <StyledInput icon={Tag} label="Preço de Venda (R$)" type="number" placeholder="0,00" inputMode="decimal" value={dados.precoVenda} onChange={e => setDados({ ...dados, precoVenda: e.target.value })} />

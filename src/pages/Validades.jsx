@@ -5,6 +5,7 @@ import {
   Calendar, Search, Copy, Check, AlertTriangle, Clock, CheckCircle2, Package, Edit2, X,
 } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
+import { dispararAlertaDiarioUnico } from '../services/notificacoes'
 
 function parseLocalDate(isoDate) {
   if (!isoDate) return null
@@ -288,6 +289,23 @@ export default function Validades() {
       })
 
       setLotes(lista)
+
+      const lotesVencidos = lista.filter((l) => l.statusInfo.key === 'vencido').length
+      const lotesProximos7d = lista.filter(
+        (l) => l.statusInfo.diffDays !== null && l.statusInfo.diffDays >= 0 && l.statusInfo.diffDays <= 7,
+      ).length
+      if (lotesVencidos > 0 || lotesProximos7d > 0) {
+        const partes = []
+        if (lotesVencidos > 0) partes.push(`${lotesVencidos} lote(s) vencido(s)`)
+        if (lotesProximos7d > 0) partes.push(`${lotesProximos7d} lote(s) vencendo em até 7 dias`)
+        void dispararAlertaDiarioUnico(
+          'validades_criticas',
+          'Alerta de Validades',
+          `Atenção: há ${partes.join(' e ')} no controle de validades.`,
+          profile.loja_id,
+          { modulo: 'validades', url: '/validades' },
+        )
+      }
     } catch (error) {
       console.error('Erro ao carregar validades:', error)
     } finally {

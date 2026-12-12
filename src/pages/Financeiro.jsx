@@ -85,9 +85,10 @@ export default function Financeiro() {
       
       if (!localStorage.getItem(flagRelatorio)) {
         dispararNotificacao(
-          "📊 Fechamento Mensal Gerado!", 
+          'Fechamento Mensal Disponível',
           `O relatório financeiro de ${mesPassado.toUpperCase()} já está disponível no painel.`,
           profile.loja_id,
+          { modulo: 'financeiro', url: '/financeiro' },
         ).then(() => localStorage.setItem(flagRelatorio, 'true'))
           .catch(err => console.error('Erro ao enviar fechamento mensal:', err))
       }

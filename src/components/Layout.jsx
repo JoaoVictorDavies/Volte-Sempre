@@ -1,17 +1,26 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, Outlet } from 'react-router-dom'
-import { CheckCircle2, ChevronDown, Link2, LogOut, User } from 'lucide-react'
+import { Link, Outlet, useLocation } from 'react-router-dom'
+import { Bell, CheckCircle2, ChevronDown, Link2, LogOut, Send, User } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
 import BrandLogo from './BrandLogo'
+import BrandWordmark from './BrandWordmark'
 import AppByVolte from './AppByVolte'
 import { getDefaultHomeRoute } from '../constants/permissions'
+import { ativarNotificacoesNoAparelho, obterEstadoNotificacoes } from '../services/onesignal'
+import { testarNotificacaoAparelho } from '../services/notificacoes'
 
 export default function Layout() {
+  const location = useLocation()
   const { user, profile, hasGoogleLinked, linkGoogleAccount, signOut } = useAuth()
   const [menuAberto, setMenuAberto] = useState(false)
   const [vinculandoGoogle, setVinculandoGoogle] = useState(false)
   const [erroVinculo, setErroVinculo] = useState('')
+  const [notifEstado, setNotifEstado] = useState(() => obterEstadoNotificacoes())
+  const [notifCarregando, setNotifCarregando] = useState(false)
+  const [notifFeedback, setNotifFeedback] = useState('')
   const menuRef = useRef(null)
+
+  const isViewportLocked = location.pathname === '/registro-ia'
 
   useEffect(() => {
     if (!menuAberto) return undefined
@@ -54,15 +63,53 @@ export default function Layout() {
     }
   }
 
+  const handleAtivarNotificacoes = async () => {
+    setNotifFeedback('')
+    setNotifCarregando(true)
+    try {
+      const resultado = await ativarNotificacoesNoAparelho({ user, profile })
+      setNotifEstado(obterEstadoNotificacoes())
+      setNotifFeedback(resultado.message)
+    } catch (error) {
+      setNotifFeedback(error?.message || 'Não foi possível ativar as notificações neste aparelho.')
+    } finally {
+      setNotifCarregando(false)
+    }
+  }
+
+  const handleTestarNotificacao = async () => {
+    setNotifFeedback('')
+    setNotifCarregando(true)
+    try {
+      const resultado = await testarNotificacaoAparelho()
+      setNotifFeedback(
+        resultado?.sent > 0
+          ? 'Notificação de teste enviada para este aparelho.'
+          : 'Solicitação concluída. Confira se os alertas do navegador estão permitidos.',
+      )
+    } catch (error) {
+      setNotifFeedback(error?.message || 'Não foi possível enviar a notificação de teste.')
+    } finally {
+      setNotifCarregando(false)
+    }
+  }
+
   const rawEmail = profile?.email || user?.email || ''
   const displayEmail = rawEmail && !rawEmail.endsWith('@voltesempre.app') ? rawEmail : ''
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#f7f5ee]">
-      <header className="sticky top-0 z-50 flex h-16 items-center justify-between border-b border-black/[0.06] bg-[#f7f5ee]/90 px-5 backdrop-blur-md sm:px-8">
-        <Link to={getDefaultHomeRoute(profile)} className="flex items-center gap-3 rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#b88a00]">
+    <div
+      className={`flex flex-col bg-[#f7f5ee] ${
+        isViewportLocked ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
+      }`}
+    >
+      <header className="sticky top-0 z-50 flex h-16 shrink-0 items-center justify-between border-b border-black/[0.06] bg-[#f7f5ee]/90 px-5 backdrop-blur-md sm:px-8">
+        <Link
+          to={getDefaultHomeRoute(profile)}
+          className="flex items-center gap-3 rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#b88a00]"
+        >
           <BrandLogo className="h-9 w-9" />
-          <span className="text-sm font-semibold tracking-tight text-[#191813]">Volte!Sempre</span>
+          <BrandWordmark variant="light" className="text-sm" />
         </Link>
 
         <div className="flex items-center gap-2.5 sm:gap-3">
@@ -70,7 +117,14 @@ export default function Layout() {
             <div className="relative" ref={menuRef}>
               <button
                 type="button"
-                onClick={() => setMenuAberto((prev) => !prev)}
+                onClick={() => {
+                  const proximo = !menuAberto
+                  if (proximo) {
+                    setNotifEstado(obterEstadoNotificacoes())
+                    setNotifFeedback('')
+                  }
+                  setMenuAberto(proximo)
+                }}
                 className="inline-flex items-center gap-2 rounded-full border border-black/10 bg-white/80 px-3.5 py-1.5 text-xs font-medium text-[#191813] transition hover:border-black/25 hover:bg-white"
               >
                 <User size={14} className="text-black/55" />
@@ -82,7 +136,7 @@ export default function Layout() {
               </button>
 
               {menuAberto && (
-                <div className="absolute right-0 mt-2 w-72 rounded-2xl border border-black/[0.08] bg-white p-4 shadow-xl z-50">
+                <div className="absolute right-0 mt-2 w-80 rounded-2xl border border-black/[0.08] bg-white p-4 shadow-xl z-50">
                   <div className="border-b border-black/[0.06] pb-3">
                     <p className="text-sm font-bold text-[#1D1D1F] truncate">{profile.nome}</p>
                     <p className="text-[11px] font-medium text-[#6E6E73] mt-0.5">
@@ -91,6 +145,63 @@ export default function Layout() {
                     </p>
                   </div>
 
+                  {/* Controle discreto de notificações no aparelho */}
+                  <div className="py-3 space-y-2 border-b border-black/[0.06]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1D1D1F]">
+                        <Bell size={13} className="text-[#6E6E73]" />
+                        Notificações no aparelho
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          notifEstado.optedIn
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : notifEstado.permission === 'denied'
+                              ? 'bg-rose-50 text-rose-700'
+                              : 'bg-amber-50 text-amber-800'
+                        }`}
+                      >
+                        {notifEstado.optedIn
+                          ? 'Ativas'
+                          : notifEstado.permission === 'denied'
+                            ? 'Bloqueadas'
+                            : 'Desativadas'}
+                      </span>
+                    </div>
+
+                    <div className="flex gap-2">
+                      {!notifEstado.optedIn && (
+                        <button
+                          type="button"
+                          onClick={() => void handleAtivarNotificacoes()}
+                          disabled={notifCarregando}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1D1D1F] hover:bg-black px-2.5 py-2 text-[11px] font-semibold text-white transition-colors disabled:opacity-50"
+                        >
+                          <Bell size={12} />
+                          {notifCarregando ? 'Ativando...' : 'Ativar notificações'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleTestarNotificacao()}
+                        disabled={notifCarregando}
+                        className={`inline-flex items-center justify-center gap-1.5 rounded-xl border border-black/12 bg-[#F5F5F7] hover:bg-[#EBEBED] px-2.5 py-2 text-[11px] font-semibold text-[#1D1D1F] transition-colors disabled:opacity-50 ${
+                          notifEstado.optedIn ? 'w-full' : ''
+                        }`}
+                      >
+                        <Send size={12} />
+                        Testar notificação
+                      </button>
+                    </div>
+
+                    {notifFeedback && (
+                      <p className="rounded-lg bg-[#F5F5F7] px-2.5 py-1.5 text-[11px] leading-relaxed text-[#6E6E73]">
+                        {notifFeedback}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Vínculo opcional com Google */}
                   <div className="py-3 space-y-2.5 border-b border-black/[0.06]">
                     {hasGoogleLinked ? (
                       <div className="flex items-center gap-2 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
@@ -142,15 +253,21 @@ export default function Layout() {
           )}
         </div>
       </header>
-      <main className="flex flex-1 flex-col pt-2">
+
+      <main className={`flex flex-1 flex-col ${isViewportLocked ? 'min-h-0 overflow-hidden' : 'pt-2'}`}>
         <Outlet />
       </main>
-      <footer className="border-t border-black/[0.06] py-5 text-center">
-        <div className="flex flex-col items-center justify-center gap-2 sm:flex-row sm:gap-4">
-          <p className="text-xs tracking-wide text-black/40">© {new Date().getFullYear()} Volte!Sempre</p>
-          <AppByVolte />
-        </div>
-      </footer>
+
+      {!isViewportLocked && (
+        <footer className="border-t border-black/[0.06] py-5 text-center">
+          <div className="flex flex-col items-center justify-center gap-2 sm:flex-row sm:gap-4">
+            <p className="text-xs tracking-wide text-black/45">
+              © 2024 <BrandWordmark variant="light" />
+            </p>
+            <AppByVolte />
+          </div>
+        </footer>
+      )}
     </div>
   )
 }

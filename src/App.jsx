@@ -1,10 +1,9 @@
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
-import OneSignal from 'react-onesignal'
 
 import { AuthProvider } from './context/AuthProvider'
 import { useAuth } from './context/useAuth'
-import { supabase } from './services/supabase'
+import { desconectarOneSignal, syncOneSignalForUser } from './services/onesignal'
 import Layout from './components/Layout'
 import RequireAuth from './components/RequireAuth'
 import RequireLegalAcceptance from './components/RequireLegalAcceptance'
@@ -37,59 +36,29 @@ import AppUpdateBanner from './components/AppUpdateBanner'
 
 function AppRoutes() {
   const { user, profile, isLoading } = useAuth()
-  const oneSignalInit = useRef(null)
 
   useEffect(() => {
-    if (isLoading) return
+    if (isLoading) return undefined
     if (!user || !profile?.ativo) {
-      if (!user && oneSignalInit.current) {
-        void Promise.resolve(oneSignalInit.current)
-          .then(() => OneSignal.logout())
-          .catch((error) => console.error('Erro ao sair do OneSignal:', error))
+      if (!user) {
+        void desconectarOneSignal()
       }
-      return
-    }
-
-    const appId = import.meta.env.VITE_ONESIGNAL_APP_ID
-    if (!appId) {
-      console.warn('OneSignal App ID não encontrado no .env.')
-      return
+      return undefined
     }
 
     let active = true
-    const iniciarOneSignal = async () => {
+    void Promise.resolve().then(async () => {
+      if (!active) return
       try {
-        if (!oneSignalInit.current) {
-          oneSignalInit.current = OneSignal.init({
-            appId: String(appId).trim(),
-            allowLocalhostAsSecureOrigin: true,
-            notifyButton: { enable: true },
-          })
-        }
-        await oneSignalInit.current
-        await OneSignal.login(user.id)
-        await OneSignal.Slidedown.promptPush()
-
-        const subscriptionId = OneSignal.User.PushSubscription.id
-        if (!active || !subscriptionId) return
-
-        const { error } = await supabase.from('onesignal_dispositivos').upsert({
-          loja_id: profile.loja_id,
-          usuario_id: user.id,
-          external_id: user.id,
-          subscription_id: subscriptionId,
-          ativo: true,
-        }, { onConflict: 'subscription_id' })
-        if (error) throw error
+        await syncOneSignalForUser({ user, profile })
       } catch (error) {
-        oneSignalInit.current = null
-        console.error('Erro ao iniciar OneSignal:', error)
+        console.error('Erro ao sincronizar notificações OneSignal:', error)
       }
+    })
+
+    return () => {
+      active = false
     }
-
-    iniciarOneSignal()
-
-    return () => { active = false }
   }, [isLoading, profile, user])
 
   return (

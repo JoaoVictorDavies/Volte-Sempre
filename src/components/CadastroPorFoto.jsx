@@ -752,7 +752,7 @@ export default function CadastroPorFoto({
                   required
                   value={nome}
                   onChange={(e) => setNome(e.target.value)}
-                  placeholder="Ex: Malbec Black Colônia 100ml"
+                  placeholder="Ex: Colônia Volte Essências 100ml"
                   className="w-full bg-[#F5F5F7] border border-black/[0.1] rounded-xl px-3.5 py-2.5 text-sm font-medium text-[#1D1D1F] outline-none focus:bg-white focus:border-[#1D1D1F]"
                 />
               </div>

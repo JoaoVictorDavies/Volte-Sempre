@@ -1,90 +1,189 @@
 import { createClient } from '@supabase/supabase-js'
+import { sendModularNotification } from '../lib/onesignalServer.js'
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Método não permitido' })
+    return res.status(405).json({ error: 'Método não permitido.' })
   }
 
   const authorization = req.headers.authorization
   const token = authorization?.match(/^Bearer\s+(.+)$/i)?.[1]
   if (!token) return res.status(401).json({ error: 'Autenticação obrigatória.' })
 
-  const appId = globalThis.process.env.VITE_ONESIGNAL_APP_ID
-  const restApiKey = globalThis.process.env.ONESIGNAL_REST_API_KEY
-  const supabaseUrl = globalThis.process.env.VITE_SUPABASE_URL
-  const supabaseAnonKey = globalThis.process.env.VITE_SUPABASE_ANON_KEY
-  if (!appId || !restApiKey || !supabaseUrl || !supabaseAnonKey) {
-    return res.status(500).json({ error: 'Configuração de notificações incompleta.' })
+  const env = globalThis.process?.env || {}
+  const supabaseUrl = env.VITE_SUPABASE_URL
+  const supabaseAnonKey = env.VITE_SUPABASE_ANON_KEY
+  const supabaseServiceKey = env.SUPABASE_SERVICE_ROLE_KEY
+
+  if (!supabaseUrl || !supabaseAnonKey) {
+    return res.status(500).json({ error: 'Configuração do Supabase incompleta no servidor.' })
   }
 
-  const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+  const supabaseUser = createClient(supabaseUrl, supabaseAnonKey, {
     global: { headers: { Authorization: `Bearer ${token}` } },
     auth: { persistSession: false, autoRefreshToken: false },
   })
 
+  const supabaseAdmin = supabaseServiceKey
+    ? createClient(supabaseUrl, supabaseServiceKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    })
+    : supabaseUser
+
   try {
-    const { data: authData, error: authError } = await supabase.auth.getUser(token)
-    if (authError || !authData.user) {
+    const { data: authData, error: authError } = await supabaseUser.auth.getUser(token)
+    if (authError || !authData?.user) {
       return res.status(401).json({ error: 'Sessão inválida ou expirada.' })
     }
 
-    const { data: profile, error: profileError } = await supabase
+    let profileResult = await supabaseAdmin
       .from('usuarios')
-      .select('loja_id, ativo')
+      .select('id, loja_id, nome, role, ativo, permissoes')
       .eq('id', authData.user.id)
       .maybeSingle()
-    if (profileError) throw profileError
+
+    if (profileResult.error && profileResult.error.code === '42703') {
+      profileResult = await supabaseAdmin
+        .from('usuarios')
+        .select('id, loja_id, nome, role, ativo')
+        .eq('id', authData.user.id)
+        .maybeSingle()
+    }
+
+    if (profileResult.error) throw profileResult.error
+    const profile = profileResult.data
     if (!profile?.ativo) {
       return res.status(403).json({ error: 'Perfil ativo da loja não encontrado.' })
     }
 
+    const action = req.body?.action || 'enviar'
+
+    // 1. REGISTRAR OU ATUALIZAR DISPOSITIVO DO USUÁRIO NA LOJA ATUAL
+    if (action === 'registrar_dispositivo') {
+      const subscriptionId = String(req.body?.subscription_id || '').trim()
+      if (!subscriptionId) {
+        return res.status(400).json({ error: 'subscription_id obrigatório.' })
+      }
+      const dispositivoNome = typeof req.body?.dispositivo_nome === 'string'
+        ? req.body.dispositivo_nome.trim().slice(0, 120)
+        : null
+      const nowIso = new Date().toISOString()
+
+      const upsertPayload = {
+        loja_id: profile.loja_id,
+        usuario_id: authData.user.id,
+        external_id: authData.user.id,
+        subscription_id: subscriptionId,
+        dispositivo_nome: dispositivoNome,
+        ativo: true,
+        ultimo_ping_em: nowIso,
+        atualizado_em: nowIso,
+      }
+
+      let upsertRes = await supabaseAdmin
+        .from('onesignal_dispositivos')
+        .upsert(upsertPayload, { onConflict: 'subscription_id' })
+
+      if (upsertRes.error && upsertRes.error.code === '42703') {
+        upsertRes = await supabaseAdmin
+          .from('onesignal_dispositivos')
+          .upsert({
+            loja_id: profile.loja_id,
+            usuario_id: authData.user.id,
+            external_id: authData.user.id,
+            subscription_id: subscriptionId,
+            ativo: true,
+            atualizado_em: nowIso,
+          }, { onConflict: 'subscription_id' })
+      }
+
+      if (upsertRes.error) throw upsertRes.error
+      return res.status(200).json({ success: true, registered: true })
+    }
+
+    // 2. DESATIVAR DISPOSITIVO AO SAIR DA CONTA
+    if (action === 'desativar_dispositivo') {
+      const subscriptionId = String(req.body?.subscription_id || '').trim()
+      if (!subscriptionId) {
+        return res.status(200).json({ success: true, disabled: 0 })
+      }
+      await supabaseAdmin
+        .from('onesignal_dispositivos')
+        .update({ ativo: false, atualizado_em: new Date().toISOString() })
+        .eq('subscription_id', subscriptionId)
+        .eq('usuario_id', authData.user.id)
+      return res.status(200).json({ success: true })
+    }
+
+    // 3. TESTAR NOTIFICAÇÃO APENAS NO APARELHO DO USUÁRIO ATUAL
+    if (action === 'testar') {
+      const result = await sendModularNotification({
+        supabaseAdmin,
+        env,
+        lojaId: profile.loja_id,
+        modulo: 'sistema',
+        onlyUserId: authData.user.id,
+        titulo: 'Volte!Sempre — Notificações ativas',
+        mensagem: `Olá, ${profile.nome?.split(' ')[0] || 'equipe'}! Este aparelho já está pronto para receber alertas da loja.`,
+        url: '/inicio',
+      })
+
+      if (result.skippedReason === 'ONESIGNAL_NOT_CONFIGURED') {
+        return res.status(503).json({
+          error: 'Variáveis VITE_ONESIGNAL_APP_ID ou ONESIGNAL_REST_API_KEY não configuradas na Vercel.',
+          skippedReason: result.skippedReason,
+        })
+      }
+      if (result.skippedReason === 'NO_ACTIVE_SUBSCRIPTIONS') {
+        return res.status(400).json({
+          error: 'Nenhum dispositivo ativo encontrado para sua conta. Clique em "Ativar notificações" e permita os alertas no navegador.',
+          skippedReason: result.skippedReason,
+        })
+      }
+      if (!result.success) {
+        return res.status(502).json({
+          error: result.error || 'O provedor de notificações rejeitou o envio.',
+        })
+      }
+      return res.status(200).json(result)
+    }
+
+    // 4. DISPARO MULTITENANT + MODULAR PARA A LOJA DO USUÁRIO AUTENTICADO
     if (req.body?.loja_id && req.body.loja_id !== profile.loja_id) {
       return res.status(403).json({ error: 'A loja informada não corresponde ao seu perfil.' })
     }
 
     const titulo = typeof req.body?.titulo === 'string' ? req.body.titulo.trim() : ''
     const mensagem = typeof req.body?.mensagem === 'string' ? req.body.mensagem.trim() : ''
+    const modulo = typeof req.body?.modulo === 'string' ? req.body.modulo.trim() : 'pdv'
+    const url = typeof req.body?.url === 'string' ? req.body.url.trim() : null
+    const onlyOwner = Boolean(req.body?.only_owner || modulo === 'planos')
+
     if (!titulo || !mensagem || titulo.length > 120 || mensagem.length > 1000) {
       return res.status(400).json({ error: 'Título ou mensagem inválidos.' })
     }
 
-    const { data: devices, error: devicesError } = await supabase
-      .from('onesignal_dispositivos')
-      .select('external_id')
-      .eq('loja_id', profile.loja_id)
-      .eq('ativo', true)
-    if (devicesError) throw devicesError
-
-    const externalIds = [...new Set((devices || []).map((device) => device.external_id))]
-    if (externalIds.length === 0) {
-      return res.status(200).json({ success: true, sent: 0 })
-    }
-
-    const response = await fetch('https://onesignal.com/api/v1/notifications', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        Authorization: `Basic ${restApiKey}`,
-      },
-      body: JSON.stringify({
-        app_id: appId,
-        include_external_user_ids: externalIds,
-        channel_for_external_user_ids: ['push'],
-        headings: { en: titulo, pt: titulo },
-        contents: { en: mensagem, pt: mensagem },
-      }),
+    const result = await sendModularNotification({
+      supabaseAdmin,
+      env,
+      lojaId: profile.loja_id,
+      modulo,
+      titulo,
+      mensagem,
+      url,
+      onlyOwner,
     })
 
-    const data = await response.json()
-    if (!response.ok) {
-      console.error('OneSignal notification rejected:', data)
-      return res.status(502).json({ error: 'O provedor de notificações rejeitou o envio.' })
+    if (result.skippedReason === 'ONESIGNAL_NOT_CONFIGURED') {
+      return res.status(200).json({ success: false, sent: 0, skippedReason: result.skippedReason })
+    }
+    if (!result.success) {
+      return res.status(502).json({ error: result.error || 'O provedor de notificações rejeitou o envio.' })
     }
 
-    return res.status(200).json({ success: true, sent: externalIds.length })
+    return res.status(200).json(result)
   } catch (error) {
-    console.error('Erro ao enviar notificação:', error)
-    return res.status(500).json({ error: 'Não foi possível enviar a notificação.' })
+    console.error('Erro ao processar notificação:', error)
+    return res.status(500).json({ error: 'Não foi possível processar a notificação.' })
   }
 }

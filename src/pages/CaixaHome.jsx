@@ -81,11 +81,12 @@ export default function CaixaHome() {
 
       setSessaoAtiva(data)
       localStorage.setItem('volte_sessao_caixa', JSON.stringify(data))
-      const horaAbertura = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+      const horaAbertura = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
       await dispararNotificacao(
-        "🟢 Caixa Aberto", 
-        `Caixa aberto por ${profile.nome} às ${horaAbertura}. Que Deus abençoe sua jornada de trabalho e traga excelentes vendas! 🙏✨`,
+        'Caixa Aberto',
+        `${profile.nome} iniciou a sessão do caixa às ${horaAbertura}.`,
         profile.loja_id,
+        { modulo: 'pdv', url: '/caixa' },
       ).catch((error) => console.error('Erro ao notificar abertura do caixa:', error))
 
       navigate('/pdv')
@@ -115,11 +116,14 @@ export default function CaixaHome() {
       // ==========================================
       // NOTIFICAÇÃO: CAIXA FECHADO
       // ==========================================
-      const horaFechamento = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+      const horaFechamento = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+      const totalGeral = Number(resumo?.geral || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
+      const qtdVendasResumo = Number(resumo?.qtd_vendas || 0)
       await dispararNotificacao(
-        "🔴 Caixa Fechado", 
-        `Caixa de ${sessaoParaFechar.operador} fechado às ${horaFechamento}. Bom descanso e até amanhã! 🌙`,
+        'Caixa Fechado — Resumo',
+        `${sessaoParaFechar.operador} encerrou às ${horaFechamento} • ${qtdVendasResumo} venda(s) • Total: ${totalGeral}.`,
         profile.loja_id,
+        { modulo: 'pdv', url: '/financeiro' },
       ).catch((error) => console.error('Erro ao notificar fechamento do caixa:', error))
 
       // Exibe resumo apenas para o funcionário que fechou o próprio caixa

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ArrowRight, LoaderCircle, Sparkles, Store } from 'lucide-react'
 import BrandLogo from '../components/BrandLogo'
+import BrandWordmark from '../components/BrandWordmark'
 import LegalAcceptance from '../components/LegalAcceptance'
 import { useAuth } from '../context/useAuth'
 import { supabase } from '../services/supabase'
@@ -99,7 +100,9 @@ export default function BoasVindas() {
     <main className="flex min-h-screen flex-col items-center justify-center bg-[#11100e] px-5 py-10 text-[#f8f6ef]">
       <section className="w-full max-w-xl rounded-[2rem] border border-white/10 bg-white/[.04] p-7 shadow-2xl sm:p-10">
         <BrandLogo className="mx-auto h-14 w-14" />
-        <p className="mt-6 text-center text-[10px] font-bold uppercase tracking-[.22em] text-[#ffdb4d]">Volte!Sempre</p>
+        <p className="mt-6 text-center text-[10px] font-bold uppercase tracking-[.22em] text-white/75">
+          <BrandWordmark variant="dark" />
+        </p>
         {carregando ? (
           <div className="flex flex-col items-center py-12 text-white/55">
             <LoaderCircle size={25} className="animate-spin text-[#ffd60a]" />

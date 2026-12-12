@@ -26,6 +26,7 @@ import {
 import { supabase } from '../services/supabase'
 import { dispararNotificacao } from '../services/notificacoes'
 import LeitorInterativo from '../components/LeitorInterativo'
+import BrandWordmark from '../components/BrandWordmark'
 import { useAuth } from '../context/useAuth'
 
 const normalizarBusca = (str) => {
@@ -712,6 +713,17 @@ export default function Pdv() {
           })
           .map((item) => item.nome),
       )
+      const itensEstoqueBaixo = carrinho
+        .map((item) => {
+          const produtoAtual = estoqueCompleto.find((produto) => produto.id === item.id)
+          if (!produtoAtual || produtoAtual.estoqueTotal <= item.qtd) return null
+          const restante = Number(produtoAtual.estoqueTotal) - Number(item.qtd)
+          if (restante >= 1 && restante <= 3) {
+            return { nome: item.nome, restante }
+          }
+          return null
+        })
+        .filter(Boolean)
       const totalVenda = Number(vendaCadastrada.total)
       const descontoVenda = Number(vendaCadastrada.desconto || 0)
       const subtotalVenda = Number(vendaCadastrada.subtotal || 0) > 0
@@ -739,15 +751,25 @@ export default function Pdv() {
 
       for (const nome of itensEsgotados) {
         await dispararNotificacao(
-          'Produto Esgotado no Caixa',
-          `O estoque do produto "${nome}" zerou no caixa. Providencie reposição.`,
+          'Estoque Zerado',
+          `O produto "${nome}" atingiu estoque zerado após venda no caixa. Providencie reposição.`,
           sessaoAtiva.loja_id,
+          { modulo: 'estoque', url: '/estoque' },
         ).catch((error) => console.error('Erro na notificação de estoque:', error))
       }
+      for (const itemBaixo of itensEstoqueBaixo) {
+        await dispararNotificacao(
+          'Estoque Mínimo Atingido',
+          `O produto "${itemBaixo.nome}" ficou com apenas ${itemBaixo.restante} un. em estoque.`,
+          sessaoAtiva.loja_id,
+          { modulo: 'estoque', url: '/estoque' },
+        ).catch((error) => console.error('Erro na notificação de estoque mínimo:', error))
+      }
       await dispararNotificacao(
-        'Nova Venda Registrada',
+        'Venda Concluída',
         `Venda de ${formatBRL(totalVenda)}${descontoVenda > 0 ? ` (Desc: ${formatBRL(descontoVenda)})` : ''} registrada por ${sessaoAtiva.operador} (${nomesMetodos}).`,
         sessaoAtiva.loja_id,
+        { modulo: 'pdv', url: '/financeiro' },
       ).catch((error) => console.error('Erro na notificação:', error))
 
       setCarrinho([])
@@ -1499,7 +1521,9 @@ export default function Pdv() {
         <div className="fixed inset-0 bg-black/55 z-[100] flex items-center justify-center p-4 backdrop-blur-xs">
           <div className="bg-white rounded-2xl border border-black/[0.1] shadow-2xl w-full max-w-md overflow-hidden flex flex-col font-mono text-[#1D1D1F]">
             <header className="px-6 py-5 text-center border-b border-dashed border-black/[0.15] bg-[#FAFAFA]">
-              <h2 className="text-base font-extrabold uppercase tracking-widest">Volte!Sempre</h2>
+              <h2 className="text-base font-extrabold uppercase tracking-widest">
+                <BrandWordmark variant="light" />
+              </h2>
               <h3 className="text-xs font-bold text-[#6E6E73] uppercase mt-0.5">Extrato do Caixa Atual</h3>
               <p className="text-[11px] text-[#86868B] mt-1.5">
                 {vendasDaSessao.length} venda(s) registrada(s) nesta sessão

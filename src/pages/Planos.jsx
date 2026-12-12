@@ -7,6 +7,7 @@ import {
 import { supabase } from '../services/supabase'
 import { useAuth } from '../context/useAuth'
 import { PLANS, RECURRING_METHODS, SERVICE_POLICIES } from '../constants/plans'
+import { dispararAlertaDiarioUnico } from '../services/notificacoes'
 
 const STATUS_BADGE = {
   janela_inicial: { label: 'Janela Inicial (5h)', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
@@ -167,6 +168,39 @@ export default function Planos() {
         setAsaasConfigurado(Boolean(data.asaas_configurado))
         setAmbienteAsaas(data.ambiente || 'production')
 
+        const lojaIdAlvo = st?.loja_id || profile?.loja_id
+        if (lojaIdAlvo && st) {
+          if (st.aviso_tipo === 'carencia_inadimplencia') {
+            void dispararAlertaDiarioUnico(
+              'planos_carencia',
+              'Pendência de Assinatura',
+              `Sua assinatura está em carência (${st.dias_restantes_carencia} dia(s) restante(s)). Regularize para evitar pausa operacional.`,
+              lojaIdAlvo,
+              { modulo: 'planos', onlyOwner: true, url: '/planos' },
+            )
+          } else if (st.aviso_tipo === 'upgrade_estoque') {
+            void dispararAlertaDiarioUnico(
+              'planos_upgrade_estoque',
+              'Limite de Estoque do Plano Atingido',
+              `Seu estoque ativo ultrapassou R$ 200.000,00. Restam ${st.dias_restantes_upgrade} dia(s) para migrar ao Plano Escala.`,
+              lojaIdAlvo,
+              { modulo: 'planos', onlyOwner: true, url: '/planos' },
+            )
+          } else if (
+            st.plano_codigo === 'essencial'
+            && Number(st.tokens_ia_limite || 0) > 0
+            && (Number(st.tokens_ia_consumidos || 0) / Number(st.tokens_ia_limite)) >= 0.8
+          ) {
+            void dispararAlertaDiarioUnico(
+              'planos_tokens_ia',
+              'Cota Mensal do Volte AI Próxima do Limite',
+              'Você já utilizou mais de 80% dos tokens mensais do Plano Essencial.',
+              lojaIdAlvo,
+              { modulo: 'planos', onlyOwner: true, url: '/planos' },
+            )
+          }
+        }
+
         if (data.pix_pendente) {
           setPixCheckout(data.pix_pendente)
           if (data.pix_pendente.checkout_url) {
@@ -209,7 +243,7 @@ export default function Planos() {
     return () => {
       cancelado = true
     }
-  }, [reloadNonce, refreshSubscriptionStatus])
+  }, [profile?.loja_id, reloadNonce, refreshSubscriptionStatus])
 
   const deveMonitorarPagamento = Boolean(
     aguardandoConfirmacao

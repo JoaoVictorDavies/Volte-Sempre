@@ -5,6 +5,7 @@ import { ChevronDown, ChevronUp, Calendar, DollarSign, Package, Edit2, Check, X,
 import LeitorCamera from '../components/LeitorCamera'
 import UploadFotoProduto from '../components/UploadFotoProduto' // ← Nosso novo componente!
 import { useAuth } from '../context/useAuth'
+import { dispararAlertaDiarioUnico } from '../services/notificacoes'
 
 // Mini-componente para gerenciar a "gaveta" de lotes e a exibição de cada produto
 function ProdutoItem({ produto, onAtualizar, produtoDestacadoId }) {
@@ -480,6 +481,22 @@ export default function Estoque() {
       })
 
       setDadosAgrupados(estrutura)
+
+      const todosProdutos = Object.values(estrutura).flatMap((marcasObj) => Object.values(marcasObj).flat())
+      const zeradosCount = todosProdutos.filter((p) => Number(p.estoqueReal || 0) === 0).length
+      const baixosCount = todosProdutos.filter((p) => Number(p.estoqueReal || 0) > 0 && Number(p.estoqueReal || 0) <= 3).length
+      if (zeradosCount > 0 || baixosCount > 0) {
+        const partes = []
+        if (zeradosCount > 0) partes.push(`${zeradosCount} produto(s) zerado(s)`)
+        if (baixosCount > 0) partes.push(`${baixosCount} com estoque baixo (até 3 un.)`)
+        void dispararAlertaDiarioUnico(
+          'estoque_critico',
+          'Alerta de Estoque',
+          `Resumo do estoque: ${partes.join(' e ')}.`,
+          profile.loja_id,
+          { modulo: 'estoque', url: '/estoque' },
+        )
+      }
     } catch (error) {
       console.error("Erro ao carregar dados:", error)
     } finally {

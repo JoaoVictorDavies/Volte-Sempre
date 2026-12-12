@@ -360,7 +360,9 @@ create table if not exists public.onesignal_dispositivos (
   usuario_id uuid not null,
   external_id text not null,
   subscription_id text not null,
+  dispositivo_nome text,
   ativo boolean not null default true,
+  ultimo_ping_em timestamptz not null default now(),
   criado_em timestamptz not null default now(),
   atualizado_em timestamptz not null default now(),
   unique (subscription_id),
@@ -370,6 +372,10 @@ create table if not exists public.onesignal_dispositivos (
   check (external_id = usuario_id::text),
   check (length(btrim(subscription_id)) > 0)
 );
+
+alter table public.onesignal_dispositivos
+  add column if not exists dispositivo_nome text,
+  add column if not exists ultimo_ping_em timestamptz not null default now();
 
 create table if not exists public.pdv_operacoes (
   loja_id uuid not null references public.lojas(id) on delete cascade,
@@ -691,6 +697,8 @@ create index if not exists fichas_pagamentos_conta_idx
   on public.fichas_pagamentos (loja_id, fichas_conta_id);
 create index if not exists onesignal_dispositivos_loja_ativo_idx
   on public.onesignal_dispositivos (loja_id, ativo);
+create index if not exists onesignal_dispositivos_usuario_ativo_idx
+  on public.onesignal_dispositivos (usuario_id, ativo);
 create index if not exists assinaturas_faturas_loja_idx
   on public.assinaturas_faturas (loja_id, criado_em desc);
 create index if not exists assinaturas_loja_pending_sub_idx

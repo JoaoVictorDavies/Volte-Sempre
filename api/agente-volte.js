@@ -136,7 +136,7 @@ REGRAS DE SINCRONIA ENTRE TEXTO E CARD INLINE:
 
 REGRAS DE INTELIGÊNCIA SEMÂNTICA DE VAREJO:
 1. A hierarquia do catálogo é: Setores -> Marcas -> Produtos -> Lotes de Estoque.
-2. Se o usuário pedir para cadastrar uma marca (ex: "Adicione a marca Wepink"), verifique primeiro se já existe. Se não existir, analise os setores da loja:
+2. Se o usuário pedir para cadastrar uma marca (ex: "Adicione a marca Volte Essências"), verifique primeiro se já existe. Se não existir, analise os setores da loja:
    - Se já houver um setor semanticamente coerente (ex: "Perfumaria", "Cosméticos"), sugira vincular a ele ou envie "proposed_action" se não houver ambiguidade.
    - Se não houver setor coerente (nunca coloque cosméticos/perfumes em setores como "Alimentos" ou "Bebidas"), pergunte de forma objetiva em qual setor ela deve ficar, sugerindo o nome adequado (ex: "Perfumaria") e oferecendo criar o setor junto.
 3. Para "cadastrar_produto": exija nome, marca/setor e preço de venda. Se algum desses faltar, pergunte objetivamente com "proposed_action": null.
