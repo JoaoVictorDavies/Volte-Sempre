@@ -9,6 +9,7 @@ import RegistroIALote from '../components/RegistroIALote'
 import AgenteVolteActionCard from '../components/AgenteVolteActionCard'
 import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
+import { getDefaultHomeRoute } from '../constants/permissions'
 
 const QUICK_PROMPTS = [
   'Cadastrar marca Wepink no setor Perfumaria',
@@ -32,6 +33,8 @@ export default function RegistroIA() {
   const [abaAtiva, setAbaAtiva] = useState('agente') // 'agente' | 'lote'
   const [setores, setSetores] = useState([])
   const [marcas, setMarcas] = useState([])
+  const [produtosAtivos, setProdutosAtivos] = useState([])
+  const [usoIA, setUsoIA] = useState(null)
   const [carregandoContexto, setCarregandoContexto] = useState(true)
 
   const [mensagens, setMensagens] = useState([])
@@ -43,14 +46,17 @@ export default function RegistroIA() {
     if (!profile) return
     setCarregandoContexto(true)
     try {
-      const [resSetores, resMarcas] = await Promise.all([
+      const [resSetores, resMarcas, resProdutos] = await Promise.all([
         supabase.from('setores').select('id, nome').eq('loja_id', profile.loja_id).order('nome'),
         supabase.from('marcas').select('id, nome, setor_id').eq('loja_id', profile.loja_id).order('nome'),
+        supabase.from('produtos').select('id, nome, codigo_barras').eq('loja_id', profile.loja_id).eq('ativo', true),
       ])
       if (resSetores.error) throw resSetores.error
       if (resMarcas.error) throw resMarcas.error
+      if (resProdutos.error) throw resProdutos.error
       setSetores(resSetores.data || [])
       setMarcas(resMarcas.data || [])
+      setProdutosAtivos(resProdutos.data || [])
     } catch (error) {
       console.error('Erro ao carregar contexto do catálogo:', error)
     } finally {
@@ -102,8 +108,18 @@ export default function RegistroIA() {
 
       const data = await response.json()
       if (!response.ok) {
-        throw new Error(data?.error || 'Não foi possível obter resposta do Agente Volte AI.')
+        const erro = new Error(data?.error || 'Não foi possível obter resposta do Agente Volte AI.')
+        erro.motivo = data?.motivo || null
+        throw erro
       }
+
+      if (data.usage) {
+        setUsoIA(data.usage)
+      }
+
+      const acaoProposta = data.proposed_action && typeof data.proposed_action === 'object'
+        ? data.proposed_action
+        : null
 
       setMensagens((prev) => [
         ...prev,
@@ -111,8 +127,8 @@ export default function RegistroIA() {
           id: crypto.randomUUID(),
           role: 'assistant',
           text: data.reply,
-          proposedAction: data.proposed_action || null,
-          actionStatus: data.proposed_action ? 'pendente' : null,
+          proposedAction: acaoProposta,
+          actionStatus: acaoProposta ? 'pendente' : null,
           actionError: null,
         },
       ])
@@ -122,10 +138,13 @@ export default function RegistroIA() {
         {
           id: crypto.randomUUID(),
           role: 'assistant',
-          text: `Não consegui processar sua solicitação: ${error.message}`,
+          text: error.motivo === 'cota_mensal_esgotada' || error.motivo === 'rate_limit' || error.motivo === 'assinatura_bloqueada'
+            ? error.message
+            : `Não consegui processar sua solicitação: ${error.message}`,
           proposedAction: null,
           actionStatus: null,
           actionError: null,
+          showPlanLink: profile.role === 'dono' && (error.motivo === 'cota_mensal_esgotada' || error.motivo === 'assinatura_bloqueada'),
         },
       ])
     } finally {
@@ -195,16 +214,23 @@ export default function RegistroIA() {
       } else if (type === 'criar_marca') {
         const nomeMarca = (data.nome || '').trim()
         if (!nomeMarca) throw new Error('O nome da marca é obrigatório.')
-        const setorId = await ensureSetor(data.setor_id, data.novo_setor_nome)
-        if (marcas.some((m) => m.setor_id === setorId && normalizeText(m.nome) === normalizeText(nomeMarca))) {
-          throw new Error(`A marca "${nomeMarca}" já está cadastrada neste setor.`)
+        if (marcas.some((m) => normalizeText(m.nome) === normalizeText(nomeMarca))) {
+          throw new Error(`A marca "${nomeMarca}" já está cadastrada nesta loja.`)
         }
+        const setorId = await ensureSetor(data.setor_id, data.novo_setor_nome)
         const { error } = await supabase
           .from('marcas')
           .insert([{ nome: nomeMarca, setor_id: setorId, loja_id: profile.loja_id }])
         if (error) throw error
       } else if (type === 'cadastrar_produto') {
         const nomeProduto = (data.nome || '').trim()
+        const codigoLimpo = (data.codigo_barras || '').trim()
+        if (produtosAtivos.some((p) => normalizeText(p.nome) === normalizeText(nomeProduto))) {
+          throw new Error(`O produto "${nomeProduto}" já está cadastrado na loja.`)
+        }
+        if (codigoLimpo && produtosAtivos.some((p) => p.codigo_barras && normalizeText(p.codigo_barras) === normalizeText(codigoLimpo))) {
+          throw new Error(`Já existe um produto cadastrado com o código de barras "${codigoLimpo}".`)
+        }
         const precoVenda = Number(String(data.preco_venda ?? '').replace(',', '.'))
         const precoCusto = data.preco_custo !== '' && data.preco_custo !== null && data.preco_custo !== undefined
           ? Number(String(data.preco_custo).replace(',', '.'))
@@ -300,7 +326,7 @@ export default function RegistroIA() {
           <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={() => navigate('/admin-home')}
+              onClick={() => navigate(getDefaultHomeRoute(profile))}
               className="w-10 h-10 rounded-full bg-white border border-black/[0.06] shadow-sm flex items-center justify-center text-[#6E6E73] hover:text-[#1D1D1F] transition-colors shrink-0"
               aria-label="Voltar ao Painel"
             >
@@ -421,8 +447,19 @@ export default function RegistroIA() {
                     >
                       <p className="whitespace-pre-wrap">{msg.text}</p>
 
+                      {msg.showPlanLink && (
+                        <button
+                          type="button"
+                          onClick={() => navigate('/planos')}
+                          className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-[#1D1D1F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-black transition-colors"
+                        >
+                          Gerenciar Planos e Assinaturas
+                        </button>
+                      )}
+
                       {msg.proposedAction && (
                         <AgenteVolteActionCard
+                          key={`${msg.id}-${msg.proposedAction.type}`}
                           action={msg.proposedAction}
                           status={msg.actionStatus}
                           errorMessage={msg.actionError}
@@ -477,6 +514,7 @@ export default function RegistroIA() {
               </div>
               <p className="text-[11px] text-[#86868B] mt-2 text-center">
                 Para cadastros em lote por foto ou PDF, use a aba <strong>Importar Nota / PDF</strong> acima.
+                {usoIA?.tokens_limite ? ` • Consumo do mês: ${Number(usoIA.tokens_consumidos || 0).toLocaleString('pt-BR')} / ${Number(usoIA.tokens_limite).toLocaleString('pt-BR')} tokens` : ''}
               </p>
             </form>
           </div>

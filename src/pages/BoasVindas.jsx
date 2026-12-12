@@ -6,6 +6,7 @@ import LegalAcceptance from '../components/LegalAcceptance'
 import { useAuth } from '../context/useAuth'
 import { supabase } from '../services/supabase'
 import { LEGAL_VERSION } from '../constants/legal'
+import { getDefaultHomeRoute } from '../constants/permissions'
 import { getDailyVerse, millisecondsUntilLocalMidnight } from '../utils/dailyVerse'
 
 export default function BoasVindas() {
@@ -85,7 +86,7 @@ export default function BoasVindas() {
         })
         if (error) throw error
       }
-      navigate(profile.role === 'funcionario' ? '/caixa' : '/admin-home', { replace: true })
+      navigate(getDefaultHomeRoute(profile), { replace: true })
     } catch (error) {
       console.error('Erro ao registrar aceite legal:', error)
       setErro(`Não foi possível registrar seu aceite. Tente novamente. ${error.message}`)

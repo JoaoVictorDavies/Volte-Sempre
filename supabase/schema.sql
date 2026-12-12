@@ -20,6 +20,11 @@ create table if not exists public.usuarios (
   email text,
   role text not null default 'funcionario'
     check (role in ('dono', 'funcionario')),
+  permissoes jsonb not null default '{"pdv": true, "fiado": true}'::jsonb
+    check (
+      jsonb_typeof(permissoes) = 'object'
+      and not coalesce((permissoes ->> 'planos')::boolean, false)
+    ),
   ativo boolean not null default true,
   criado_em timestamptz not null default now(),
   atualizado_em timestamptz not null default now(),
@@ -813,6 +818,6 @@ grant select, insert, update, delete on
 to authenticated;
 grant select, insert, delete on public.usuarios to authenticated;
 revoke update on public.usuarios from authenticated;
-grant update (nome, email, ativo) on public.usuarios to authenticated;
+grant update (nome, email, ativo, permissoes) on public.usuarios to authenticated;
 
 commit;

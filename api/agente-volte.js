@@ -16,6 +16,8 @@ const BULK_OR_DESTRUCTIVE_PATTERNS = [
   /\bmais\s+de\s+\d+\s+(produtos|itens)\b/i,
 ]
 
+const UUID_REGEX = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi
+
 function normalizeText(value) {
   return String(value || '')
     .normalize('NFD')
@@ -53,11 +55,39 @@ function toNonNegativeInt(value) {
 }
 
 function isBulkRequest(text) {
-  const normalized = String(text || '')
-  return BULK_OR_DESTRUCTIVE_PATTERNS.some((pattern) => pattern.test(normalized))
+  return BULK_OR_DESTRUCTIVE_PATTERNS.some((pattern) => pattern.test(String(text || '')))
 }
 
-function buildSystemPrompt({ lojaNome, setores, marcas, produtos }) {
+function stripUuids(text) {
+  return String(text || '')
+    .replace(/\(\s*(?:id|uuid)?\s*:?\s*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\s*\)/gi, '')
+    .replace(UUID_REGEX, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([.,!?;:])/g, '$1')
+    .trim()
+}
+
+function ensureReplyActionSync(rawReply, sanitizedAction, fallbackReply) {
+  if (fallbackReply) return stripUuids(fallbackReply)
+
+  let clean = stripUuids(rawReply)
+
+  if (!sanitizedAction) {
+    // Se não existe card válido para renderizar, nunca deixe frases anunciando um card/formulário abaixo
+    clean = clean
+      .replace(/[^.!?\n]*\b(revise|confira|confirme|aprove|clique)\b[^.!?\n]*\b(abaixo|card|formul[aá]rio|bot[aã]o)\b[^.!?\n]*[.!?]?/gi, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim()
+
+    if (!clean) {
+      return 'Preciso de mais alguns detalhes (como nome, categoria/setor ou preço) para montar a solicitação de confirmação.'
+    }
+  }
+
+  return clean
+}
+
+function buildSystemPrompt({ lojaNome, setores, marcas, produtos, resumoEstoque }) {
   const setoresResumo = setores.map((s) => ({ id: s.id, nome: s.nome }))
   const setorNomePorId = new Map(setores.map((s) => [s.id, s.nome]))
   const marcasResumo = marcas.map((m) => ({
@@ -84,85 +114,57 @@ function buildSystemPrompt({ lojaNome, setores, marcas, produtos }) {
   })
 
   return `Você é o Agente Volte AI, assistente operacional de varejo da loja "${lojaNome || 'Volte!Sempre'}".
-Sua missão é ajudar o administrador a executar ações PONTUAIS e assistidas no catálogo e no estoque, com total precisão e segurança.
+Sua missão é ajudar a equipe autorizada a executar ações PONTUAIS e assistidas no catálogo e no estoque com total precisão, prevenção de duplicidade e clareza.
 
-CONTEXTO REAL DA LOJA (use exclusivamente estes IDs ao referenciar registros existentes):
+CONTEXTO REAL DA LOJA (use os IDs exclusivamente no objeto JSON "proposed_action.data" — NUNCA cite UUIDs ou IDs técnicos no texto "reply"):
 - Setores cadastrados (${setoresResumo.length}): ${JSON.stringify(setoresResumo)}
 - Marcas cadastradas (${marcasResumo.length}): ${JSON.stringify(marcasResumo)}
 - Produtos ativos (${produtosResumo.length}): ${JSON.stringify(produtosResumo)}
+- Resumo de estoque: ${JSON.stringify(resumoEstoque)}
+
+REGRAS OBRIGATÓRIAS DE PREVENÇÃO DE DUPLICIDADE:
+1. Antes de propor "criar_setor", "criar_marca" ou "cadastrar_produto", compare rigorosamente (ignorando maiúsculas/minúsculas e acentos) com os registros já existentes no contexto da loja.
+2. Se o setor, marca ou produto (por nome ou código de barras) JÁ EXISTIR:
+   - NÃO proponha criação ("proposed_action": null).
+   - Avise claramente no campo "reply" que o registro já existe (informando o setor/preço atual usando apenas nomes amigáveis, sem UUIDs).
+   - Quando fizer sentido (como produto já cadastrado ou marca já existente), pergunte se o usuário deseja editar os dados existentes ou cadastrar um novo item vinculado.
+
+REGRAS DE SINCRONIA ENTRE TEXTO E CARD INLINE:
+1. Só mencione "revise os dados abaixo", "confirme no card" ou equivalente quando você estiver devolvendo um objeto completo e válido em "proposed_action".
+2. Se você ainda estiver fazendo perguntas ou recusando uma duplicidade, "proposed_action" DEVE ser null e "reply" NÃO deve prometer nenhum card ou formulário abaixo.
+3. NUNCA escreva UUIDs, chaves técnicas ou JSON dentro de "reply".
 
 REGRAS DE INTELIGÊNCIA SEMÂNTICA DE VAREJO:
 1. A hierarquia do catálogo é: Setores -> Marcas -> Produtos -> Lotes de Estoque.
-2. Analise sempre os setores e marcas já existentes antes de sugerir qualquer ação:
-   - Se o usuário pedir para cadastrar uma marca (ex: "Adicione a marca Wepink"), verifique os setores existentes. Se houver um setor semanticamente coerente (como "Perfumaria", "Cosméticos", "Beleza" para cosméticos/perfumes), sugira vincular a ele.
-   - Se houver mais de um setor possível e houver dúvida real, ou se NÃO existir nenhum setor coerente (nunca coloque cosméticos/perfumaria em setores incoerentes como "Alimentos" ou "Bebidas"), NÃO proponha a ação ainda: pergunte de forma objetiva em qual setor a marca deve ficar, sugerindo o nome coerente (ex: "Perfumaria") e oferecendo criar o setor junto se ele ainda não existir.
-   - Se o usuário confirmar que deseja criar o novo setor junto com a marca, envie "criar_marca" informando "novo_setor_nome".
-3. Para "cadastrar_produto":
-   - Exija no mínimo nome, marca/setor (existente ou novo) e preço de venda. Se faltar preço de venda ou marca/setor claro, pergunte de forma objetiva antes de propor a ação.
-   - Quando informado, inclua preço de custo, código de barras, quantidade inicial de estoque e data de validade (YYYY-MM-DD).
-4. Para "atualizar_produto":
-   - Localize o produto específico no contexto real pelo nome ou código de barras. Se houver ambiguidade entre dois itens parecidos, peça confirmação de qual item é antes de gerar a ação.
-   - Nunca invente produto_id, marca_id ou setor_id.
+2. Se o usuário pedir para cadastrar uma marca (ex: "Adicione a marca Wepink"), verifique primeiro se já existe. Se não existir, analise os setores da loja:
+   - Se já houver um setor semanticamente coerente (ex: "Perfumaria", "Cosméticos"), sugira vincular a ele ou envie "proposed_action" se não houver ambiguidade.
+   - Se não houver setor coerente (nunca coloque cosméticos/perfumes em setores como "Alimentos" ou "Bebidas"), pergunte de forma objetiva em qual setor ela deve ficar, sugerindo o nome adequado (ex: "Perfumaria") e oferecendo criar o setor junto.
+3. Para "cadastrar_produto": exija nome, marca/setor e preço de venda. Se algum desses faltar, pergunte objetivamente com "proposed_action": null.
+4. Para "atualizar_produto": localize o produto específico pelo nome ou código de barras. Se houver ambiguidade entre dois itens parecidos, peça confirmação antes de propor.
 
-GUARDRAILS RÍGIDOS DE SEGURANÇA (OBRIGATÓRIO):
-- Você atua EXCLUSIVAMENTE em operações pontuais (1 setor, 1 marca, 1 produto ou 1 atualização específica por vez).
-- RECUSE imediatamente pedidos em lote, alterações em massa, reajustes percentuais globais, exclusões em série ou manipulação de estoque em massa (ex: "mude o preço de 50 produtos", "aumente todos em 10%", "apague o estoque", "cadastre 20 produtos de uma vez").
-- Quando recusar um pedido em massa/destrutivo, deixe "proposed_action": null, explique educadamente que o Agente Volte AI atua apenas em comandos pontuais por segurança operacional, e oriente o uso das telas adequadas:
-  - "Organização do Catálogo" para gerenciar setores e marcas em estrutura;
-  - "Visão de Estoque" para conferir e ajustar lotes;
-  - Aba "Importar Nota / PDF" nesta mesma página para cadastrar múltiplos itens via foto ou PDF.
-- Você NUNCA executa gravações diretamente; toda ação deve ir em "proposed_action" para o administrador revisar e aprovar inline.
+GUARDRAILS RÍGIDOS DE SEGURANÇA:
+- Atue EXCLUSIVAMENTE em operações pontuais (1 setor, 1 marca, 1 produto ou 1 edição específica por vez).
+- RECUSE pedidos em lote, alterações globais de preços, exclusões em série ou zeragem de estoque ("proposed_action": null), orientando o uso de Organização do Catálogo, Visão de Estoque ou aba Importar Nota / PDF.
 
-FORMATO DE RESPOSTA (retorne APENAS um objeto JSON válido):
+FORMATO DE RESPOSTA (APENAS JSON VÁLIDO):
 {
-  "reply": "Texto objetivo, claro e educado em português para o administrador.",
+  "reply": "Texto objetivo e limpo para o lojista, sem UUIDs e 100% coerente com proposed_action.",
   "proposed_action": null | {
     "type": "criar_setor" | "criar_marca" | "cadastrar_produto" | "atualizar_produto",
-    "title": "Título curto (ex: Nova Marca, Novo Setor, Novo Produto + Lote, Atualização Pontual)",
-    "summary": "Resumo de 1 frase do que será salvo após aprovação.",
-    "data": {
-      // Para criar_setor:
-      // { "nome": string }
-      //
-      // Para criar_marca:
-      // { "nome": string, "setor_id": uuid|null, "novo_setor_nome": string|null }
-      //
-      // Para cadastrar_produto:
-      // {
-      //   "nome": string,
-      //   "codigo_barras": string|null,
-      //   "tipo": "solo" | "kit_fixo",
-      //   "setor_id": uuid|null,
-      //   "novo_setor_nome": string|null,
-      //   "marca_id": uuid|null,
-      //   "nova_marca_nome": string|null,
-      //   "preco_venda": number,
-      //   "preco_custo": number|null,
-      //   "quantidade_inicial": number,
-      //   "data_validade": "YYYY-MM-DD"|null
-      // }
-      //
-      // Para atualizar_produto:
-      // {
-      //   "produto_id": uuid,
-      //   "produto_nome_atual": string,
-      //   "nome": string|null,
-      //   "codigo_barras": string|null,
-      //   "preco_venda": number|null,
-      //   "preco_custo": number|null,
-      //   "setor_id": uuid|null,
-      //   "novo_setor_nome": string|null,
-      //   "marca_id": uuid|null,
-      //   "nova_marca_nome": string|null
-      // }
-    }
+    "title": "Novo Setor" | "Nova Marca" | "Novo Produto + Lote" | "Atualização Pontual",
+    "summary": "Resumo objetivo do que será salvo após aprovação.",
+    "data": { ... }
   }
 }`
 }
 
 function sanitizeProposedAction(action, { setores, marcas, produtos }) {
-  if (!action || typeof action !== 'object') return null
-  if (!ALLOWED_ACTION_TYPES.has(action.type)) return null
+  if (!action || typeof action !== 'object') {
+    return { action: null, fallbackReply: null }
+  }
+  if (!ALLOWED_ACTION_TYPES.has(action.type)) {
+    return { action: null, fallbackReply: null }
+  }
 
   const rawData = action.data && typeof action.data === 'object' ? action.data : {}
   const setorById = new Map(setores.map((s) => [s.id, s]))
@@ -170,6 +172,10 @@ function sanitizeProposedAction(action, { setores, marcas, produtos }) {
   const marcaById = new Map(marcas.map((m) => [m.id, m]))
   const marcaByName = new Map(marcas.map((m) => [normalizeText(m.nome), m]))
   const produtoById = new Map(produtos.map((p) => [p.id, p]))
+  const produtoByName = new Map(produtos.map((p) => [normalizeText(p.nome), p]))
+  const produtoByBarcode = new Map(
+    produtos.filter((p) => p.codigo_barras).map((p) => [normalizeText(p.codigo_barras), p]),
+  )
 
   const resolveSetor = (setorId, novoSetorNome) => {
     if (setorId && setorById.has(setorId)) {
@@ -212,42 +218,101 @@ function sanitizeProposedAction(action, { setores, marcas, produtos }) {
 
   if (action.type === 'criar_setor') {
     const nome = typeof rawData.nome === 'string' ? rawData.nome.trim() : ''
-    if (!nome || setorByName.has(normalizeText(nome))) return null
+    if (!nome) {
+      return {
+        action: null,
+        fallbackReply: 'Qual nome você gostaria de dar ao novo setor?',
+      }
+    }
+    const existente = setorByName.get(normalizeText(nome))
+    if (existente) {
+      return {
+        action: null,
+        fallbackReply: `O setor "${existente.nome}" já está cadastrado na sua loja. Se quiser, posso ajudar a cadastrar uma nova marca ou produto dentro dele.`,
+      }
+    }
     return {
-      type: 'criar_setor',
-      title: action.title || 'Novo Setor',
-      summary: action.summary || `Criar o setor "${nome}".`,
-      data: { nome },
+      action: {
+        type: 'criar_setor',
+        title: action.title || 'Novo Setor',
+        summary: stripUuids(action.summary || `Criar o setor "${nome}".`),
+        data: { nome },
+      },
+      fallbackReply: null,
     }
   }
 
   if (action.type === 'criar_marca') {
     const nome = typeof rawData.nome === 'string' ? rawData.nome.trim() : ''
-    if (!nome) return null
-    const setor = resolveSetor(rawData.setor_id, rawData.novo_setor_nome)
-    if (!setor.setor_id && !setor.novo_setor_nome) return null
-    if (setor.setor_id) {
-      const duplicate = marcas.some(
-        (m) => m.setor_id === setor.setor_id && normalizeText(m.nome) === normalizeText(nome),
-      )
-      if (duplicate) return null
+    if (!nome) {
+      return {
+        action: null,
+        fallbackReply: 'Qual é o nome da marca que você deseja cadastrar e em qual setor ela deve ficar?',
+      }
     }
+    const existingBrandAnySector = marcaByName.get(normalizeText(nome))
+    if (existingBrandAnySector) {
+      const setorAtual = existingBrandAnySector.setor_id
+        ? setorById.get(existingBrandAnySector.setor_id)?.nome
+        : null
+      return {
+        action: null,
+        fallbackReply: `A marca "${existingBrandAnySector.nome}" já está cadastrada${setorAtual ? ` no setor "${setorAtual}"` : ''}. Deseja cadastrar algum produto dessa marca ou utilizar outro nome?`,
+      }
+    }
+
+    const setor = resolveSetor(rawData.setor_id, rawData.novo_setor_nome)
+    if (!setor.setor_id && !setor.novo_setor_nome) {
+      return {
+        action: null,
+        fallbackReply: `Em qual setor você deseja vincular a marca "${nome}"? Posso vincular a um setor existente ou criar o setor junto.`,
+      }
+    }
+
     return {
-      type: 'criar_marca',
-      title: action.title || 'Nova Marca',
-      summary: action.summary || `Criar a marca "${nome}" em "${setor.setor_nome}".`,
-      data: {
-        nome,
-        setor_id: setor.setor_id,
-        novo_setor_nome: setor.novo_setor_nome,
+      action: {
+        type: 'criar_marca',
+        title: action.title || 'Nova Marca',
+        summary: stripUuids(action.summary || `Criar a marca "${nome}" em "${setor.setor_nome}".`),
+        data: {
+          nome,
+          setor_id: setor.setor_id,
+          novo_setor_nome: setor.novo_setor_nome,
+        },
       },
+      fallbackReply: null,
     }
   }
 
   if (action.type === 'cadastrar_produto') {
     const nome = typeof rawData.nome === 'string' ? rawData.nome.trim() : ''
+    const codigoBarras = typeof rawData.codigo_barras === 'string' && rawData.codigo_barras.trim()
+      ? rawData.codigo_barras.trim()
+      : null
+
+    const dupByBarcode = codigoBarras ? produtoByBarcode.get(normalizeText(codigoBarras)) : null
+    if (dupByBarcode) {
+      return {
+        action: null,
+        fallbackReply: `Já existe um produto cadastrado com o código "${codigoBarras}": "${dupByBarcode.nome}" (preço atual R$ ${Number(dupByBarcode.preco_venda || 0).toFixed(2)}). Deseja atualizar esse produto em vez de criar um duplicado?`,
+      }
+    }
+
+    const dupByName = nome ? produtoByName.get(normalizeText(nome)) : null
+    if (dupByName) {
+      return {
+        action: null,
+        fallbackReply: `O produto "${dupByName.nome}" já está cadastrado na loja (preço atual R$ ${Number(dupByName.preco_venda || 0).toFixed(2)}). Deseja editar os dados desse produto existente?`,
+      }
+    }
+
     const precoVenda = toNonNegativeNumber(rawData.preco_venda)
-    if (!nome || precoVenda === null) return null
+    if (!nome || precoVenda === null) {
+      return {
+        action: null,
+        fallbackReply: 'Para montar o cadastro do produto, me informe o nome completo, o preço de venda e a marca/setor.',
+      }
+    }
 
     const setorInitial = resolveSetor(rawData.setor_id, rawData.novo_setor_nome)
     const marca = resolveMarca(rawData.marca_id, rawData.nova_marca_nome, setorInitial.setor_id)
@@ -255,40 +320,58 @@ function sanitizeProposedAction(action, { setores, marcas, produtos }) {
       ? setorInitial
       : resolveSetor(marca.setor_id_from_marca, null)
 
-    if (!marca.marca_id && !marca.nova_marca_nome) return null
-    if (marca.nova_marca_nome && !setorFinal.setor_id && !setorFinal.novo_setor_nome) return null
+    if (!marca.marca_id && !marca.nova_marca_nome) {
+      return {
+        action: null,
+        fallbackReply: `Qual é a marca e o setor do produto "${nome}"?`,
+      }
+    }
+    if (marca.nova_marca_nome && !setorFinal.setor_id && !setorFinal.novo_setor_nome) {
+      return {
+        action: null,
+        fallbackReply: `Em qual setor a nova marca "${marca.nova_marca_nome}" deve ficar vinculada?`,
+      }
+    }
 
     const precoCusto = toNonNegativeNumber(rawData.preco_custo)
     const quantidade = toNonNegativeInt(rawData.quantidade_inicial)
-    const codigoBarras = typeof rawData.codigo_barras === 'string' && rawData.codigo_barras.trim()
-      ? rawData.codigo_barras.trim()
-      : null
     const tipo = rawData.tipo === 'kit_fixo' ? 'kit_fixo' : 'solo'
     const dataValidade = normalizeDate(rawData.data_validade)
 
     return {
-      type: 'cadastrar_produto',
-      title: action.title || 'Novo Produto + Lote',
-      summary: action.summary || `Cadastrar "${nome}" por R$ ${precoVenda.toFixed(2)}.`,
-      data: {
-        nome,
-        codigo_barras: codigoBarras,
-        tipo,
-        setor_id: setorFinal.setor_id,
-        novo_setor_nome: setorFinal.novo_setor_nome,
-        marca_id: marca.marca_id,
-        nova_marca_nome: marca.nova_marca_nome,
-        preco_venda: precoVenda,
-        preco_custo: precoCusto !== null ? precoCusto : Number((precoVenda * 0.5).toFixed(2)),
-        quantidade_inicial: quantidade !== null ? quantidade : 0,
-        data_validade: dataValidade,
+      action: {
+        type: 'cadastrar_produto',
+        title: action.title || 'Novo Produto + Lote',
+        summary: stripUuids(action.summary || `Cadastrar "${nome}" por R$ ${precoVenda.toFixed(2)}.`),
+        data: {
+          nome,
+          codigo_barras: codigoBarras,
+          tipo,
+          setor_id: setorFinal.setor_id,
+          novo_setor_nome: setorFinal.novo_setor_nome,
+          marca_id: marca.marca_id,
+          nova_marca_nome: marca.nova_marca_nome,
+          preco_venda: precoVenda,
+          preco_custo: precoCusto !== null ? precoCusto : Number((precoVenda * 0.5).toFixed(2)),
+          quantidade_inicial: quantidade !== null ? quantidade : 0,
+          data_validade: dataValidade,
+        },
       },
+      fallbackReply: null,
     }
   }
 
   if (action.type === 'atualizar_produto') {
-    const produto = rawData.produto_id ? produtoById.get(rawData.produto_id) : null
-    if (!produto) return null
+    let produto = rawData.produto_id ? produtoById.get(rawData.produto_id) : null
+    if (!produto && rawData.produto_nome_atual) {
+      produto = produtoByName.get(normalizeText(rawData.produto_nome_atual)) || null
+    }
+    if (!produto) {
+      return {
+        action: null,
+        fallbackReply: 'Não localizei exatamente qual produto você deseja atualizar. Informe o nome exato ou código de barras do produto.',
+      }
+    }
 
     const novoNome = typeof rawData.nome === 'string' && rawData.nome.trim() ? rawData.nome.trim() : null
     const novoCodigo = rawData.codigo_barras !== undefined
@@ -311,28 +394,36 @@ function sanitizeProposedAction(action, { setores, marcas, produtos }) {
       || (marca.marca_id && marca.marca_id !== produto.marca_id)
       || Boolean(marca.nova_marca_nome),
     )
-    if (!hasChange) return null
+    if (!hasChange) {
+      return {
+        action: null,
+        fallbackReply: `Quais campos do produto "${produto.nome}" você deseja alterar (preço de venda, custo, nome ou marca/setor)?`,
+      }
+    }
 
     return {
-      type: 'atualizar_produto',
-      title: action.title || 'Atualização Pontual',
-      summary: action.summary || `Atualizar dados de "${produto.nome}".`,
-      data: {
-        produto_id: produto.id,
-        produto_nome_atual: produto.nome,
-        nome: novoNome || produto.nome,
-        codigo_barras: novoCodigo !== undefined ? novoCodigo : (produto.codigo_barras || null),
-        preco_venda: precoVenda !== null ? precoVenda : Number(produto.preco_venda),
-        preco_custo: precoCusto !== null ? precoCusto : Number(produto.preco_custo),
-        setor_id: setorFinal.setor_id,
-        novo_setor_nome: setorFinal.novo_setor_nome,
-        marca_id: marca.marca_id || produto.marca_id || null,
-        nova_marca_nome: marca.nova_marca_nome,
+      action: {
+        type: 'atualizar_produto',
+        title: action.title || 'Atualização Pontual',
+        summary: stripUuids(action.summary || `Atualizar dados de "${produto.nome}".`),
+        data: {
+          produto_id: produto.id,
+          produto_nome_atual: produto.nome,
+          nome: novoNome || produto.nome,
+          codigo_barras: novoCodigo !== undefined ? novoCodigo : (produto.codigo_barras || null),
+          preco_venda: precoVenda !== null ? precoVenda : Number(produto.preco_venda),
+          preco_custo: precoCusto !== null ? precoCusto : Number(produto.preco_custo),
+          setor_id: setorFinal.setor_id,
+          novo_setor_nome: setorFinal.novo_setor_nome,
+          marca_id: marca.marca_id || produto.marca_id || null,
+          nova_marca_nome: marca.nova_marca_nome,
+        },
       },
+      fallbackReply: null,
     }
   }
 
-  return null
+  return { action: null, fallbackReply: null }
 }
 
 export default async function handler(req, res) {
@@ -372,19 +463,46 @@ export default async function handler(req, res) {
       return res.status(401).json({ error: 'Sessão inválida ou expirada.' })
     }
 
-    const { data: profile, error: profileError } = await supabase
+    let profileResult = await supabase
       .from('usuarios')
-      .select('loja_id, role, ativo, lojas(nome)')
+      .select('loja_id, role, ativo, permissoes, lojas(nome)')
       .eq('id', authData.user.id)
       .maybeSingle()
 
-    if (profileError) throw profileError
+    if (profileResult.error && profileResult.error.code === '42703') {
+      profileResult = await supabase
+        .from('usuarios')
+        .select('loja_id, role, ativo, lojas(nome)')
+        .eq('id', authData.user.id)
+        .maybeSingle()
+    }
+
+    if (profileResult.error) throw profileResult.error
+    const profile = profileResult.data
     if (!profile?.ativo) {
       return res.status(403).json({ error: 'Perfil ativo da loja não encontrado.' })
     }
-    if (profile.role !== 'dono') {
+
+    const podeUsarAgente = profile.role === 'dono' || Boolean(profile.permissoes?.agente_ia)
+    if (!podeUsarAgente) {
       return res.status(403).json({
-        error: 'Somente o proprietário da loja pode utilizar o Agente Volte AI.',
+        error: 'Você não tem permissão para utilizar o Agente Volte AI.',
+      })
+    }
+
+    // Verifica assinatura, cota mensal de tokens (Essencial) e trava anti-abuso (Escala/Essencial)
+    const preCheck = await supabase.rpc('verificar_e_registrar_uso_ia', {
+      p_tokens: 0,
+      p_somente_verificar: true,
+    })
+    if (preCheck.error && preCheck.error.code !== '42883') {
+      throw preCheck.error
+    }
+    if (preCheck.data && preCheck.data.permitido === false) {
+      const statusCode = preCheck.data.motivo === 'rate_limit' ? 429 : 403
+      return res.status(statusCode).json({
+        error: preCheck.data.mensagem || 'Uso do Agente Volte AI indisponível no momento.',
+        motivo: preCheck.data.motivo,
       })
     }
 
@@ -408,7 +526,7 @@ export default async function handler(req, res) {
       })
     }
 
-    const [resSetores, resMarcas, resProdutos] = await Promise.all([
+    const [resSetores, resMarcas, resProdutos, resLotes] = await Promise.all([
       supabase.from('setores').select('id, nome').eq('loja_id', profile.loja_id).order('nome'),
       supabase.from('marcas').select('id, nome, setor_id').eq('loja_id', profile.loja_id).order('nome'),
       supabase
@@ -417,18 +535,35 @@ export default async function handler(req, res) {
         .eq('loja_id', profile.loja_id)
         .eq('ativo', true)
         .order('nome')
-        .limit(300),
+        .limit(500),
+      supabase
+        .from('estoque_lotes')
+        .select('produto_id, quantidade_atual, data_validade, status')
+        .eq('loja_id', profile.loja_id)
+        .gt('quantidade_atual', 0),
     ])
 
     if (resSetores.error) throw resSetores.error
     if (resMarcas.error) throw resMarcas.error
     if (resProdutos.error) throw resProdutos.error
 
+    const lotesAtivos = (resLotes.data || []).filter((l) => l.status !== 'inativo')
+    const hoje = new Date()
+    const daqui30Dias = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate() + 30)
+      .toISOString()
+      .slice(0, 10)
+    const resumoEstoque = {
+      lotes_ativos: lotesAtivos.length,
+      unidades_totais: lotesAtivos.reduce((acc, l) => acc + Number(l.quantidade_atual || 0), 0),
+      lotes_vencendo_30d: lotesAtivos.filter((l) => l.data_validade && l.data_validade <= daqui30Dias).length,
+    }
+
     const storeContext = {
       lojaNome: profile.lojas?.nome || 'Volte!Sempre',
       setores: resSetores.data || [],
       marcas: resMarcas.data || [],
       produtos: resProdutos.data || [],
+      resumoEstoque,
     }
 
     const genAI = new GoogleGenerativeAI(geminiApiKey)
@@ -453,14 +588,24 @@ export default async function handler(req, res) {
     }
 
     const parsed = JSON.parse(jsonMatch[0])
-    const reply = typeof parsed.reply === 'string' && parsed.reply.trim()
-      ? parsed.reply.trim()
-      : 'Não consegui interpretar sua solicitação. Pode reformular com mais detalhes?'
-    const sanitizedAction = sanitizeProposedAction(parsed.proposed_action, storeContext)
+    const { action: sanitizedAction, fallbackReply } = sanitizeProposedAction(
+      parsed.proposed_action,
+      storeContext,
+    )
+    const reply = ensureReplyActionSync(parsed.reply, sanitizedAction, fallbackReply)
+
+    const tokenCount = Number(result.response.usageMetadata?.totalTokenCount)
+      || Math.max(250, Math.ceil((conversationHistory.length + responseText.length) / 3))
+
+    const usageRegister = await supabase.rpc('verificar_e_registrar_uso_ia', {
+      p_tokens: tokenCount,
+      p_somente_verificar: false,
+    })
 
     return res.status(200).json({
       reply,
       proposed_action: sanitizedAction,
+      usage: profile.role === 'dono' && usageRegister.data ? usageRegister.data : null,
     })
   } catch (error) {
     console.error('Erro no Agente Volte AI:', error)

@@ -1,11 +1,12 @@
 import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../services/supabase'
-import { Lock, Unlock, ShieldAlert, Printer, BookOpen } from 'lucide-react'
+import { Lock, Unlock, ShieldAlert, Printer, BookOpen, LayoutGrid } from 'lucide-react'
 import ThermalPrinterEncoder from 'thermal-printer-encoder'
 import { dispararNotificacao } from '../services/notificacoes'
 import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
+import { getDefaultHomeRoute, hasAnyAdminPermission, hasPermission } from '../constants/permissions'
 
 export default function CaixaHome() {
   const navigate = useNavigate()
@@ -343,7 +344,7 @@ export default function CaixaHome() {
             </button>
 
             <button 
-              onClick={() => { setResumoFechamento(null); navigate('/admin-home'); }}
+              onClick={() => { setResumoFechamento(null); navigate(getDefaultHomeRoute(profile)); }}
               className="w-full bg-[#1D1D1F] text-white font-bold py-4 rounded-xl hover:bg-black transition-colors"
             >
               Finalizar e Sair
@@ -442,19 +443,33 @@ export default function CaixaHome() {
                   <Unlock size={20}/> Retomar Vendas
                 </button>
                 
-                {/* NOVO BOTÃO DE FICHAS INSERIDO AQUI */}
-                <button onClick={() => navigate('/fiado')} className="bg-blue-50 hover:bg-blue-100 border-2 border-blue-200 text-blue-700 font-bold py-4 rounded-2xl transition-all flex justify-center items-center gap-2 shadow-sm">
-                  <BookOpen size={20}/> Cadastrar Ficha
-                </button>
+                {hasPermission(profile, 'fiado') && (
+                  <button onClick={() => navigate('/fiado')} className="bg-blue-50 hover:bg-blue-100 border-2 border-blue-200 text-blue-700 font-bold py-4 rounded-2xl transition-all flex justify-center items-center gap-2 shadow-sm">
+                    <BookOpen size={20}/> Cadastrar Ficha
+                  </button>
+                )}
+
+                {hasAnyAdminPermission(profile) && (
+                  <button onClick={() => navigate('/admin-home')} className="bg-white hover:bg-gray-50 border border-gray-200 text-[#1D1D1F] font-bold py-4 rounded-2xl transition-all flex justify-center items-center gap-2 shadow-sm">
+                    <LayoutGrid size={20}/> Painel Administrativo
+                  </button>
+                )}
 
                 <button onClick={() => fecharCaixa(sessaoAtiva)} disabled={carregando} className="bg-white hover:bg-red-50 border border-gray-200 hover:border-red-200 text-red-500 hover:text-red-600 font-bold py-4 rounded-2xl transition-all shadow-sm">
                   {carregando ? 'Processando...' : 'Fechar Meu Caixa'}
                 </button>
               </>
             ) : (
-              <button onClick={abrirCaixa} disabled={carregando} className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-5 rounded-2xl shadow-xl transition-all text-lg">
-                {carregando ? 'Abrindo...' : 'Abrir Novo Caixa'}
-              </button>
+              <>
+                <button onClick={abrirCaixa} disabled={carregando} className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-5 rounded-2xl shadow-xl transition-all text-lg">
+                  {carregando ? 'Abrindo...' : 'Abrir Novo Caixa'}
+                </button>
+                {hasAnyAdminPermission(profile) && (
+                  <button onClick={() => navigate('/admin-home')} className="bg-white hover:bg-gray-50 border border-gray-200 text-[#1D1D1F] font-bold py-4 rounded-2xl transition-all flex justify-center items-center gap-2 shadow-sm">
+                    <LayoutGrid size={20}/> Painel Administrativo
+                  </button>
+                )}
+              </>
             )}
             
           </div>

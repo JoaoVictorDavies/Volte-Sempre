@@ -3,6 +3,7 @@ import { Navigate, useNavigate } from 'react-router-dom'
 import BrandLogo from '../components/BrandLogo'
 import { useAuth } from '../context/useAuth'
 import { supabase } from '../services/supabase'
+import { getDefaultHomeRoute } from '../constants/permissions'
 
 export default function Onboarding() {
   const navigate = useNavigate()
@@ -13,7 +14,7 @@ export default function Onboarding() {
 
   useEffect(() => {
     if (profile?.ativo) {
-      navigate(profile.role === 'funcionario' ? '/caixa' : '/admin-home', { replace: true })
+      navigate(getDefaultHomeRoute(profile), { replace: true })
     }
   }, [navigate, profile])
 

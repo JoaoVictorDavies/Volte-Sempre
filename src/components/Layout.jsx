@@ -3,6 +3,7 @@ import { LogOut } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
 import BrandLogo from './BrandLogo'
 import AppByVolte from './AppByVolte'
+import { getDefaultHomeRoute } from '../constants/permissions'
 
 export default function Layout() {
   const { profile, signOut } = useAuth()
@@ -18,7 +19,7 @@ export default function Layout() {
   return (
     <div className="flex min-h-screen flex-col bg-[#f7f5ee]">
       <header className="sticky top-0 z-50 flex h-16 items-center justify-between border-b border-black/[0.06] bg-[#f7f5ee]/90 px-5 backdrop-blur-md sm:px-8">
-        <Link to="/admin-home" className="flex items-center gap-3 rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#b88a00]">
+        <Link to={getDefaultHomeRoute(profile)} className="flex items-center gap-3 rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#b88a00]">
           <BrandLogo className="h-9 w-9" />
           <span className="text-sm font-semibold tracking-tight text-[#191813]">Volte!Sempre</span>
         </Link>

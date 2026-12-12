@@ -9,6 +9,8 @@ import Layout from './components/Layout'
 import RequireAuth from './components/RequireAuth'
 import RequireLegalAcceptance from './components/RequireLegalAcceptance'
 import RequireRole from './components/RequireRole'
+import RequirePermission from './components/RequirePermission'
+import RequireSubscriptionAccess from './components/RequireSubscriptionAccess'
 import AuthCallback from './pages/AuthCallback'
 import BoasVindas from './pages/BoasVindas'
 import Home from './pages/Home'
@@ -27,6 +29,7 @@ import Equipe from './pages/Equipe'
 import CaixaHome from './pages/CaixaHome'
 import Pdv from './pages/Pdv'
 import Fiado from './pages/Fiado'
+import Planos from './pages/Planos'
 import InstalacaoBanner from './components/InstalacaoBanner'
 import AppUpdateBanner from './components/AppUpdateBanner'
 
@@ -101,22 +104,49 @@ function AppRoutes() {
         <Route element={<RequireAuth />}>
           <Route path="/boas-vindas" element={<BoasVindas />} />
           <Route element={<RequireLegalAcceptance />}>
-            <Route element={<Layout />}>
-              <Route element={<RequireRole role="dono" />}>
-                <Route path="/admin-home" element={<AdminHome />} />
-                <Route path="/cadastro-produto" element={<CadastroProduto />} />
-                <Route path="/registro-ia" element={<RegistroIA />} />
-                <Route path="/organizacao-catalogo" element={<OrganizacaoCatalogo />} />
-                <Route path="/estoque" element={<Estoque />} />
-                <Route path="/validades" element={<Validades />} />
-                <Route path="/financeiro" element={<Financeiro />} />
-                <Route path="/teste-impressora" element={<TesteImpressora />} />
-                <Route path="/equipe" element={<Equipe />} />
+            <Route element={<RequireRole role="dono" />}>
+              <Route element={<Layout />}>
+                <Route path="/planos" element={<Planos />} />
               </Route>
-              <Route path="/caixa" element={<CaixaHome />} />
             </Route>
-            <Route path="/pdv" element={<Pdv />} />
-            <Route path="/fiado" element={<Fiado />} />
+            <Route element={<RequireSubscriptionAccess />}>
+              <Route element={<Layout />}>
+                <Route element={<RequirePermission anyAdmin />}>
+                  <Route path="/admin-home" element={<AdminHome />} />
+                </Route>
+                <Route element={<RequirePermission module="cadastro_produto" />}>
+                  <Route path="/cadastro-produto" element={<CadastroProduto />} />
+                </Route>
+                <Route element={<RequirePermission module="agente_ia" />}>
+                  <Route path="/registro-ia" element={<RegistroIA />} />
+                </Route>
+                <Route element={<RequirePermission module="organizacao_catalogo" />}>
+                  <Route path="/organizacao-catalogo" element={<OrganizacaoCatalogo />} />
+                </Route>
+                <Route element={<RequirePermission module="estoque" />}>
+                  <Route path="/estoque" element={<Estoque />} />
+                </Route>
+                <Route element={<RequirePermission module="validades" />}>
+                  <Route path="/validades" element={<Validades />} />
+                </Route>
+                <Route element={<RequirePermission module="financeiro" />}>
+                  <Route path="/financeiro" element={<Financeiro />} />
+                </Route>
+                <Route element={<RequirePermission module="pdv" />}>
+                  <Route path="/teste-impressora" element={<TesteImpressora />} />
+                  <Route path="/caixa" element={<CaixaHome />} />
+                </Route>
+                <Route element={<RequirePermission module="equipe" />}>
+                  <Route path="/equipe" element={<Equipe />} />
+                </Route>
+              </Route>
+              <Route element={<RequirePermission module="pdv" />}>
+                <Route path="/pdv" element={<Pdv />} />
+              </Route>
+              <Route element={<RequirePermission module="fiado" />}>
+                <Route path="/fiado" element={<Fiado />} />
+              </Route>
+            </Route>
           </Route>
         </Route>
 
