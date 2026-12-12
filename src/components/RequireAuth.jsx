@@ -41,13 +41,15 @@ export default function RequireAuth() {
     )
   }
 
-  if (!profile || !profile.ativo) {
+  if (!profile) return <Navigate to="/onboarding" replace />
+
+  if (!profile.ativo) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-[#11100e] px-5 text-[#f8f6ef]">
         <section className="w-full max-w-md rounded-3xl border border-white/10 bg-white/[0.04] p-8 text-center">
-          <h1 className="text-xl font-semibold">Perfil de loja não encontrado</h1>
+          <h1 className="text-xl font-semibold">Perfil desativado</h1>
           <p className="mt-3 text-sm leading-6 text-white/60">
-            Sua conta Google está autenticada, mas ainda não possui um perfil ativo vinculado a uma loja.
+            Seu acesso nesta loja está desativado no momento. Solicite ao proprietário a reativação do seu perfil.
           </p>
           <button
             type="button"

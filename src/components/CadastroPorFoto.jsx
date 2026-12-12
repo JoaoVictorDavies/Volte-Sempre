@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import imageCompression from 'browser-image-compression'
 import {
   AlertTriangle,
@@ -44,8 +45,10 @@ export default function CadastroPorFoto({
   lojaId,
   setores = [],
   marcas = [],
+  origemOnboarding = false,
   onProdutoCadastrado,
 }) {
+  const navigate = useNavigate()
   const { user } = useAuth()
 
   // 'escolha' | 'scanner' | 'captura' | 'analisando' | 'revisao' | 'sucesso'
@@ -438,6 +441,18 @@ export default function CadastroPorFoto({
       {/* ETAPA 1: ESCOLHA ENTRE BIPAR E FOTOGRAFAR OU FOTOGRAFAR DIRETO */}
       {etapa === 'escolha' && (
         <div className="bg-white rounded-3xl border border-black/[0.06] shadow-sm p-6 sm:p-8 space-y-6">
+          {origemOnboarding && (
+            <div className="rounded-2xl border border-[#FDE68A] bg-[#FFFBEB] px-4 py-3 text-xs text-[#1D1D1F] flex items-start gap-2.5">
+              <Sparkles size={16} className="text-[#B88A00] shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">Primeiro passo na sua loja</p>
+                <p className="text-[#6E6E73] mt-0.5 leading-relaxed">
+                  Pegue qualquer produto com embalagem por perto e fotografe agora para ver a Volte AI preencher o cadastro em segundos.
+                </p>
+              </div>
+            </div>
+          )}
+
           <div className="max-w-xl">
             <h2 className="text-xl font-bold text-[#1D1D1F] tracking-tight">Cadastrar por Foto</h2>
             <p className="text-sm text-[#6E6E73] mt-1 leading-relaxed">
@@ -924,6 +939,15 @@ export default function CadastroPorFoto({
             >
               Voltar para opções
             </button>
+            {origemOnboarding && (
+              <button
+                type="button"
+                onClick={() => navigate('/inicio', { replace: true })}
+                className="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-xs font-bold text-white transition-colors"
+              >
+                Ir para o início da loja
+              </button>
+            )}
           </div>
         </div>
       )}

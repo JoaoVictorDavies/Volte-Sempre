@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { supabase } from '../services/supabase'
 import { motion } from 'framer-motion'
 import {
@@ -29,9 +29,16 @@ function normalizeText(value) {
 
 export default function RegistroIA() {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   const { profile, user } = useAuth()
 
-  const [abaAtiva, setAbaAtiva] = useState('agente') // 'agente' | 'lote'
+  const abaParam = searchParams.get('aba')
+  const origemOnboarding = searchParams.get('origem') === 'onboarding'
+  const [abaAtiva, setAbaAtiva] = useState(() => {
+    if (abaParam === 'foto') return 'foto'
+    if (abaParam === 'lote' || abaParam === 'importar') return 'lote'
+    return 'agente'
+  })
   const [setores, setSetores] = useState([])
   const [marcas, setMarcas] = useState([])
   const [produtosAtivos, setProdutosAtivos] = useState([])
@@ -397,6 +404,7 @@ export default function RegistroIA() {
               lojaId={profile?.loja_id}
               setores={setores}
               marcas={marcas}
+              origemOnboarding={origemOnboarding}
               onProdutoCadastrado={() => void carregarContextoLoja()}
             />
           </div>
