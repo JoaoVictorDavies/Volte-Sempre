@@ -27,6 +27,7 @@ import CaixaHome from './pages/CaixaHome'
 import Pdv from './pages/Pdv'
 import Fiado from './pages/Fiado'
 import InstalacaoBanner from './components/InstalacaoBanner'
+import AppUpdateBanner from './components/AppUpdateBanner'
 
 function AppRoutes() {
   const { user, profile, isLoading } = useAuth()
@@ -87,6 +88,7 @@ function AppRoutes() {
 
   return (
     <>
+      <AppUpdateBanner />
       {profile && <InstalacaoBanner />}
       <Routes>
         <Route path="/" element={<Home />} />
