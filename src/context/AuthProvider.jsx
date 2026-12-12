@@ -191,6 +191,17 @@ export function AuthProvider({ children }) {
     if (error) throw error
   }, [])
 
+  const linkGoogleAccount = useCallback(async () => {
+    const callbackUrl = new URL('/auth/callback', window.location.origin)
+    callbackUrl.searchParams.set('vincular_google', '1')
+
+    const { error } = await supabase.auth.linkIdentity({
+      provider: 'google',
+      options: { redirectTo: callbackUrl.toString() },
+    })
+    if (error) throw error
+  }, [])
+
   const retryProfile = useCallback(() => {
     setIsLoading(true)
     return loadProfile(session?.user ?? null)
@@ -201,12 +212,21 @@ export function AuthProvider({ children }) {
       .finally(() => setIsLoading(false))
   }, [loadProfile, session])
 
+  const currentUser = session?.user ?? null
+  const hasGoogleLinked = Boolean(
+    currentUser?.identities?.some((item) => item?.provider === 'google')
+    || currentUser?.app_metadata?.provider === 'google'
+    || (Array.isArray(currentUser?.app_metadata?.providers)
+      && currentUser.app_metadata.providers.includes('google')),
+  )
+
   return (
     <AuthContext.Provider
       value={{
         session,
-        user: session?.user ?? null,
+        user: currentUser,
         profile,
+        hasGoogleLinked,
         subscriptionStatus,
         isSubscriptionLoading,
         refreshSubscriptionStatus,
@@ -214,6 +234,7 @@ export function AuthProvider({ children }) {
         profileError,
         retryProfile,
         signInWithGoogle,
+        linkGoogleAccount,
         signOut,
       }}
     >

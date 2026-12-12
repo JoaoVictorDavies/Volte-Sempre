@@ -64,6 +64,10 @@ create table if not exists public.convites_loja (
   loja_id uuid not null references public.lojas(id) on delete cascade,
   token uuid not null unique default gen_random_uuid(),
   email text,
+  nome_funcionario text,
+  permissoes jsonb not null default '{"pdv": true, "fiado": true}'::jsonb,
+  usuario_alvo_id uuid,
+  tipo_acesso text not null default 'novo_funcionario',
   role text not null default 'funcionario'
     check (role = 'funcionario'),
   criado_por uuid not null,
@@ -75,6 +79,21 @@ create table if not exists public.convites_loja (
     references public.usuarios(id, loja_id) on delete restrict,
   unique (id, loja_id)
 );
+
+alter table public.convites_loja
+  add column if not exists nome_funcionario text,
+  add column if not exists permissoes jsonb not null default '{"pdv": true, "fiado": true}'::jsonb,
+  add column if not exists usuario_alvo_id uuid,
+  add column if not exists tipo_acesso text not null default 'novo_funcionario';
+
+update public.convites_loja
+set permissoes = '{"pdv": true, "fiado": true}'::jsonb
+where permissoes is null
+   or jsonb_typeof(permissoes) <> 'object';
+
+update public.convites_loja
+set permissoes = permissoes - 'planos'
+where permissoes ? 'planos';
 
 create table if not exists public.setores (
   id uuid primary key default gen_random_uuid(),
@@ -573,6 +592,40 @@ begin
         or asaas_pending_metodo_pagamento in ('PIX_AUTOMATICO', 'CREDIT_CARD')
       );
   end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'convites_loja_tipo_acesso_valid'
+      and conrelid = 'public.convites_loja'::regclass
+  ) then
+    alter table public.convites_loja
+      add constraint convites_loja_tipo_acesso_valid
+      check (tipo_acesso in ('novo_funcionario', 'reacesso_funcionario'));
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'convites_loja_permissoes_validas'
+      and conrelid = 'public.convites_loja'::regclass
+  ) then
+    alter table public.convites_loja
+      add constraint convites_loja_permissoes_validas
+      check (
+        jsonb_typeof(permissoes) = 'object'
+        and not coalesce((permissoes ->> 'planos')::boolean, false)
+      );
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'convites_loja_usuario_alvo_fkey'
+      and conrelid = 'public.convites_loja'::regclass
+  ) then
+    alter table public.convites_loja
+      add constraint convites_loja_usuario_alvo_fkey
+      foreign key (usuario_alvo_id, loja_id)
+      references public.usuarios(id, loja_id) on delete cascade;
+  end if;
 end
 $$;
 
@@ -587,6 +640,9 @@ create index if not exists usuarios_loja_role_idx
 create index if not exists convites_loja_pendentes_idx
   on public.convites_loja (loja_id, expira_em)
   where aceito_em is null and revogado_em is null;
+create index if not exists convites_loja_usuario_alvo_idx
+  on public.convites_loja (loja_id, usuario_alvo_id)
+  where usuario_alvo_id is not null;
 create index if not exists marcas_setor_idx
   on public.marcas (loja_id, setor_id);
 create index if not exists produtos_marca_idx
@@ -971,6 +1027,51 @@ begin
   where id = v_convite.id;
 
   return v_convite.loja_id;
+end
+$$;
+
+create or replace function public.sincronizar_meu_email_auth()
+returns text
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user_id uuid := auth.uid();
+  v_real_email text;
+begin
+  if v_user_id is null then
+    raise exception 'Autenticação obrigatória';
+  end if;
+
+  select coalesce(
+    (
+      select nullif(btrim(i.identity_data ->> 'email'), '')
+      from auth.identities as i
+      where i.user_id = v_user_id
+        and i.provider = 'google'
+        and nullif(btrim(i.identity_data ->> 'email'), '') is not null
+      order by i.created_at desc
+      limit 1
+    ),
+    case
+      when au.email is not null and lower(au.email) not like '%@voltesempre.app'
+        then nullif(btrim(au.email), '')
+      else null
+    end
+  )
+  into v_real_email
+  from auth.users as au
+  where au.id = v_user_id;
+
+  if v_real_email is not null then
+    update public.usuarios
+    set email = lower(v_real_email),
+        atualizado_em = now()
+    where id = v_user_id;
+  end if;
+
+  return lower(v_real_email);
 end
 $$;
 
@@ -2752,6 +2853,7 @@ revoke all on function public.registrar_aceite_legal(text, text) from public, an
 revoke all on function public.criar_loja(text) from public, anon;
 revoke all on function public.criar_convite(text) from public, anon;
 revoke all on function public.aceitar_convite(uuid) from public, anon;
+revoke all on function public.sincronizar_meu_email_auth() from public, anon;
 revoke all on function public.abrir_caixa(uuid) from public, anon;
 revoke all on function public.fechar_caixa(uuid, uuid) from public, anon;
 revoke all on function public.registrar_venda(uuid, jsonb) from public, anon;
@@ -2769,6 +2871,7 @@ grant execute on function public.registrar_aceite_legal(text, text) to authentic
 grant execute on function public.criar_loja(text) to authenticated;
 grant execute on function public.criar_convite(text) to authenticated;
 grant execute on function public.aceitar_convite(uuid) to authenticated;
+grant execute on function public.sincronizar_meu_email_auth() to authenticated;
 grant execute on function public.abrir_caixa(uuid) to authenticated;
 grant execute on function public.fechar_caixa(uuid, uuid) to authenticated;
 grant execute on function public.registrar_venda(uuid, jsonb) to authenticated;

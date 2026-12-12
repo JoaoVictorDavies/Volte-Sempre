@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/useAuth'
 import { supabase } from '../services/supabase'
 import { LEGAL_VERSION } from '../constants/legal'
+import { getDefaultHomeRoute } from '../constants/permissions'
 
 export default function AuthCallback() {
   const navigate = useNavigate()
@@ -15,12 +16,15 @@ export default function AuthCallback() {
   const hashCleaned = useRef(false)
   const inviteHandled = useRef(false)
   const legalHandled = useRef(false)
+  const googleLinkedHandled = useRef(false)
   const [legalConsentSaved, setLegalConsentSaved] = useState(false)
   const [savingLegalConsent, setSavingLegalConsent] = useState(false)
   const [acceptingInvite, setAcceptingInvite] = useState(false)
 
-  const inviteToken = new URLSearchParams(window.location.search).get('convite')
+  const searchParams = new URLSearchParams(window.location.search)
+  const inviteToken = searchParams.get('convite')
     || window.sessionStorage.getItem('volte_convite_pendente')
+  const isLinkingGoogle = searchParams.get('vincular_google') === '1'
 
   useEffect(() => {
     let active = true
@@ -107,6 +111,24 @@ export default function AuthCallback() {
 
     if (profile?.ativo) {
       window.sessionStorage.removeItem('volte_convite_pendente')
+      if (isLinkingGoogle) {
+        if (googleLinkedHandled.current) return
+        googleLinkedHandled.current = true
+        void (async () => {
+          try {
+            await supabase.rpc('sincronizar_meu_email_auth')
+          } catch (error) {
+            console.warn('Não foi possível sincronizar o e-mail Google no perfil:', error)
+          }
+          try {
+            await retryProfile()
+          } catch {
+            // Ignora falha ao atualizar perfil localmente após vínculo
+          }
+          navigate(getDefaultHomeRoute(profile), { replace: true })
+        })()
+        return
+      }
       navigate('/boas-vindas', { replace: true })
       return
     }
@@ -143,6 +165,7 @@ export default function AuthCallback() {
     callbackSession,
     inviteError,
     inviteToken,
+    isLinkingGoogle,
     isLoading,
     legalConsentSaved,
     legalError,

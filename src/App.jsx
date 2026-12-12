@@ -12,6 +12,7 @@ import RequireRole from './components/RequireRole'
 import RequirePermission from './components/RequirePermission'
 import RequireSubscriptionAccess from './components/RequireSubscriptionAccess'
 import AuthCallback from './pages/AuthCallback'
+import AcessoFuncionario from './pages/AcessoFuncionario'
 import BoasVindas from './pages/BoasVindas'
 import Inicio from './pages/Inicio'
 import Home from './pages/Home'
@@ -99,6 +100,7 @@ function AppRoutes() {
         <Route path="/" element={<Home />} />
         <Route path="/login" element={<Login />} />
         <Route path="/auth/callback" element={<AuthCallback />} />
+        <Route path="/acesso" element={<AcessoFuncionario />} />
         <Route path="/onboarding" element={<Onboarding />} />
         <Route path="/politicas" element={<Politicas />} />
 
