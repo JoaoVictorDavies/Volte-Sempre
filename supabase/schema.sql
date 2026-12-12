@@ -162,6 +162,8 @@ create table if not exists public.vendas (
   cliente_id uuid,
   sessao_id uuid,
   usuario_id uuid not null,
+  subtotal numeric(12,2) not null default 0 check (subtotal >= 0),
+  desconto numeric(12,2) not null default 0 check (desconto >= 0 and desconto <= subtotal),
   total numeric(12,2) not null check (total >= 0),
   metodo_pagamento text not null,
   valor_recebido numeric(12,2) check (valor_recebido is null or valor_recebido >= 0),

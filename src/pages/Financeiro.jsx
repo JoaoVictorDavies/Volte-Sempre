@@ -144,6 +144,8 @@ export default function Financeiro() {
       const { data: vendas, error } = await supabase
         .from('vendas')
         .select('*')
+        .eq('loja_id', profile.loja_id)
+        .eq('status', 'concluida')
         .gte('criado_em', dataInicio.toISOString())
         .lte('criado_em', dataFim.toISOString())
 
@@ -151,11 +153,13 @@ export default function Financeiro() {
 
       let totalFaturado = 0
       let totalFiado = 0
+      let totalDescontos = 0
 
       ;(vendas || []).forEach(v => {
         const valorVenda = Number(v.total)
         totalFaturado += valorVenda
         totalFiado += getVendaPagamento(v, 'ficha')
+        totalDescontos += Number(v.desconto || 0)
       })
 
       setDadosMensal({
@@ -163,6 +167,7 @@ export default function Financeiro() {
         totalFaturado,
         totalRecebido: totalFaturado - totalFiado,
         totalFiado,
+        totalDescontos,
         qtdVendas: vendas?.length || 0
       })
 
@@ -185,18 +190,21 @@ export default function Financeiro() {
       const { data: vendas, error } = await supabase
         .from('vendas')
         .select('*, vendas_itens(*)')
+        .eq('loja_id', profile.loja_id)
         .eq('sessao_id', caixa.id)
+        .eq('status', 'concluida')
         .order('criado_em', { ascending: false })
 
       if (error) throw error
 
       let totalDinheiro = 0, totalPix = 0, totalCartao = 0, totalFiado = 0
-      let faturamentoTotal = 0, custoTotal = 0
+      let faturamentoTotal = 0, custoTotal = 0, totalDescontos = 0
 
       const vendasProcessadas = vendas || []
 
       vendasProcessadas.forEach(venda => {
         faturamentoTotal += Number(venda.total)
+        totalDescontos += Number(venda.desconto || 0)
         const valorDinheiro = getVendaPagamento(venda, 'dinheiro')
         totalDinheiro += Math.max(0, valorDinheiro - Number(venda.troco || 0))
         totalPix += getVendaPagamento(venda, 'pix')
@@ -210,7 +218,7 @@ export default function Financeiro() {
 
       setDetalhesCaixa({
         vendas: vendasProcessadas,
-        resumo: { faturamentoTotal, custoTotal, lucroBruto: faturamentoTotal - custoTotal, totalDinheiro, totalPix, totalCartao, totalFiado, qtdVendas: vendasProcessadas.length }
+        resumo: { faturamentoTotal, custoTotal, lucroBruto: faturamentoTotal - custoTotal, totalDescontos, totalDinheiro, totalPix, totalCartao, totalFiado, qtdVendas: vendasProcessadas.length }
       })
 
     } catch (error) {
@@ -443,6 +451,11 @@ export default function Financeiro() {
                     <div className="mt-4 inline-flex items-center gap-2 bg-gray-50 text-gray-500 px-4 py-2 rounded-full text-sm font-bold border border-gray-200">
                       <Receipt size={16}/> Total de {dadosMensal.qtdVendas} vendas registradas
                     </div>
+                    {dadosMensal.totalDescontos > 0 && (
+                      <p className="mt-3 text-xs font-bold text-emerald-600">
+                        Descontos concedidos no mês: - R$ {dadosMensal.totalDescontos.toFixed(2)} (já abatidos do faturamento)
+                      </p>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -573,6 +586,11 @@ export default function Financeiro() {
                         <div className="col-span-2 bg-white/10 rounded-2xl p-4 border border-white/10 shadow-inner">
                           <p className="text-gray-300 text-xs font-bold mb-1 uppercase tracking-wider">Lucro Bruto Caixa</p>
                           <p className="font-black text-3xl text-green-400">R$ {detalhesCaixa.resumo.lucroBruto.toFixed(2)}</p>
+                          {detalhesCaixa.resumo.totalDescontos > 0 && (
+                            <p className="text-[11px] text-emerald-300 font-bold mt-2">
+                              Subtotal bruto: R$ {(detalhesCaixa.resumo.faturamentoTotal + detalhesCaixa.resumo.totalDescontos).toFixed(2)} • Descontos: - R$ {detalhesCaixa.resumo.totalDescontos.toFixed(2)}
+                            </p>
+                          )}
                         </div>
                       </div>
 
@@ -614,9 +632,14 @@ export default function Financeiro() {
                                 </span>
                                 <div className="text-right">
                                   <span className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">
-                                    Pago via {venda.metodo_pagamento}
+                                    {venda.metodo_pagamento === 'desconto' ? 'Desconto integral' : `Pago via ${venda.metodo_pagamento}`}
                                   </span>
                                   <span className="font-black text-lg text-gray-800">R$ {Number(venda.total).toFixed(2)}</span>
+                                  {Number(venda.desconto || 0) > 0 && (
+                                    <span className="text-[11px] font-bold text-emerald-600 block mt-0.5">
+                                      Subtotal R$ {(Number(venda.subtotal || 0) > 0 ? Number(venda.subtotal) : Number(venda.total) + Number(venda.desconto || 0)).toFixed(2)} • Desc. -R$ {Number(venda.desconto).toFixed(2)}
+                                    </span>
+                                  )}
                                 </div>
                               </div>
                               

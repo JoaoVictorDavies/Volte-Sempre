@@ -2,7 +2,7 @@ import { dispararNotificacao } from '../services/notificacoes'
 import { useState, useEffect, useRef, useCallback, useId, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../services/supabase'
-import { Camera, MinusCircle, ShoppingBag, X, Receipt, AlertCircle, NotepadText } from 'lucide-react'
+import { Camera, MinusCircle, ShoppingBag, X, Receipt, AlertCircle, NotepadText, Tag, Percent } from 'lucide-react'
 import LeitorInterativo from '../components/LeitorInterativo'
 import { useAuth } from '../context/useAuth'
 
@@ -11,6 +11,8 @@ const normalizarBusca = (str) => {
   if (typeof str !== 'string') return ''
   return str.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
 }
+
+const roundCurrency = (value) => Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100
 
 export default function Pdv() {
   const navigate = useNavigate()
@@ -29,6 +31,9 @@ export default function Pdv() {
   // Estados dos Modals, Pagamentos e Extrato
   const [modalAberto, setModalAberto] = useState(false)
   const [pagamentos, setPagamentos] = useState([]) 
+  const [descontoAberto, setDescontoAberto] = useState(false)
+  const [tipoDesconto, setTipoDesconto] = useState('valor')
+  const [valorDescontoInput, setValorDescontoInput] = useState('')
   const [processandoVenda, setProcessandoVenda] = useState(false)
   const [tentativaPendente, setTentativaPendente] = useState(null)
   const [sessaoAtiva, setSessaoAtiva] = useState(null)
@@ -53,7 +58,44 @@ export default function Pdv() {
   const paymentId = useRef(0)
 
   // Cálculos Financeiros Base
-  const total = carrinho.reduce((acc, item) => acc + (item.qtd * item.preco_venda), 0)
+  const subtotal = roundCurrency(carrinho.reduce((acc, item) => acc + (item.qtd * item.preco_venda), 0))
+  const { descontoAplicado, descontoErro } = useMemo(() => {
+    const raw = String(valorDescontoInput ?? '').trim().replace(',', '.')
+    if (!raw) return { descontoAplicado: 0, descontoErro: '' }
+
+    const parsed = Number(raw)
+    if (!Number.isFinite(parsed)) {
+      return { descontoAplicado: 0, descontoErro: 'Informe um valor de desconto válido.' }
+    }
+    if (parsed < 0) {
+      return { descontoAplicado: 0, descontoErro: 'O desconto não pode ser negativo.' }
+    }
+
+    if (tipoDesconto === 'percentual') {
+      if (parsed > 100) {
+        return { descontoAplicado: 0, descontoErro: 'O desconto percentual não pode ser maior que 100%.' }
+      }
+      const calculado = roundCurrency(subtotal * (parsed / 100))
+      if (calculado > subtotal) {
+        return { descontoAplicado: 0, descontoErro: 'O desconto não pode ser maior que o subtotal da venda.' }
+      }
+      return { descontoAplicado: calculado, descontoErro: '' }
+    }
+
+    const calculado = roundCurrency(parsed)
+    if (calculado > subtotal) {
+      return {
+        descontoAplicado: 0,
+        descontoErro: `O desconto não pode ser maior que o subtotal da venda (R$ ${subtotal.toFixed(2)}).`,
+      }
+    }
+    return { descontoAplicado: calculado, descontoErro: '' }
+  }, [subtotal, tipoDesconto, valorDescontoInput])
+
+  const isDescontoInvalido = Boolean(descontoErro)
+  const total = roundCurrency(Math.max(0, subtotal - descontoAplicado))
+  const percentualEquivalente = subtotal > 0 ? roundCurrency((descontoAplicado / subtotal) * 100) : 0
+
   const resultadosBusca = useMemo(() => {
     if (busca.trim() === '') return []
     const termo = normalizarBusca(busca)
@@ -67,15 +109,26 @@ export default function Pdv() {
     : null
   
   // Separando o tipo de pagamento para impedir troco em PIX/Cartão/Ficha
-  const totalDinheiro = pagamentos.filter(p => p.metodo === 'dinheiro').reduce((acc, p) => acc + (parseFloat(p.valor) || 0), 0)
-  const totalNaoDinheiro = pagamentos.filter(p => p.metodo !== 'dinheiro').reduce((acc, p) => acc + (parseFloat(p.valor) || 0), 0)
-  const totalRecebido = totalDinheiro + totalNaoDinheiro
+  const totalDinheiro = roundCurrency(
+    pagamentos.filter(p => p.metodo === 'dinheiro').reduce((acc, p) => acc + (parseFloat(p.valor) || 0), 0),
+  )
+  const totalNaoDinheiro = roundCurrency(
+    pagamentos.filter(p => p.metodo !== 'dinheiro').reduce((acc, p) => acc + (parseFloat(p.valor) || 0), 0),
+  )
+  const totalRecebido = roundCurrency(totalDinheiro + totalNaoDinheiro)
   
-  const faltaPagar = Math.max(0, total - totalRecebido)
-  const troco = Math.max(0, totalRecebido - total)
+  const faltaPagar = roundCurrency(Math.max(0, total - totalRecebido))
+  const troco = roundCurrency(Math.max(0, totalRecebido - total))
   
-  // Regra de Ouro: Pagamentos que não são em espécie não podem exceder o valor da compra
-  const isPagamentoInvalido = totalNaoDinheiro > (total + 0.05) // Margem de 0.05 para segurança de precisão decimal
+  // Regra de Ouro: Pagamentos que não são em espécie não podem exceder o valor líquido da compra
+  const isPagamentoInvalido = totalNaoDinheiro > total
+  const hasPagamentoValorInvalido = pagamentos.some(p => (parseFloat(p.valor) || 0) <= 0)
+  const canConfirmarPagamento = !processandoVenda
+    && !isDescontoInvalido
+    && faltaPagar === 0
+    && !isPagamentoInvalido
+    && !hasPagamentoValorInvalido
+    && (total === 0 || pagamentos.length > 0)
 
   useEffect(() => { carrinhoRef.current = carrinho }, [carrinho])
   useEffect(() => { ultimoProdutoRef.current = ultimoProdutoVisivel }, [ultimoProdutoVisivel])
@@ -117,15 +170,24 @@ export default function Pdv() {
 
       if (error) throw error
 
-      const historicoFormatado = data.map(v => ({
-        id: v.id,
-        total: v.total,
-        valor_recebido: v.valor_recebido,
-        troco: v.troco,
-        metodo_pagamento: v.metodo_pagamento,
-        itens: v.vendas_itens.map(i => ({ nome: i.nome, qtd: i.quantidade, preco_venda: i.preco_venda })),
-        data: new Date(v.criado_em)
-      }))
+      const historicoFormatado = data.map(v => {
+        const totalVenda = Number(v.total)
+        const descontoVenda = Number(v.desconto || 0)
+        const subtotalVenda = Number(v.subtotal || 0) > 0
+          ? Number(v.subtotal)
+          : roundCurrency(totalVenda + descontoVenda)
+        return {
+          id: v.id,
+          subtotal: subtotalVenda,
+          desconto: descontoVenda,
+          total: totalVenda,
+          valor_recebido: Number(v.valor_recebido || 0),
+          troco: Number(v.troco || 0),
+          metodo_pagamento: v.metodo_pagamento,
+          itens: v.vendas_itens.map(i => ({ nome: i.nome, qtd: i.quantidade, preco_venda: Number(i.preco_venda) })),
+          data: new Date(v.criado_em),
+        }
+      })
       setVendasDaSessao(historicoFormatado)
     } catch (error) {
       console.error("Erro ao carregar histórico da sessão:", error)
@@ -190,7 +252,13 @@ export default function Pdv() {
           try {
             const tentativa = JSON.parse(tentativaSalva)
             setTentativaPendente(tentativa)
-            setPagamentos(tentativa.payload.payments.map((pagamento, index) => ({
+            const descontoSalvo = Number(tentativa.payload?.discount || 0)
+            if (descontoSalvo > 0) {
+              setTipoDesconto('valor')
+              setValorDescontoInput(descontoSalvo.toFixed(2))
+              setDescontoAberto(true)
+            }
+            setPagamentos((tentativa.payload.payments || []).map((pagamento, index) => ({
               id: index + 1,
               metodo: pagamento.method,
               valor: Number(pagamento.amount).toFixed(2),
@@ -392,13 +460,13 @@ export default function Pdv() {
   // FUNÇÕES DE PAGAMENTO (C/ FICHA/FIADO)
   // ==========================================
   const adicionarPagamento = (tipo) => {
-    if (faltaPagar <= 0) return 
+    if (faltaPagar <= 0 || isDescontoInvalido) return 
     
     // Sugestão inteligente de valor para não dar troco no digital/ficha
     let valorSugerido = faltaPagar
     if (tipo !== 'dinheiro') {
-       const faltaPermitida = Math.max(0, total - totalNaoDinheiro)
-       valorSugerido = Math.min(faltaPagar, faltaPermitida)
+       const faltaPermitida = roundCurrency(Math.max(0, total - totalNaoDinheiro))
+       valorSugerido = roundCurrency(Math.min(faltaPagar, faltaPermitida))
     }
 
     paymentId.current += 1
@@ -410,7 +478,17 @@ export default function Pdv() {
   }
 
   const removerPagamento = (id) => setPagamentos(pagamentos.filter(p => p.id !== id))
-  const abrirModalPagamento = () => { setPagamentos([]); setModalAberto(true) }
+  const limparDesconto = () => {
+    setValorDescontoInput('')
+    setDescontoAberto(false)
+  }
+  const abrirModalPagamento = () => {
+    setPagamentos([])
+    setTipoDesconto('valor')
+    setValorDescontoInput('')
+    setDescontoAberto(false)
+    setModalAberto(true)
+  }
 
   // ==========================================
   // FINALIZAÇÃO DE VENDA
@@ -419,6 +497,11 @@ export default function Pdv() {
     if (!user || !profile || !sessaoAtiva) {
       alert('Seu acesso ao caixa expirou. Entre novamente para registrar a venda.')
       navigate('/caixa', { replace: true })
+      return
+    }
+
+    if (isDescontoInvalido) {
+      alert(descontoErro)
       return
     }
 
@@ -432,6 +515,11 @@ export default function Pdv() {
       return
     }
 
+    if (hasPagamentoValorInvalido || (total > 0 && pagamentos.length === 0)) {
+      alert("Informe valores de pagamento válidos maiores que zero.")
+      return
+    }
+
     setProcessandoVenda(true)
     let attempt = tentativaPendente
 
@@ -441,6 +529,8 @@ export default function Pdv() {
           key: crypto.randomUUID(),
           payload: {
             sessao_id: sessaoAtiva.id,
+            subtotal: Number(subtotal.toFixed(2)),
+            discount: Number(descontoAplicado.toFixed(2)),
             total: Number(total.toFixed(2)),
             payments: pagamentos.map((pagamento) => ({
               method: pagamento.metodo,
@@ -496,11 +586,18 @@ export default function Pdv() {
           })
           .map((item) => item.nome),
       )
+      const totalVenda = Number(vendaCadastrada.total)
+      const descontoVenda = Number(vendaCadastrada.desconto || 0)
+      const subtotalVenda = Number(vendaCadastrada.subtotal || 0) > 0
+        ? Number(vendaCadastrada.subtotal)
+        : roundCurrency(totalVenda + descontoVenda)
       const novaVendaRegistrada = {
         id: vendaCadastrada.id,
-        total: Number(vendaCadastrada.total),
-        valor_recebido: Number(vendaCadastrada.valor_recebido),
-        troco: Number(vendaCadastrada.troco),
+        subtotal: subtotalVenda,
+        desconto: descontoVenda,
+        total: totalVenda,
+        valor_recebido: Number(vendaCadastrada.valor_recebido || 0),
+        troco: Number(vendaCadastrada.troco || 0),
         metodo_pagamento: nomesMetodos,
         itens: vendaItens.map((item) => ({
           nome: item.nome,
@@ -524,12 +621,15 @@ export default function Pdv() {
       }
       await dispararNotificacao(
         '💰 Nova Venda Fechada!',
-        `Venda de R$ ${Number(vendaCadastrada.total).toFixed(2)} no caixa por ${sessaoAtiva.operador}. (Pgto: ${nomesMetodos})`,
+        `Venda de R$ ${totalVenda.toFixed(2)}${descontoVenda > 0 ? ` (Desc: R$ ${descontoVenda.toFixed(2)})` : ''} no caixa por ${sessaoAtiva.operador}. (Pgto: ${nomesMetodos})`,
         sessaoAtiva.loja_id,
       ).catch((error) => console.error('Erro na notificação:', error))
 
       setCarrinho([])
       setUltimoProduto(null)
+      setTipoDesconto('valor')
+      setValorDescontoInput('')
+      setDescontoAberto(false)
       setModalAberto(false)
       localStorage.removeItem(pendingKey)
       setTentativaPendente(null)
@@ -567,7 +667,11 @@ export default function Pdv() {
           <div className="flex gap-2">
             <button 
               onClick={() => {
-                if(window.confirm("Deseja realmente cancelar toda a venda atual?")) { setCarrinho([]); setUltimoProduto(null); }
+                if(window.confirm("Deseja realmente cancelar toda a venda atual?")) {
+                  setCarrinho([])
+                  setUltimoProduto(null)
+                  limparDesconto()
+                }
               }} 
               className="text-red-500 hover:text-red-700 font-bold px-3 py-2 hover:bg-red-50 rounded-lg transition-colors border border-red-200 text-sm shrink-0"
             >Limpar</button>
@@ -680,10 +784,10 @@ export default function Pdv() {
         </div>
 
         <div className="p-6 flex-1 flex flex-col justify-end">
-          <div className="flex justify-between text-gray-500 mb-2 text-lg"><span>Subtotal</span><span>R$ {total.toFixed(2)}</span></div>
+          <div className="flex justify-between text-gray-500 mb-2 text-lg"><span>Subtotal</span><span>R$ {subtotal.toFixed(2)}</span></div>
           <div className="flex justify-between items-end border-t border-dashed border-gray-300 pt-4 mt-2">
             <span className="text-2xl font-bold text-gray-700">Total</span>
-            <span className="text-5xl font-black text-green-600">R$ {total.toFixed(2)}</span>
+            <span className="text-5xl font-black text-green-600">R$ {subtotal.toFixed(2)}</span>
           </div>
         </div>
 
@@ -710,13 +814,133 @@ export default function Pdv() {
               {isPagamentoInvalido && (
                 <div className="mb-4 p-3 bg-red-100 border border-red-200 text-red-600 rounded-xl flex items-center gap-2 text-sm font-bold shadow-sm">
                   <AlertCircle size={18} />
-                  <span>Pagamentos via Pix, Cartão ou Ficha não podem exceder o total da compra (Não gera troco).</span>
+                  <span>Pagamentos via Pix, Cartão ou Ficha não podem exceder o total líquido da compra (Não gera troco).</span>
                 </div>
               )}
 
+              {/* CONTROLE DE DESCONTO */}
+              <div className="mb-4">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    disabled={Boolean(tentativaPendente)}
+                    onClick={() => setDescontoAberto(prev => !prev)}
+                    className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-sm border transition-all disabled:cursor-not-allowed disabled:opacity-50 ${
+                      descontoAplicado > 0 || descontoAberto
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-700 hover:bg-emerald-100'
+                        : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-50'
+                    }`}
+                  >
+                    <Tag size={16} />
+                    <span>
+                      {descontoAplicado > 0
+                        ? `Desconto Aplicado (-R$ ${descontoAplicado.toFixed(2)})`
+                        : 'Aplicar Desconto'}
+                    </span>
+                  </button>
+
+                  {(descontoAplicado > 0 || valorDescontoInput !== '') && !tentativaPendente && (
+                    <button
+                      type="button"
+                      onClick={limparDesconto}
+                      className="text-xs font-bold text-red-500 hover:text-red-700 px-3 py-2 rounded-lg hover:bg-red-50 transition-colors"
+                    >
+                      Remover desconto
+                    </button>
+                  )}
+                </div>
+
+                {descontoAberto && (
+                  <div className="mt-3 p-4 bg-emerald-50/60 border border-emerald-200 rounded-2xl space-y-3">
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={Boolean(tentativaPendente)}
+                        onClick={() => { setTipoDesconto('valor'); setValorDescontoInput('') }}
+                        className={`flex-1 py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 border transition-all disabled:opacity-50 ${
+                          tipoDesconto === 'valor'
+                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                            : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'
+                        }`}
+                      >
+                        <span>R$ Valor Fixo</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(tentativaPendente)}
+                        onClick={() => { setTipoDesconto('percentual'); setValorDescontoInput('') }}
+                        className={`flex-1 py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 border transition-all disabled:opacity-50 ${
+                          tipoDesconto === 'percentual'
+                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                            : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'
+                        }`}
+                      >
+                        <Percent size={14} />
+                        <span>Percentual (%)</span>
+                      </button>
+                    </div>
+
+                    <div className="relative">
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 font-bold text-sm">
+                        {tipoDesconto === 'valor' ? 'R$' : '%'}
+                      </span>
+                      <input
+                        type="number"
+                        min="0"
+                        max={tipoDesconto === 'percentual' ? 100 : subtotal}
+                        step="0.01"
+                        value={valorDescontoInput}
+                        disabled={Boolean(tentativaPendente)}
+                        onChange={(e) => setValorDescontoInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === '-') e.preventDefault()
+                        }}
+                        placeholder={tipoDesconto === 'valor' ? '0.00' : '0'}
+                        className="w-full bg-white border border-emerald-200 p-3 pl-10 rounded-xl font-bold text-lg text-gray-800 outline-none focus:border-emerald-500 transition-colors"
+                      />
+                    </div>
+
+                    {isDescontoInvalido ? (
+                      <div className="p-2.5 bg-red-100 border border-red-200 text-red-700 rounded-xl flex items-center gap-2 text-xs font-bold">
+                        <AlertCircle size={15} className="shrink-0" />
+                        <span>{descontoErro}</span>
+                      </div>
+                    ) : descontoAplicado > 0 ? (
+                      <p className="text-xs font-bold text-emerald-700">
+                        {tipoDesconto === 'percentual'
+                          ? `Desconto de R$ ${descontoAplicado.toFixed(2)} aplicado sobre R$ ${subtotal.toFixed(2)}.`
+                          : `Equivale a ${percentualEquivalente.toFixed(2)}% de desconto sobre o subtotal.`}
+                      </p>
+                    ) : (
+                      <p className="text-xs text-gray-500">
+                        Informe o desconto em {tipoDesconto === 'valor' ? 'reais (R$)' : 'porcentagem (%)'} até o limite do subtotal.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <div className="bg-gray-50 p-5 rounded-2xl border border-gray-200 mb-6 flex flex-col gap-2">
-                <div className="flex justify-between items-center text-gray-600"><span className="font-medium">Total da Compra</span><span className="font-bold text-lg">R$ {total.toFixed(2)}</span></div>
-                <div className="flex justify-between items-center text-blue-600"><span className="font-medium">Total Recebido</span><span className="font-bold text-lg">R$ {totalRecebido.toFixed(2)}</span></div>
+                <div className="flex justify-between items-center text-gray-500 text-sm">
+                  <span className="font-medium">Subtotal</span>
+                  <span className="font-bold">R$ {subtotal.toFixed(2)}</span>
+                </div>
+                <div className={`flex justify-between items-center text-sm ${descontoAplicado > 0 ? 'text-emerald-600' : 'text-gray-400'}`}>
+                  <span className="font-medium">
+                    Desconto{descontoAplicado > 0 ? ` (${percentualEquivalente.toFixed(1)}%)` : ''}
+                  </span>
+                  <span className="font-bold">
+                    {descontoAplicado > 0 ? `- R$ ${descontoAplicado.toFixed(2)}` : 'R$ 0.00'}
+                  </span>
+                </div>
+                <div className="flex justify-between items-center text-gray-800 pt-1 border-t border-gray-200">
+                  <span className="font-bold">Total Final</span>
+                  <span className="font-black text-xl">R$ {total.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between items-center text-blue-600">
+                  <span className="font-medium">Total Recebido</span>
+                  <span className="font-bold text-lg">R$ {totalRecebido.toFixed(2)}</span>
+                </div>
                 <div className="h-px bg-gray-200 my-1"></div>
                 <div className="flex justify-between items-center">
                   <span className={`font-bold ${faltaPagar > 0 ? 'text-red-500' : 'text-green-500'}`}>{faltaPagar > 0 ? 'Falta Pagar' : 'Troco a Devolver'}</span>
@@ -724,7 +948,13 @@ export default function Pdv() {
                 </div>
               </div>
 
-              {faltaPagar > 0 && (
+              {total === 0 && !isDescontoInvalido && (
+                <div className="mb-6 p-3 bg-emerald-50 border border-emerald-200 text-emerald-700 rounded-xl text-xs font-bold text-center">
+                  Desconto integral aplicado. Nenhum valor restante a cobrar.
+                </div>
+              )}
+
+              {faltaPagar > 0 && !isDescontoInvalido && (
                 <div className="mb-6">
                   <h3 className="text-sm font-bold text-gray-500 uppercase tracking-wider mb-3">Selecione o(s) Pagamento(s)</h3>
                   <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
@@ -774,9 +1004,9 @@ export default function Pdv() {
             <div className="p-5 bg-gray-50 border-t border-gray-200 flex gap-3 shadow-[0_-10px_20px_-10px_rgba(0,0,0,0.05)]">
               <button disabled={Boolean(tentativaPendente) || processandoVenda} onClick={() => setModalAberto(false)} className="px-6 py-4 font-bold text-gray-600 bg-white border border-gray-300 rounded-2xl hover:bg-gray-100 active:scale-95 transition-transform disabled:cursor-not-allowed disabled:opacity-50">Voltar</button>
               <button 
-                disabled={processandoVenda || faltaPagar > 0 || isPagamentoInvalido} 
+                disabled={!canConfirmarPagamento} 
                 onClick={finalizarCompra} 
-                className={`flex-1 py-4 font-bold text-white rounded-2xl shadow-xl transition-all ${processandoVenda || faltaPagar > 0 || isPagamentoInvalido ? 'bg-gray-400 cursor-not-allowed' : 'bg-green-600 hover:bg-green-700 active:scale-95'}`}
+                className={`flex-1 py-4 font-bold text-white rounded-2xl shadow-xl transition-all ${!canConfirmarPagamento ? 'bg-gray-400 cursor-not-allowed' : 'bg-green-600 hover:bg-green-700 active:scale-95'}`}
               >
                 {processandoVenda ? 'Registrando...' : tentativaPendente ? 'Tentar novamente com segurança' : 'Confirmar Pagamento'}
               </button>
@@ -817,14 +1047,24 @@ export default function Pdv() {
                   </div>
 
                   <div className="border-t border-dashed border-gray-300 pt-3 space-y-1">
-                    <div className="flex justify-between font-black text-lg">
-                      <span>TOTAL</span>
+                    <div className="flex justify-between text-xs text-gray-500">
+                      <span>SUBTOTAL</span>
+                      <span>R$ {venda.subtotal.toFixed(2)}</span>
+                    </div>
+                    <div className={`flex justify-between text-xs ${venda.desconto > 0 ? 'text-emerald-600 font-bold' : 'text-gray-400'}`}>
+                      <span>DESCONTO</span>
+                      <span>{venda.desconto > 0 ? `- R$ ${venda.desconto.toFixed(2)}` : 'R$ 0.00'}</span>
+                    </div>
+                    <div className="flex justify-between font-black text-lg pt-1 border-t border-dashed border-gray-200">
+                      <span>TOTAL FINAL</span>
                       <span>R$ {venda.total.toFixed(2)}</span>
                     </div>
                     
                     {/* Exibição descritiva dos métodos limpos (ex: pix, debito) */}
                     <div className="flex justify-between text-sm text-gray-500 mt-1">
-                      <span className="uppercase font-bold">PAGO VIA {venda.metodo_pagamento}</span>
+                      <span className="uppercase font-bold">
+                        {venda.metodo_pagamento === 'desconto' ? 'DESCONTO INTEGRAL' : `PAGO VIA ${venda.metodo_pagamento}`}
+                      </span>
                       <span>R$ {venda.valor_recebido.toFixed(2)}</span>
                     </div>
                     

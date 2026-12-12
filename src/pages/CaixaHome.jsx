@@ -136,7 +136,8 @@ export default function CaixaHome() {
           geral: resumo.geral,
           qtdVendas: resumo.qtd_vendas,
           ticketMedio: resumo.ticket_medio,
-          trocoTotal: resumo.troco_total
+          trocoTotal: resumo.troco_total,
+          descontoTotal: Number(resumo.desconto_total || 0)
         })
         localStorage.removeItem('volte_sessao_caixa')
         setSessaoAtiva(null)
@@ -224,6 +225,10 @@ export default function CaixaHome() {
         
       if (resumoFechamento.misto > 0) {
         dados = dados.line(`MISTO:    R$ ${resumoFechamento.misto.toFixed(2)}`);
+      }
+
+      if (resumoFechamento.descontoTotal > 0) {
+        dados = dados.line(`DESCONTOS: -R$ ${resumoFechamento.descontoTotal.toFixed(2)}`);
       }
 
       dados = dados
@@ -315,6 +320,12 @@ export default function CaixaHome() {
                 <span>Troco Total Devolvido</span>
                 <span className="font-bold">R$ {resumoFechamento.trocoTotal.toFixed(2)}</span>
               </div>
+              {resumoFechamento.descontoTotal > 0 && (
+                <div className="flex justify-between text-emerald-600 text-xs">
+                  <span>Descontos Concedidos</span>
+                  <span className="font-bold">- R$ {resumoFechamento.descontoTotal.toFixed(2)}</span>
+                </div>
+              )}
             </div>
 
             <div className="flex justify-between text-xl pt-2">
