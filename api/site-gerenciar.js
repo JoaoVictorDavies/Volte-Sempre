@@ -1,6 +1,11 @@
 import { authenticateSupabaseRequest } from '../lib/supabaseServerAuth.js'
 import { sendModularNotification } from '../lib/onesignalServer.js'
-import { slugifyStoreName } from '../lib/sitePromocoesEngine.js'
+import {
+  MIN_VALID_PRODUCTS_FOR_SITE,
+  evaluateSiteCheckoutReadiness,
+  isValidProductForSiteCreation,
+  slugifyStoreName,
+} from '../lib/sitePromocoesEngine.js'
 
 const VALID_ORDER_STATUSES = new Set([
   'pago',
@@ -227,11 +232,22 @@ export default async function handler(req, res) {
       if (resAreas.error) throw resAreas.error
       if (resPedidos.error) throw resPedidos.error
 
+      const produtosLista = resProdutos.data || []
+      const validProductsCount = produtosLista.filter(isValidProductForSiteCreation).length
+      const checkoutReadiness = evaluateSiteCheckoutReadiness({
+        site: resSite.data || null,
+        asaasConta: resAsaas.data || null,
+        areasEntrega: resAreas.data || [],
+      })
+
       return res.status(200).json({
         ok: true,
         site: resSite.data || null,
         loja: profile.lojas || { id: lojaId, nome: 'Minha Loja' },
-        produtos: resProdutos.data || [],
+        produtos: produtosLista,
+        valid_products_count: validProductsCount,
+        min_valid_products: MIN_VALID_PRODUCTS_FOR_SITE,
+        checkout_readiness: checkoutReadiness,
         produtos_config: resConfigs.data || [],
         midias: resMidias.data || [],
         setores: resSetores.data || [],
@@ -245,7 +261,7 @@ export default async function handler(req, res) {
     }
 
     // ========================================================================
-    // 2. CRIAR SITE PRÓPRIO EM SEGUNDOS (PUXANDO DADOS DA LOJA)
+    // 2. CRIAR SITE PRÓPRIO EM SEGUNDOS (COM TRAVA DE CATÁLOGO MÍNIMO)
     // ========================================================================
     if (action === 'criar_site') {
       const { data: existingSite, error: errCheck } = await db
@@ -256,6 +272,20 @@ export default async function handler(req, res) {
       if (errCheck) throw errCheck
       if (existingSite) {
         return res.status(200).json({ ok: true, site: existingSite, already_exists: true })
+      }
+
+      const { data: prodsDb, error: errProds } = await db
+        .from('produtos')
+        .select('id, nome, preco_venda, ativo')
+        .eq('loja_id', lojaId)
+        .eq('ativo', true)
+      if (errProds) throw errProds
+
+      const qtdValidos = (prodsDb || []).filter(isValidProductForSiteCreation).length
+      if (qtdValidos < MIN_VALID_PRODUCTS_FOR_SITE) {
+        return res.status(400).json({
+          error: `Cadastre pelo menos ${MIN_VALID_PRODUCTS_FOR_SITE} produtos válidos com preço de venda no estoque antes de criar seu site (atual: ${qtdValidos}).`,
+        })
       }
 
       const lojaNome = cleanText(profile.lojas?.nome, 80) || 'Minha Loja'
@@ -302,26 +332,71 @@ export default async function handler(req, res) {
         })
       }
 
-      const { data: updated, error: errUpd } = await db
+      const updateBody = {
+        nome_exibicao: nomeExibicao,
+        slug: requestedSlug,
+        bio: cleanText(req.body?.bio, 400) || null,
+        banner_url: cleanText(req.body?.banner_url, 500) || null,
+        logo_url: cleanText(req.body?.logo_url, 500) || null,
+        whatsapp: cleanDigits(req.body?.whatsapp).slice(0, 15) || null,
+        instagram: cleanText(req.body?.instagram, 60).replace(/^@+/, '') || null,
+        retirada_ativa: req.body?.retirada_ativa !== false,
+        endereco_retirada: cleanText(req.body?.endereco_retirada, 240) || null,
+        instrucoes_retirada: cleanText(req.body?.instrucoes_retirada, 300) || null,
+        publicado: req.body?.publicado !== false,
+        atualizado_em: new Date().toISOString(),
+      }
+
+      if (req.body?.margem_seguranca_estoque !== undefined) {
+        const margem = Number.parseInt(String(req.body.margem_seguranca_estoque || 0), 10)
+        updateBody.margem_seguranca_estoque = Number.isFinite(margem) && margem > 0 ? margem : 0
+      }
+
+      let updRes = await db
+        .from('site_lojas')
+        .update(updateBody)
+        .eq('loja_id', lojaId)
+        .select('*')
+        .single()
+
+      if (updRes.error && updRes.error.code === '42703' && 'margem_seguranca_estoque' in updateBody) {
+        delete updateBody.margem_seguranca_estoque
+        updRes = await db
+          .from('site_lojas')
+          .update(updateBody)
+          .eq('loja_id', lojaId)
+          .select('*')
+          .single()
+      }
+      if (updRes.error) throw updRes.error
+
+      return res.status(200).json({ ok: true, site: updRes.data })
+    }
+
+    if (action === 'atualizar_margem_estoque') {
+      const margem = Number.parseInt(String(req.body?.margem_seguranca_estoque ?? 0), 10)
+      if (!Number.isFinite(margem) || margem < 0 || margem > 10000) {
+        return res.status(400).json({ error: 'Informe uma margem de segurança inteira entre 0 e 10.000.' })
+      }
+
+      const { data: updated, error: errMargem } = await db
         .from('site_lojas')
         .update({
-          nome_exibicao: nomeExibicao,
-          slug: requestedSlug,
-          bio: cleanText(req.body?.bio, 400) || null,
-          banner_url: cleanText(req.body?.banner_url, 500) || null,
-          logo_url: cleanText(req.body?.logo_url, 500) || null,
-          whatsapp: cleanDigits(req.body?.whatsapp).slice(0, 15) || null,
-          instagram: cleanText(req.body?.instagram, 60).replace(/^@+/, '') || null,
-          retirada_ativa: req.body?.retirada_ativa !== false,
-          endereco_retirada: cleanText(req.body?.endereco_retirada, 240) || null,
-          instrucoes_retirada: cleanText(req.body?.instrucoes_retirada, 300) || null,
-          publicado: req.body?.publicado !== false,
+          margem_seguranca_estoque: margem,
           atualizado_em: new Date().toISOString(),
         })
         .eq('loja_id', lojaId)
         .select('*')
         .single()
-      if (errUpd) throw errUpd
+
+      if (errMargem) {
+        if (errMargem.code === '42703') {
+          return res.status(400).json({
+            error: 'Execute a migration SQL mais recente no Supabase para ativar a coluna de margem de estoque do site.',
+          })
+        }
+        throw errMargem
+      }
 
       return res.status(200).json({ ok: true, site: updated })
     }

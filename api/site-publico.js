@@ -1,8 +1,10 @@
 import { createClient } from '@supabase/supabase-js'
 import { sendModularNotification } from '../lib/onesignalServer.js'
 import {
+  evaluateSiteCheckoutReadiness,
   evaluateStoreCart,
   getBestVipUnitPriceForProduct,
+  getSiteProductEligibility,
   isPromoActiveNow,
   matchDeliveryArea,
 } from '../lib/sitePromocoesEngine.js'
@@ -143,16 +145,29 @@ async function resolvePublicStore(supabaseAdmin, rawSlug) {
   const slug = cleanText(rawSlug, 80).toLowerCase()
   if (!slug) return null
 
-  const { data: site, error } = await supabaseAdmin
+  let siteRes = await supabaseAdmin
     .from('site_lojas')
-    .select('id, loja_id, slug, nome_exibicao, bio, banner_url, logo_url, whatsapp, instagram, retirada_ativa, endereco_retirada, instrucoes_retirada, publicado, cor_destaque, lojas!inner(ativa)')
+    .select('id, loja_id, slug, nome_exibicao, bio, banner_url, logo_url, whatsapp, instagram, retirada_ativa, endereco_retirada, instrucoes_retirada, publicado, cor_destaque, margem_seguranca_estoque, lojas!inner(ativa)')
     .eq('slug', slug)
     .eq('publicado', true)
     .maybeSingle()
 
-  if (error) throw error
+  if (siteRes.error && siteRes.error.code === '42703') {
+    siteRes = await supabaseAdmin
+      .from('site_lojas')
+      .select('id, loja_id, slug, nome_exibicao, bio, banner_url, logo_url, whatsapp, instagram, retirada_ativa, endereco_retirada, instrucoes_retirada, publicado, cor_destaque, lojas!inner(ativa)')
+      .eq('slug', slug)
+      .eq('publicado', true)
+      .maybeSingle()
+  }
+
+  if (siteRes.error) throw siteRes.error
+  const site = siteRes.data
   if (!site || !site.lojas?.ativa) return null
-  return site
+  return {
+    ...site,
+    margem_seguranca_estoque: Math.max(0, Number(site.margem_seguranca_estoque || 0)),
+  }
 }
 
 async function loadPublicStoreCatalogData(supabaseAdmin, lojaId) {
@@ -351,17 +366,28 @@ export default async function handler(req, res) {
     }
 
     const promocoesVigentes = catalog.promocoesRaw.filter((p) => isPromoActiveNow(p, now))
+    const margemSeguranca = Math.max(0, Number(site.margem_seguranca_estoque || 0))
+    const readiness = evaluateSiteCheckoutReadiness({
+      site,
+      asaasConta: catalog.asaasConta,
+      areasEntrega: catalog.areasEntrega,
+    })
 
     const produtosVisiveis = catalog.produtosRaw
-      .filter((prod) => {
+      .reduce((acc, prod) => {
         const cfg = configMap.get(prod.id)
-        return cfg ? cfg.publicado_site !== false : true
-      })
-      .map((prod) => {
-        const cfg = configMap.get(prod.id)
+        if (cfg && cfg.publicado_site === false) return acc
+
+        const eligibility = getSiteProductEligibility({ ...prod, ativo: true }, margemSeguranca)
+        if (!eligibility.eligible) return acc
+
+        const prodComSaldoSite = {
+          ...prod,
+          estoque: eligibility.estoqueDisponivelSite,
+        }
         const marca = prod.marca_id ? marcaMap.get(prod.marca_id) : null
         const setor = marca?.setor_id ? setorMap.get(marca.setor_id) : null
-        const precoInfo = getBestVipUnitPriceForProduct(prod, promocoesVigentes, now)
+        const precoInfo = getBestVipUnitPriceForProduct(prodComSaldoSite, promocoesVigentes, now)
         const extraMidias = midiasPorProduto.get(prod.id) || []
         const galeria = []
         if (prod.imagem_url) {
@@ -371,7 +397,7 @@ export default async function handler(req, res) {
           if (item.url && item.url !== prod.imagem_url) galeria.push(item)
         }
 
-        return {
+        acc.push({
           id: prod.id,
           nome: prod.nome,
           preco_venda: Number(prod.preco_venda || 0),
@@ -379,15 +405,16 @@ export default async function handler(req, res) {
           selo_vip: precoInfo.promoBadge || (cfg?.destaque_vip ? 'VIP' : null),
           destaque_vip: Boolean(cfg?.destaque_vip || precoInfo.promoBadge),
           descricao_site: cfg?.descricao_site || null,
-          estoque: Number(prod.estoque || 0),
+          estoque: eligibility.estoqueDisponivelSite,
           imagem_url: prod.imagem_url || null,
           galeria,
           marca_id: marca?.id || null,
           marca_nome: marca?.nome || null,
           setor_id: setor?.id || null,
           setor_nome: setor?.nome || 'Outros',
-        }
-      })
+        })
+        return acc
+      }, [])
 
     const productsById = new Map(produtosVisiveis.map((p) => [p.id, p]))
 
@@ -406,10 +433,18 @@ export default async function handler(req, res) {
           whatsapp: site.whatsapp,
           instagram: site.instagram,
           retirada_ativa: Boolean(site.retirada_ativa),
+          retirada_valida: readiness.retiradaValida,
           endereco_retirada: site.endereco_retirada,
           instrucoes_retirada: site.instrucoes_retirada,
           cor_destaque: site.cor_destaque || '#FFD60A',
-          recebimento_ativo: Boolean(catalog.asaasConta?.asaas_wallet_id || catalog.asaasConta?.asaas_api_key),
+          margem_seguranca_estoque: margemSeguranca,
+          recebimento_ativo: readiness.pagamentosLiberados,
+          pagamentos_liberados: readiness.pagamentosLiberados,
+          asaas_status: readiness.asaasStatus,
+          logistica_configurada: readiness.logisticaConfigurada,
+          entrega_valida: readiness.entregaValida,
+          compras_liberadas: readiness.comprasLiberadas,
+          motivo_bloqueio_compras: readiness.motivoBloqueioPublico,
         },
         setores: catalog.setores,
         produtos: produtosVisiveis,
@@ -451,14 +486,32 @@ export default async function handler(req, res) {
     // 4. CRIAR CHECKOUT ATÔMICO (RESERVA DE ESTOQUE + COBRANÇA ASAAS + SPLIT)
     // ========================================================================
     if (action === 'criar_checkout') {
+      if (!readiness.pagamentosLiberados) {
+        return res.status(403).json({
+          error: readiness.motivoBloqueioPublico
+            || 'Esta loja está concluindo a ativação dos pagamentos online e será liberada em breve.',
+        })
+      }
+
+      if (!readiness.logisticaConfigurada) {
+        return res.status(400).json({
+          error: readiness.motivoBloqueioPublico
+            || 'Esta loja ainda está configurando retirada no local e entrega regional.',
+        })
+      }
+
       const modalidade = req.body?.modalidade === 'entrega' ? 'entrega' : 'retirada'
       const metodoPagamento = cleanText(req.body?.metodo_pagamento, 20).toUpperCase()
       if (!['PIX', 'CREDIT_CARD', 'BOLETO'].includes(metodoPagamento)) {
         return res.status(400).json({ error: 'Selecione Pix, Cartão de Crédito ou Boleto.' })
       }
 
-      if (modalidade === 'retirada' && !site.retirada_ativa) {
-        return res.status(400).json({ error: 'Esta loja não está operando com retirada no local no momento.' })
+      if (modalidade === 'retirada' && !readiness.retiradaValida) {
+        return res.status(400).json({ error: 'Esta loja não está com retirada no local configurada para pedidos online.' })
+      }
+
+      if (modalidade === 'entrega' && !readiness.entregaValida) {
+        return res.status(400).json({ error: 'Esta loja não possui áreas de entrega regional ativas no momento.' })
       }
 
       const clienteNome = cleanText(req.body?.cliente?.nome, 120)

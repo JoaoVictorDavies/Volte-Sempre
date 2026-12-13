@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import {
+  Clock,
   Loader2,
   MapPin,
   MessageCircle,
@@ -191,7 +192,7 @@ export default function LojaPublica() {
                 </p>
               )}
               <div className="flex flex-wrap items-center gap-2 mt-2 text-[11px] font-semibold text-[#1D1D1F]">
-                {site.retirada_ativa && (
+                {site.retirada_valida && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#F5F5F7] px-2.5 py-0.5">
                     <MapPin size={11} /> Retirada no local
                   </span>
@@ -230,6 +231,36 @@ export default function LojaPublica() {
       </header>
 
       <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6 pb-24">
+        {/* Aviso elegante quando pagamentos Asaas ou logística ainda estão em liberação */}
+        {!site.compras_liberadas && (
+          <section className="rounded-3xl border border-[#F4D03F] bg-[#FFFDF2] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-2xl bg-[#1D1D1F] text-[#FFD60A] flex items-center justify-center shrink-0 mt-0.5">
+                <Clock size={16} />
+              </div>
+              <div>
+                <p className="text-xs font-bold text-[#1D1D1F]">
+                  Vitrine em ativação para pagamentos online
+                </p>
+                <p className="text-xs text-[#6E6E73] mt-0.5 leading-relaxed">
+                  {site.motivo_bloqueio_compras
+                    || 'Esta loja está concluindo a ativação dos pagamentos online e será liberada para compras em breve.'}
+                </p>
+              </div>
+            </div>
+            {whatsappUrl && (
+              <a
+                href={whatsappUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1D1D1F] hover:bg-black px-4 py-2 text-xs font-bold text-[#FFD60A] shrink-0"
+              >
+                <MessageCircle size={13} /> Falar no WhatsApp
+              </a>
+            )}
+          </section>
+        )}
+
         {/* Faixa de Promoções VIPs Ativas */}
         {promocoes.length > 0 && (
           <section className="flex gap-3 overflow-x-auto pb-1 no-scrollbar">

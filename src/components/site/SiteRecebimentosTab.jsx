@@ -194,6 +194,37 @@ export default function SiteRecebimentosTab({
         )}
       </div>
 
+      {/* Transparência comercial clara antes da ativação (taxa única 5%, zero mensalidade extra) */}
+      <div className="rounded-3xl border border-[#F4D03F] bg-[#FFFDF2] p-5 sm:p-6 shadow-2xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#1D1D1F] px-3 py-1 text-[10px] font-extrabold uppercase tracking-wider text-[#FFD60A]">
+            <ShieldCheck size={12} /> Condição transparente do Site Próprio
+          </span>
+          <span className="text-xs font-bold text-[#1D1D1F]">Sem mensalidade adicional</span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="rounded-2xl bg-white border border-black/[0.06] p-3.5">
+            <p className="font-bold text-[#1D1D1F]">Zero mensalidade pelo site</p>
+            <p className="text-[#6E6E73] mt-1 leading-relaxed">
+              Criar, manter e publicar a vitrine da loja não gera nenhuma cobrança mensal extra além do seu plano atual.
+            </p>
+          </div>
+          <div className="rounded-2xl bg-white border border-black/[0.06] p-3.5">
+            <p className="font-bold text-[#1D1D1F]">Taxa única de {splitPercentual}% por venda paga</p>
+            <p className="text-[#6E6E73] mt-1 leading-relaxed">
+              É cobrada apenas uma taxa única de {splitPercentual}% sobre cada pedido efetivamente pago no site (descontada direto no split).
+            </p>
+          </div>
+          <div className="rounded-2xl bg-white border border-black/[0.06] p-3.5">
+            <p className="font-bold text-[#1D1D1F]">A Volte paga as taxas do Asaas</p>
+            <p className="text-[#6E6E73] mt-1 leading-relaxed">
+              As tarifas de processamento do Asaas ficam por conta da Volte!Sempre — sem custos escondidos para a sua loja.
+            </p>
+          </div>
+        </div>
+      </div>
+
       {erro && (
         <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
           {erro}

@@ -3424,6 +3424,8 @@ declare
   v_prod record;
   v_lote record;
   v_disponivel integer;
+  v_disponivel_site integer;
+  v_margem integer := 0;
   v_restante integer;
   v_deduzir integer;
 begin
@@ -3434,6 +3436,13 @@ begin
   if p_itens is null or jsonb_typeof(p_itens) <> 'array' or jsonb_array_length(p_itens) = 0 then
     raise exception 'Nenhum item informado para reserva de estoque.';
   end if;
+
+  select coalesce(margem_seguranca_estoque, 0)
+  into v_margem
+  from public.site_lojas
+  where loja_id = p_loja_id;
+
+  v_margem := greatest(coalesce(v_margem, 0), 0);
 
   for v_item in
     select
@@ -3447,7 +3456,7 @@ begin
       raise exception 'Item inválido no carrinho para reserva.';
     end if;
 
-    select id, nome, ativo
+    select id, nome, ativo, preco_venda
     into v_prod
     from public.produtos
     where id = v_item.produto_id
@@ -3456,6 +3465,10 @@ begin
 
     if not found or coalesce(v_prod.ativo, false) = false then
       raise exception 'ESTOQUE_INSUFICIENTE: Produto indisponível no catálogo desta loja.';
+    end if;
+
+    if coalesce(v_prod.preco_venda, 0) <= 0 then
+      raise exception 'ESTOQUE_INSUFICIENTE: Produto "%" está sem preço de venda válido para compra online.', v_prod.nome;
     end if;
 
     v_disponivel := 0;
@@ -3472,10 +3485,12 @@ begin
       v_disponivel := v_disponivel + v_lote.quantidade_atual;
     end loop;
 
-    if v_disponivel < v_item.quantidade then
-      raise exception 'ESTOQUE_INSUFICIENTE: % possui apenas % unidade(s) disponivel(is) no momento.',
+    v_disponivel_site := greatest(v_disponivel - v_margem, 0);
+
+    if v_disponivel_site < v_item.quantidade then
+      raise exception 'ESTOQUE_INSUFICIENTE: % possui apenas % unidade(s) disponivel(is) para venda online no momento.',
         v_prod.nome,
-        v_disponivel;
+        v_disponivel_site;
     end if;
 
     v_restante := v_item.quantidade;
@@ -3918,6 +3933,10 @@ grant select, insert, update, delete on
 to authenticated;
 
 grant select on public.site_pedidos to authenticated;
+
+alter table public.site_lojas
+  add column if not exists margem_seguranca_estoque integer not null default 0
+    check (margem_seguranca_estoque >= 0);
 
 revoke all on function public.reservar_estoque_pedido_site(uuid, uuid, jsonb) from public, anon, authenticated;
 revoke all on function public.liberar_estoque_pedido_site(uuid, text, text) from public, anon, authenticated;

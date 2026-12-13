@@ -5,6 +5,7 @@ import { useAuth } from '../context/useAuth'
 import { supabase } from '../services/supabase'
 import { authorizedFetch } from '../services/apiAuth'
 import { hasPermission } from '../constants/permissions'
+import { MIN_VALID_PRODUCTS_FOR_SITE, isValidProductForSiteCreation } from '../../lib/sitePromocoesEngine'
 import BrandWordmark, { VolteText } from '../components/BrandWordmark'
 import { BentoAvatar, BentoBadge } from '../components/BentoIdentity'
 
@@ -105,6 +106,7 @@ export default function AdminHome() {
   const podeSiteProprio = hasPermission(profile, 'site_proprio')
 
   const [siteInfo, setSiteInfo] = useState(null)
+  const [produtosValidosCount, setProdutosValidosCount] = useState(0)
   const [carregandoSite, setCarregandoSite] = useState(false)
   const [criandoSite, setCriandoSite] = useState(false)
   const [erroSite, setErroSite] = useState('')
@@ -121,7 +123,20 @@ export default function AdminHome() {
           .select('id, slug, publicado')
           .eq('loja_id', profile.loja_id)
           .maybeSingle()
-        if (active) setSiteInfo(data || null)
+        if (!active) return
+        setSiteInfo(data || null)
+
+        if (!data) {
+          const { data: prods } = await supabase
+            .from('produtos')
+            .select('id, nome, preco_venda, ativo')
+            .eq('loja_id', profile.loja_id)
+            .eq('ativo', true)
+          if (active) {
+            const validCount = (prods || []).filter(isValidProductForSiteCreation).length
+            setProdutosValidosCount(validCount)
+          }
+        }
       } catch {
         // tabela pode ainda não estar criada antes do SQL no Supabase
       } finally {
@@ -253,8 +268,8 @@ export default function AdminHome() {
           </div>
         )}
 
-        {/* ── Site Próprio da Loja (Chamada única ou Botão Dedicado) ── */}
-        {podeSiteProprio && !carregandoSite && (
+        {/* ── Site Próprio da Loja (Oculto até ter catálogo mínimo válido; após criado exibe apenas Gerenciar meu site) ── */}
+        {podeSiteProprio && !carregandoSite && (siteInfo || produtosValidosCount >= MIN_VALID_PRODUCTS_FOR_SITE) && (
           <section className="mb-10">
             {siteInfo ? (
               <Link

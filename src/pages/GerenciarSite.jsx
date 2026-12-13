@@ -277,23 +277,31 @@ export default function GerenciarSite() {
           </div>
         ) : (
           <>
-            {isOwner && !painel.asaas_conta?.recebimento_pronto && abaAtiva !== 'recebimentos' && (
-              <div className="mb-6 rounded-3xl border border-[#F4D03F] bg-[#FFFDF2] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <p className="text-xs font-bold text-[#1D1D1F]">
-                    Próximo passo: configure sua conta de recebimentos Asaas
-                  </p>
-                  <p className="text-xs text-[#6E6E73] mt-0.5">
-                    Crie sua subconta Asaas ou vincule seu Wallet ID para liberar pagamentos via Pix, Cartão e Boleto direto no site.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => selecionarAba('recebimentos')}
-                  className="rounded-xl bg-[#1D1D1F] px-4 py-2 text-xs font-bold text-[#FFD60A] shrink-0 cursor-pointer"
-                >
-                  Configurar Asaas
-                </button>
+            {Array.isArray(painel.checkout_readiness?.pendenciasLojista)
+              && painel.checkout_readiness.pendenciasLojista.length > 0 && (
+              <div className="mb-6 space-y-2.5">
+                {painel.checkout_readiness.pendenciasLojista.map((pend) => {
+                  if (pend.aba === 'recebimentos' && !isOwner) return null
+                  if (pend.aba === abaAtiva) return null
+                  return (
+                    <div
+                      key={pend.tipo}
+                      className="rounded-3xl border border-[#F4D03F] bg-[#FFFDF2] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div>
+                        <p className="text-xs font-bold text-[#1D1D1F]">{pend.titulo}</p>
+                        <p className="text-xs text-[#6E6E73] mt-0.5 leading-relaxed">{pend.descricao}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => selecionarAba(pend.aba)}
+                        className="rounded-xl bg-[#1D1D1F] px-4 py-2 text-xs font-bold text-[#FFD60A] shrink-0 cursor-pointer"
+                      >
+                        {pend.cta}
+                      </button>
+                    </div>
+                  )
+                })}
               </div>
             )}
 
@@ -309,12 +317,18 @@ export default function GerenciarSite() {
             {abaAtiva === 'catalogo' && (
               <SiteCatalogoTab
                 lojaId={site.loja_id}
+                margemSeguranca={site.margem_seguranca_estoque || 0}
                 produtos={painel.produtos}
                 configs={painel.produtos_config}
                 midias={painel.midias}
                 setores={painel.setores}
                 marcas={painel.marcas}
                 onRecarregar={() => carregarPainel({ quiet: true })}
+                onMargemAtualizada={(novaMargem) =>
+                  setPainel((p) => ({
+                    ...p,
+                    site: p.site ? { ...p.site, margem_seguranca_estoque: novaMargem } : p.site,
+                  }))}
               />
             )}
 
@@ -331,7 +345,10 @@ export default function GerenciarSite() {
                 key={site.atualizado_em || site.id}
                 site={site}
                 areasEntrega={painel.areas_entrega}
-                onSiteAtualizado={(novoSite) => setPainel((p) => ({ ...p, site: novoSite }))}
+                onSiteAtualizado={(novoSite) => {
+                  setPainel((p) => ({ ...p, site: novoSite }))
+                  void carregarPainel({ quiet: true })
+                }}
                 onRecarregar={() => carregarPainel({ quiet: true })}
               />
             )}

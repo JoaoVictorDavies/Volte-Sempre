@@ -39,7 +39,7 @@ export default function LojaCheckoutDrawer({
   onLimparCarrinho,
   onRefreshVitrine,
 }) {
-  const [modalidade, setModalidade] = useState(() => (site?.retirada_ativa ? 'retirada' : 'entrega'))
+  const [modalidade, setModalidade] = useState(() => (site?.retirada_valida ? 'retirada' : 'entrega'))
   const [cidadeInput, setCidadeInput] = useState('')
   const [bairroInput, setBairroInput] = useState('')
   const [cupomInput, setCupomInput] = useState('')
@@ -228,11 +228,13 @@ export default function LojaCheckoutDrawer({
     }
   }
 
+  const comprasLiberadas = Boolean(site?.compras_liberadas)
   const podePagar = Boolean(
-    site?.recebimento_ativo
+    comprasLiberadas
     && carrinho.length > 0
     && resumo.stockErrors?.length === 0
-    && (modalidade === 'retirada' || (areaEntregaSelecionada && resumo.entregaLiberada)),
+    && ((modalidade === 'retirada' && site?.retirada_valida)
+      || (modalidade === 'entrega' && areaEntregaSelecionada && resumo.entregaLiberada)),
   )
 
   return (
@@ -380,9 +382,13 @@ export default function LojaCheckoutDrawer({
             </div>
           ) : (
             <form id="loja-checkout-form" onSubmit={handleFinalizarPedido} className="space-y-5">
-              {!site?.recebimento_ativo && (
-                <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
-                  Esta loja ainda está concluindo a habilitação do pagamento online. Você pode simular sua sacola ou falar diretamente pelo WhatsApp da loja.
+              {!comprasLiberadas && (
+                <div className="rounded-2xl border border-[#F4D03F] bg-[#FFFDF2] p-3.5 text-xs text-[#1D1D1F] leading-relaxed">
+                  <p className="font-bold">Compras online em liberação</p>
+                  <p className="text-[#6E6E73] mt-0.5">
+                    {site?.motivo_bloqueio_compras
+                      || 'Esta loja está concluindo a ativação dos pagamentos online e será liberada para compras em breve.'}
+                  </p>
                 </div>
               )}
 
@@ -482,8 +488,13 @@ export default function LojaCheckoutDrawer({
               {/* Retirada vs Entrega Local */}
               <div className="space-y-3">
                 <p className="text-xs font-bold text-[#1D1D1F]">Como deseja receber?</p>
+                {!site?.retirada_valida && areasEntrega.length === 0 ? (
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+                    Esta loja ainda está finalizando as configurações de retirada no local e entrega regional.
+                  </div>
+                ) : (
                 <div className="grid grid-cols-2 gap-2.5">
-                  {site?.retirada_ativa && (
+                  {site?.retirada_valida && (
                     <button
                       type="button"
                       onClick={() => setModalidade('retirada')}
@@ -521,6 +532,7 @@ export default function LojaCheckoutDrawer({
                     </button>
                   )}
                 </div>
+                )}
 
                 {modalidade === 'retirada' && site?.endereco_retirada && (
                   <div className="rounded-2xl bg-[#F5F5F7] p-3 text-xs text-[#1D1D1F]">
@@ -741,7 +753,13 @@ export default function LojaCheckoutDrawer({
               className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-[#1D1D1F] hover:bg-black py-3.5 px-5 text-xs sm:text-sm font-bold text-[#FFD60A] transition-colors disabled:opacity-45 cursor-pointer"
             >
               {criandoPedido ? <Loader2 size={16} className="animate-spin" /> : <Check size={16} />}
-              <span>{criandoPedido ? 'Reservando estoque e gerando pagamento...' : `Finalizar pedido • ${formatBRL(resumo.total)}`}</span>
+              <span>
+                {!comprasLiberadas
+                  ? 'Compras online em ativação'
+                  : criandoPedido
+                    ? 'Reservando estoque e gerando pagamento...'
+                    : `Finalizar pedido • ${formatBRL(resumo.total)}`}
+              </span>
             </button>
           </footer>
         )}

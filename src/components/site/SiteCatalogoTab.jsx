@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { supabase } from '../../services/supabase'
 import { authorizedFetch } from '../../services/apiAuth'
+import { getSiteProductEligibility } from '../../../lib/sitePromocoesEngine'
 
 function formatBRL(v) {
   return Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
@@ -20,20 +21,54 @@ function formatBRL(v) {
 
 export default function SiteCatalogoTab({
   lojaId,
+  margemSeguranca = 0,
   produtos = [],
   configs = [],
   midias = [],
   setores = [],
   marcas = [],
   onRecarregar,
+  onMargemAtualizada,
 }) {
   const [busca, setBusca] = useState('')
   const [filtroVisibilidade, setFiltroVisibilidade] = useState('todos')
   const [salvandoId, setSalvandoId] = useState('')
+  const [margemDraft, setMargemDraft] = useState(() => String(margemSeguranca ?? 0))
+  const [salvandoMargem, setSalvandoMargem] = useState(false)
+  const [sucessoMargem, setSucessoMargem] = useState('')
   const [produtoEditor, setProdutoEditor] = useState(null)
   const [descricaoSiteDraft, setDescricaoSiteDraft] = useState('')
   const [subindoMidia, setSubindoMidia] = useState(false)
   const [erro, setErro] = useState('')
+
+  const handleSalvarMargem = async (e) => {
+    e.preventDefault()
+    if (salvandoMargem) return
+    setErro('')
+    setSucessoMargem('')
+    setSalvandoMargem(true)
+    try {
+      const valorInt = Math.max(0, Number.parseInt(String(margemDraft || '0'), 10) || 0)
+      const response = await authorizedFetch('/api/site-gerenciar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'atualizar_margem_estoque',
+          margem_seguranca_estoque: valorInt,
+        }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(data?.error || 'Erro ao salvar margem de segurança.')
+      setMargemDraft(String(valorInt))
+      setSucessoMargem(`Margem atualizada: ${valorInt} unidade(s) reservadas para o balcão.`)
+      onMargemAtualizada?.(valorInt)
+      await onRecarregar?.()
+    } catch (error) {
+      setErro(error?.message || 'Não foi possível salvar a margem de estoque.')
+    } finally {
+      setSalvandoMargem(false)
+    }
+  }
 
   const configMap = useMemo(() => new Map(configs.map((c) => [c.produto_id, c])), [configs])
   const marcaMap = useMemo(() => new Map(marcas.map((m) => [m.id, m])), [marcas])
@@ -181,13 +216,49 @@ export default function SiteCatalogoTab({
           <div>
             <h2 className="text-base font-bold text-[#1D1D1F]">Catálogo & Mídias Exclusivas</h2>
             <p className="text-xs text-[#6E6E73] mt-0.5">
-              Preços e estoques atualizam automaticamente direto do seu PDV. Itens com estoque 0 ficam bloqueados no site.
+              Itens sem preço, cadastros de teste/rascunho ou abaixo da margem do balcão são filtrados automaticamente da vitrine pública.
             </p>
           </div>
           <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FFFDF2] border border-[#F4D03F] px-3 py-1 text-[11px] font-bold text-[#7A5D00] shrink-0">
             Sincronizado com PDV ({produtos.length} ativos)
           </span>
         </div>
+
+        {/* Margem de segurança de estoque para o balcão */}
+        <form
+          onSubmit={handleSalvarMargem}
+          className="rounded-2xl border border-black/[0.06] bg-[#FAFAFA] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-[#1D1D1F]">
+              Margem de segurança do balcão (unidades reservadas)
+            </p>
+            <p className="text-[11px] text-[#6E6E73] mt-0.5">
+              Define quantas unidades de cada produto ficam protegidas exclusivamente para venda física no balcão (ex.: 1 mantém a última unidade fora do site).
+            </p>
+            {sucessoMargem && (
+              <p className="text-[11px] font-bold text-emerald-700 mt-1">{sucessoMargem}</p>
+            )}
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <input
+              type="number"
+              min="0"
+              max="10000"
+              value={margemDraft}
+              onChange={(e) => setMargemDraft(e.target.value)}
+              aria-label="Margem de segurança em unidades"
+              className="w-20 rounded-xl border border-black/[0.1] bg-white px-3 py-2 text-xs font-bold text-center text-[#1D1D1F] outline-none focus:border-[#1D1D1F]"
+            />
+            <button
+              type="submit"
+              disabled={salvandoMargem}
+              className="rounded-xl bg-[#1D1D1F] hover:bg-black px-3.5 py-2 text-xs font-bold text-[#FFD60A] cursor-pointer disabled:opacity-50"
+            >
+              {salvandoMargem ? 'Salvando...' : 'Aplicar margem'}
+            </button>
+          </div>
+        </form>
 
         <div className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
@@ -240,6 +311,7 @@ export default function SiteCatalogoTab({
           const extras = midiasPorProduto.get(prod.id) || []
           const marca = prod.marca_id ? marcaMap.get(prod.marca_id) : null
           const busy = salvandoId === prod.id
+          const eligibility = getSiteProductEligibility({ ...prod, ativo: true }, margemSeguranca)
           const semEstoque = Number(prod.estoque || 0) <= 0
 
           return (
@@ -275,10 +347,14 @@ export default function SiteCatalogoTab({
                       className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
                         semEstoque
                           ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                          : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : !eligibility.eligible
+                            ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                            : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                       }`}
                     >
-                      {semEstoque ? 'Sem estoque (oculto no checkout)' : `${prod.estoque} em estoque`}
+                      {eligibility.eligible
+                        ? `${eligibility.estoqueDisponivelSite} un. no site (${prod.estoque} total)`
+                        : `Oculto: ${eligibility.motivoLabel}`}
                     </span>
                     {extras.length > 0 && (
                       <span className="rounded-full bg-[#F5F5F7] px-2 py-0.5 text-[10px] font-semibold text-[#1D1D1F]">
