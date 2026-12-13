@@ -9,7 +9,7 @@ export const PLANS = {
     subtitulo: 'Operações com até R$ 200.000,00 em estoque ativo.',
     destaques: [
       'Indicado para lojas com até R$ 200.000,00 em estoque ativo',
-      'Agente Volte AI com cota mensal de 300.000 tokens (não acumulativa)',
+      'Bento (Assistente Volte AI) com cota mensal de 300.000 tokens (não acumulativa)',
       'PDV, Controle de Validades, Fiado, Estoque e Financeiro completos',
     ],
   },
@@ -23,7 +23,7 @@ export const PLANS = {
     subtitulo: 'Operações com mais de R$ 200.000,00 em estoque (R$ 200 mil+).',
     destaques: [
       'Indicado para operações acima de R$ 200.000,00 em estoque ativo',
-      'Uso ilimitado do Agente Volte AI (com proteção técnica anti-abuso)',
+      'Uso ilimitado do Bento — Assistente Volte AI (com proteção técnica anti-abuso)',
       '1 atualização pontual de desenvolvimento por mês (1 página .jsx nova ou edição completa de 1 página existente)',
     ],
   },
@@ -45,11 +45,11 @@ export const RECURRING_METHODS = [
 export const SERVICE_POLICIES = [
   {
     titulo: 'Tokens mensais não acumulativos (Plano Essencial)',
-    texto: 'No Plano Essencial (R$ 197,90/mês), a cota mensal de tokens do Agente Volte AI é dimensionada para operações de até R$ 200 mil em estoque e é reiniciada todo ciclo mensal, sem acúmulo de saldo não utilizado.',
+    texto: 'No Plano Essencial (R$ 197,90/mês), a cota mensal de tokens do Bento (Assistente Volte AI) é dimensionada para operações de até R$ 200 mil em estoque e é reiniciada todo ciclo mensal, sem acúmulo de saldo não utilizado.',
   },
   {
     titulo: 'Uso ilimitado com proteção anti-abuso (Plano Escala)',
-    texto: 'No Plano Escala (R$ 497,90/mês), o uso do Agente Volte AI é ilimitado para operação humana normal, protegido apenas por travas técnicas de rate-limit (25 req/min e 250 req/hora) contra scripts automatizados ou abuso.',
+    texto: 'No Plano Escala (R$ 497,90/mês), o uso do Bento (Assistente Volte AI) é ilimitado para operação humana normal, protegido apenas por travas técnicas de rate-limit (25 req/min e 250 req/hora) contra scripts automatizados ou abuso.',
   },
   {
     titulo: 'Escopo de desenvolvimento mensal (Plano Escala)',

@@ -29,6 +29,7 @@ import {
 } from 'lucide-react'
 import BrandLogo from '../components/BrandLogo'
 import BrandWordmark from '../components/BrandWordmark'
+import { BentoAvatar, BentoBadge } from '../components/BentoIdentity'
 import LegalAcceptance from '../components/LegalAcceptance'
 import { useAuth } from '../context/useAuth'
 import { supabase } from '../services/supabase'
@@ -632,36 +633,32 @@ export default function Onboarding() {
                   </div>
                 )}
 
-                {/* STORY 3: AGENTE VOLTE AI */}
+                {/* STORY 3: BENTO (ASSISTENTE VOLTE AI) */}
                 {fase === 'stories' && step === 2 && (
                   <div className="space-y-6">
                     <div className="space-y-2">
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FFFBEB] border border-[#FDE68A] px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-[#9B7413]">
-                        <Sparkles size={12} /> Agente Volte AI
-                      </span>
+                      <BentoBadge>Pede para o Bento</BentoBadge>
                       <h1 className="text-2xl sm:text-[28px] font-bold tracking-tight leading-tight text-[#1D1D1F]">
-                        Peça no chat ou fotografe a embalagem.
+                        Fale com o Bento ou fotografe a embalagem.
                       </h1>
                       <p className="text-sm leading-relaxed text-[#6E6E73]">
-                        Converse em linguagem natural para criar marcas e setores ou use o Cadastrar por Foto: basta fotografar o produto para a IA preencher os dados para você conferir.
+                        Converse com o Bento para criar setores, cadastrar marcas, analisar números do financeiro ou simplesmente fotografar um produto para preencher tudo em segundos.
                       </p>
                     </div>
 
                     <div className="rounded-2xl border border-black/[0.08] bg-[#F5F5F7] p-4 space-y-3">
                       <div className="flex justify-end">
                         <div className="rounded-2xl rounded-br-sm bg-[#1D1D1F] px-3.5 py-2 text-xs text-white max-w-[85%]">
-                          Cadastrar marca Volte Essências no setor Perfumaria
+                          Pede para o Bento cadastrar a marca Volte Essências
                         </div>
                       </div>
 
-                      <div className="rounded-xl bg-white border border-black/[0.06] p-3.5 flex items-center gap-3">
-                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#1D1D1F] text-white">
-                          <Camera size={19} />
-                        </div>
+                      <div className="rounded-xl bg-white border border-[#F4D03F] p-3.5 flex items-center gap-3">
+                        <BentoAvatar size="md" />
                         <div className="flex-1 min-w-0">
-                          <p className="text-xs font-bold text-[#1D1D1F]">Leitura automática da embalagem</p>
+                          <p className="text-xs font-bold text-[#1D1D1F]">Leitura automática com o Bento</p>
                           <p className="text-[11px] text-[#6E6E73] mt-0.5">
-                            Nome, marca, setor e validade preenchidos para confirmação em 1 clique.
+                            Nome, marca, setor e validade preenchidos para você só confirmar.
                           </p>
                         </div>
                       </div>
@@ -910,18 +907,16 @@ export default function Onboarding() {
                       </div>
                     </div>
 
-                    {/* Convite prático para testar o Cadastrar por Foto (IA) */}
-                    <div className="rounded-2xl border border-[#FDE68A] bg-[#FFFBEB] p-4 space-y-3">
+                    {/* Convite prático para testar o Cadastrar por Foto com o Bento */}
+                    <div className="rounded-2xl border border-[#F4D03F] bg-[#FFF8D6] p-4 space-y-3">
                       <div className="flex items-start gap-2.5">
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#1D1D1F] text-white">
-                          <Camera size={17} />
-                        </div>
+                        <BentoAvatar size="md" />
                         <div>
-                          <p className="text-xs font-bold text-[#1D1D1F]">
+                          <p className="text-xs font-bold text-[#17140A]">
                             Cadastre seu primeiro produto em segundos
                           </p>
                           <p className="text-xs text-[#6E6E73] mt-0.5 leading-relaxed">
-                            Pegue qualquer item com embalagem que esteja por perto e tire uma foto. A IA lê o rótulo e já sugere nome, marca e setor para você conferir.
+                            Pegue qualquer item com embalagem que esteja por perto e tire uma foto. O Bento lê o rótulo e preenche os dados para você conferir.
                           </p>
                         </div>
                       </div>
@@ -929,10 +924,10 @@ export default function Onboarding() {
                       <button
                         type="button"
                         onClick={() => navigate('/registro-ia?aba=foto&origem=onboarding', { replace: true })}
-                        className="w-full rounded-xl bg-[#1D1D1F] hover:bg-black text-white py-3.5 px-4 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors shadow-sm"
+                        className="w-full rounded-xl bg-[#FFD60A] hover:bg-[#F5CA00] text-[#17140A] border border-[#E6B800] py-3.5 px-4 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors shadow-2xs"
                       >
                         <Camera size={16} />
-                        Cadastrar 1º produto por Foto (IA)
+                        Pede para o Bento cadastrar o 1º produto
                         <ArrowRight size={15} />
                       </button>
 

@@ -672,19 +672,27 @@ create unique index if not exists clientes_cpf_por_loja
   where cpf is not null and btrim(cpf) <> '';
 create index if not exists caixa_sessoes_status_idx
   on public.caixa_sessoes (loja_id, status, aberto_em desc);
+create index if not exists caixa_sessoes_loja_status_aberto_idx
+  on public.caixa_sessoes (loja_id, status, aberto_em desc);
 create index if not exists caixa_sessoes_usuario_aberto_idx
   on public.caixa_sessoes (loja_id, usuario_id, status);
 create index if not exists vendas_criado_em_idx
   on public.vendas (loja_id, criado_em desc);
+create index if not exists vendas_loja_status_criado_idx
+  on public.vendas (loja_id, status, criado_em desc);
 create index if not exists vendas_cliente_idx
   on public.vendas (loja_id, cliente_id);
 create index if not exists vendas_itens_venda_idx
   on public.vendas_itens (loja_id, venda_id);
+create index if not exists vendas_itens_loja_produto_idx
+  on public.vendas_itens (loja_id, produto_id);
 create index if not exists vendas_itens_usuario_idx
   on public.vendas_itens (loja_id, usuario_id);
 drop index if exists public.fiado_contas_venda_unica;
 create index if not exists fiado_contas_cliente_status_idx
   on public.fiado_contas (loja_id, cliente_id, status);
+create index if not exists fiado_contas_loja_status_idx
+  on public.fiado_contas (loja_id, status, criado_em desc);
 create index if not exists fiado_contas_usuario_idx
   on public.fiado_contas (loja_id, usuario_id);
 create index if not exists fiado_pagamentos_conta_idx

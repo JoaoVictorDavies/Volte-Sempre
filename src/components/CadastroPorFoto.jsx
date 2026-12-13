@@ -20,6 +20,7 @@ import { supabase } from '../services/supabase'
 import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
 import LeitorCamera from './LeitorCamera'
+import { BentoAvatar, BentoBadge } from './BentoIdentity'
 
 function normalizeText(value) {
   return String(value || '')
@@ -442,21 +443,24 @@ export default function CadastroPorFoto({
       {etapa === 'escolha' && (
         <div className="bg-white rounded-3xl border border-black/[0.06] shadow-sm p-6 sm:p-8 space-y-6">
           {origemOnboarding && (
-            <div className="rounded-2xl border border-[#FDE68A] bg-[#FFFBEB] px-4 py-3 text-xs text-[#1D1D1F] flex items-start gap-2.5">
-              <Sparkles size={16} className="text-[#B88A00] shrink-0 mt-0.5" />
+            <div className="rounded-2xl border border-[#F4D03F] bg-[#FFF8D6] px-4 py-3 text-xs text-[#17140A] flex items-start gap-2.5">
+              <BentoAvatar size="xs" className="mt-0.5" />
               <div>
-                <p className="font-bold">Primeiro passo na sua loja</p>
+                <p className="font-bold">Pede para o Bento cadastrar seu primeiro produto</p>
                 <p className="text-[#6E6E73] mt-0.5 leading-relaxed">
-                  Pegue qualquer produto com embalagem por perto e fotografe agora para ver a Volte AI preencher o cadastro em segundos.
+                  Pegue qualquer produto com embalagem por perto e fotografe agora para ver o Bento preencher o cadastro em segundos.
                 </p>
               </div>
             </div>
           )}
 
           <div className="max-w-xl">
-            <h2 className="text-xl font-bold text-[#1D1D1F] tracking-tight">Cadastrar por Foto</h2>
-            <p className="text-sm text-[#6E6E73] mt-1 leading-relaxed">
-              Fotografe a embalagem para a IA ler nome, marca, setor e validade visíveis no rótulo, e finalize o cadastro em um modal de conferência.
+            <div className="flex flex-wrap items-center gap-2 mb-1.5">
+              <h2 className="text-xl font-bold text-[#1D1D1F] tracking-tight">Cadastrar por Foto</h2>
+              <BentoBadge>Pede para o Bento</BentoBadge>
+            </div>
+            <p className="text-sm text-[#6E6E73] leading-relaxed">
+              Fotografe a embalagem para o Bento ler nome, marca, setor e validade visíveis no rótulo, e finalize o cadastro na tela de conferência.
             </p>
           </div>
 
@@ -650,9 +654,10 @@ export default function CadastroPorFoto({
               className="w-28 h-28 rounded-2xl object-cover border border-black/[0.08]"
             />
           )}
-          <div className="flex items-center gap-2 text-sm font-bold text-[#1D1D1F]">
-            <Loader2 size={18} className="animate-spin" />
-            <span>Analisando embalagem com Volte AI...</span>
+          <div className="flex items-center gap-2.5 text-sm font-bold text-[#1D1D1F]">
+            <BentoAvatar size="xs" />
+            <Loader2 size={18} className="animate-spin text-[#B88A00]" />
+            <span>Bento está lendo a embalagem...</span>
           </div>
           <p className="text-xs text-[#6E6E73] max-w-sm">
             Extraindo apenas as informações visíveis do rótulo sem inventar dados.
@@ -671,7 +676,7 @@ export default function CadastroPorFoto({
               <div>
                 <h3 className="text-base font-bold text-[#1D1D1F]">Conferir Dados do Produto</h3>
                 <p className="text-xs text-[#6E6E73]">
-                  Revise o que a IA leu na foto e preencha os campos faltantes para salvar
+                  Revise o que o Bento leu na foto e preencha os campos faltantes para salvar
                 </p>
               </div>
               <button

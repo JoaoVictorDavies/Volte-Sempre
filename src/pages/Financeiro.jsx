@@ -1,193 +1,344 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { supabase } from '../services/supabase'
-import { dispararNotificacao } from '../services/notificacoes'
-import { useAuth } from '../context/useAuth'
-import { motion, AnimatePresence } from 'framer-motion'
-import { 
-  ArrowLeft, Wallet, Lock, Unlock, Calendar,
-  TrendingUp, X, Receipt, ShoppingBag, Search, Filter, 
-  ArrowRight, Package, BarChart3, ChevronRight, AlertCircle, NotepadText
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Calendar,
+  CreditCard,
+  DollarSign,
+  Eye,
+  EyeOff,
+  FileDown,
+  Filter,
+  Lock,
+  NotepadText,
+  Percent,
+  Receipt,
+  Search,
+  ShoppingBag,
+  Tag,
+  TrendingUp,
+  Unlock,
+  Wallet,
+  X,
 } from 'lucide-react'
+import { supabase } from '../services/supabase'
+import { useAuth } from '../context/useAuth'
+import { callIdempotentRpc } from '../services/idempotentRpc'
+import { dispararNotificacao } from '../services/notificacoes'
+import { BentoButton } from '../components/BentoIdentity'
+import BentoFinanceiroDrawer from '../components/BentoFinanceiroDrawer'
+import {
+  computeFinanceiroMetrics,
+  formatBRL,
+  gerarRelatorioMensalPdf,
+  getVendaPagamento,
+  round2,
+} from '../utils/financeiroAnalytics'
 
-function getVendaPagamento(venda, metodo) {
-  const pagamentos = Array.isArray(venda.pagamentos) ? venda.pagamentos : []
-  if (pagamentos.length > 0) {
-    return pagamentos.reduce((total, pagamento) => (
-      pagamento.method === metodo ? total + Number(pagamento.amount) : total
-    ), 0)
+const STORAGE_PRIVACY_KEY = 'volte_financeiro_privacidade'
+const STORAGE_FEES_KEY = 'volte_financeiro_taxas_cartao'
+
+const DEFAULT_FEES = {
+  debito: '1.99',
+  creditoVista: '3.49',
+  creditoParcelado: '6.99',
+  pctParcelado: '30',
+}
+
+function getMonthInputValue(date = new Date()) {
+  const y = date.getFullYear()
+  const m = String(date.getMonth() + 1).padStart(2, '0')
+  return `${y}-${m}`
+}
+
+function computePeriodBounds(preset, mesSelecionado) {
+  const agora = new Date()
+
+  if (preset === '7d') {
+    const inicio = new Date(agora.getFullYear(), agora.getMonth(), agora.getDate() - 6, 0, 0, 0, 0)
+    const fim = new Date(agora.getFullYear(), agora.getMonth(), agora.getDate(), 23, 59, 59, 999)
+    return {
+      inicioIso: inicio.toISOString(),
+      fimIso: fim.toISOString(),
+      label: 'Últimos 7 dias',
+    }
   }
-  return venda.metodo_pagamento?.trim().toLowerCase() === metodo ? Number(venda.total) : 0
+
+  if (preset === '30d') {
+    const inicio = new Date(agora.getFullYear(), agora.getMonth(), agora.getDate() - 29, 0, 0, 0, 0)
+    const fim = new Date(agora.getFullYear(), agora.getMonth(), agora.getDate(), 23, 59, 59, 999)
+    return {
+      inicioIso: inicio.toISOString(),
+      fimIso: fim.toISOString(),
+      label: 'Últimos 30 dias',
+    }
+  }
+
+  if (preset === 'mes_anterior') {
+    const inicio = new Date(agora.getFullYear(), agora.getMonth() - 1, 1, 0, 0, 0, 0)
+    const fim = new Date(agora.getFullYear(), agora.getMonth(), 0, 23, 59, 59, 999)
+    const labelRaw = inicio.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' })
+    return {
+      inicioIso: inicio.toISOString(),
+      fimIso: fim.toISOString(),
+      label: labelRaw.charAt(0).toUpperCase() + labelRaw.slice(1),
+    }
+  }
+
+  // 'mes_atual' ou mês específico YYYY-MM
+  const [yearStr, monthStr] = String(mesSelecionado || getMonthInputValue(agora)).split('-')
+  const y = Number(yearStr) || agora.getFullYear()
+  const m = (Number(monthStr) || (agora.getMonth() + 1)) - 1
+  const inicio = new Date(y, m, 1, 0, 0, 0, 0)
+  const fim = new Date(y, m + 1, 0, 23, 59, 59, 999)
+  const labelRaw = inicio.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' })
+  return {
+    inicioIso: inicio.toISOString(),
+    fimIso: fim.toISOString(),
+    label: labelRaw.charAt(0).toUpperCase() + labelRaw.slice(1),
+  }
 }
 
 export default function Financeiro() {
   const navigate = useNavigate()
-  const { profile } = useAuth()
-  
-  // Controle de Telas (Navegação interna)
-  // 'main' | 'estoque' | 'mensal' | 'extratos'
-  const [view, setView] = useState('main')
+  const { user, profile } = useAuth()
 
-  // Estados Base
-  const [caixas, setCaixas] = useState({ abertos: [], fechados: [] })
+  // Preferência de privacidade (ocultar/mostrar valores R$)
+  const [ocultarValores, setOcultarValores] = useState(() => {
+    try {
+      return localStorage.getItem(STORAGE_PRIVACY_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+
+  // Período ativo
+  const [presetPeriodo, setPresetPeriodo] = useState('mes_atual')
+  const [mesSelecionado, setMesSelecionado] = useState(() => getMonthInputValue())
+  const periodo = useMemo(
+    () => computePeriodBounds(presetPeriodo, mesSelecionado),
+    [mesSelecionado, presetPeriodo],
+  )
+
+  // Abas internas organizadas
+  // 'geral' | 'rankings' | 'estoque' | 'devedores' | 'taxas' | 'extratos'
+  const [abaAtiva, setAbaAtiva] = useState('geral')
+  const [bentoAberto, setBentoAberto] = useState(false)
+
+  // Dados carregados
   const [carregando, setCarregando] = useState(true)
-  
-  // Estados do Modal "Raio-X do Caixa"
+  const [nomeLoja, setNomeLoja] = useState('')
+  const [vendasPeriodo, setVendasPeriodo] = useState([])
+  const [sessoes, setSessoes] = useState([])
+  const [produtos, setProdutos] = useState([])
+  const [setores, setSetores] = useState([])
+  const [marcas, setMarcas] = useState([])
+  const [clientes, setClientes] = useState([])
+  const [fiadoContas, setFiadoContas] = useState([])
+
+  // Subfiltros de Rankings
+  const [rankingTipo, setRankingTipo] = useState('produtos') // 'produtos' | 'setores' | 'marcas'
+  const [rankingBusca, setRankingBusca] = useState('')
+  const [rankingSetorFiltro, setRankingSetorFiltro] = useState('todos')
+
+  // Filtros de Devedores e modal de pagamento rápido
+  const [buscaDevedor, setBuscaDevedor] = useState('')
+  const [devedorPagamentoModal, setDevedorPagamentoModal] = useState(null)
+  const [pagamentoFiadoForm, setPagamentoFiadoForm] = useState({ valor: '', metodo: 'pix', observacao: '' })
+  const [salvandoPagamentoFiado, setSalvandoPagamentoFiado] = useState(false)
+
+  // Simulador de Taxas de Cartão
+  const [taxasForm, setTaxasForm] = useState(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_FEES_KEY)
+      return saved ? { ...DEFAULT_FEES, ...JSON.parse(saved) } : DEFAULT_FEES
+    } catch {
+      return DEFAULT_FEES
+    }
+  })
+  const [valorSimulacao, setValorSimulacao] = useState('100')
+
+  // Filtros de Extratos de Caixa & Modal Raio-X
+  const [filtroOperador, setFiltroOperador] = useState('')
+  const [filtroStatusCaixa, setFiltroStatusCaixa] = useState('todos')
+  const [filtroDataCaixa, setFiltroDataCaixa] = useState('')
   const [caixaSelecionado, setCaixaSelecionado] = useState(null)
   const [detalhesCaixa, setDetalhesCaixa] = useState(null)
   const [carregandoDetalhes, setCarregandoDetalhes] = useState(false)
 
-  // Estados dos Relatórios
-  const [dadosEstoque, setDadosEstoque] = useState(null)
-  const [dadosMensal, setDadosMensal] = useState(null)
-  const [carregandoRelatorio, setCarregandoRelatorio] = useState(false)
-
-  // Filtros de Extratos
-  const [filtroOperador, setFiltroOperador] = useState('')
-  const [filtroData, setFiltroData] = useState('')
-
-  // Regra de Negócio: Dia 1
   const [hoje] = useState(() => new Date())
   const isDiaUm = hoje.getDate() === 1
 
-  const carregarCaixas = useCallback(async () => {
-    if (!profile) return
+  const togglePrivacidade = () => {
+    setOcultarValores((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem(STORAGE_PRIVACY_KEY, next ? '1' : '0')
+      } catch {
+        // ignora erro de storage
+      }
+      return next
+    })
+  }
+
+  const atualizarTaxa = (campo, valor) => {
+    setTaxasForm((prev) => {
+      const next = { ...prev, [campo]: valor }
+      try {
+        localStorage.setItem(STORAGE_FEES_KEY, JSON.stringify(next))
+      } catch {
+        // ignora erro de storage
+      }
+      return next
+    })
+  }
+
+  const carregarDadosFinanceiros = useCallback(async () => {
+    if (!profile?.loja_id) return
     setCarregando(true)
     try {
-      const { data, error } = await supabase.from('caixa_sessoes')
-        .select('*')
-        .eq('loja_id', profile.loja_id)
-        .order('aberto_em', { ascending: false })
-      if (error) throw error
+      const [
+        resLoja,
+        resVendas,
+        resSessoes,
+        resProdutos,
+        resSetores,
+        resMarcas,
+        resClientes,
+        resFiado,
+      ] = await Promise.all([
+        supabase.from('lojas').select('nome').eq('id', profile.loja_id).maybeSingle(),
+        supabase
+          .from('vendas')
+          .select('id, sessao_id, subtotal, desconto, total, troco, metodo_pagamento, pagamentos, criado_em, vendas_itens(id, produto_id, nome, quantidade, preco_custo, preco_venda)')
+          .eq('loja_id', profile.loja_id)
+          .eq('status', 'concluida')
+          .gte('criado_em', periodo.inicioIso)
+          .lte('criado_em', periodo.fimIso)
+          .order('criado_em', { ascending: false }),
+        supabase
+          .from('caixa_sessoes')
+          .select('*')
+          .eq('loja_id', profile.loja_id)
+          .order('aberto_em', { ascending: false })
+          .limit(200),
+        supabase
+          .from('produtos')
+          .select('id, nome, marca_id, preco_venda, preco_custo, estoque_lotes(quantidade_atual, preco_custo, status)')
+          .eq('loja_id', profile.loja_id)
+          .eq('ativo', true),
+        supabase.from('setores').select('id, nome').eq('loja_id', profile.loja_id).order('nome'),
+        supabase.from('marcas').select('id, nome, setor_id').eq('loja_id', profile.loja_id).order('nome'),
+        supabase.from('clientes').select('id, nome, telefone').eq('loja_id', profile.loja_id).order('nome'),
+        supabase
+          .from('fiado_contas')
+          .select('*')
+          .eq('loja_id', profile.loja_id)
+          .eq('status', 'aberta'),
+      ])
 
-      setCaixas({
-        abertos: data.filter(c => c.status === 'aberto'),
-        fechados: data.filter(c => c.status === 'fechado')
-      })
+      if (resVendas.error) throw resVendas.error
+      if (resSessoes.error) throw resSessoes.error
+      if (resProdutos.error) throw resProdutos.error
+      if (resSetores.error) throw resSetores.error
+      if (resMarcas.error) throw resMarcas.error
+      if (resClientes.error) throw resClientes.error
+      if (resFiado.error) throw resFiado.error
+
+      setNomeLoja(resLoja.data?.nome || 'Sua loja')
+      setVendasPeriodo(resVendas.data || [])
+      setSessoes(resSessoes.data || [])
+      setProdutos(resProdutos.data || [])
+      setSetores(resSetores.data || [])
+      setMarcas(resMarcas.data || [])
+      setClientes(resClientes.data || [])
+      setFiadoContas(resFiado.data || [])
     } catch (error) {
-      console.error('Erro ao carregar caixas:', error)
+      console.error('Erro ao carregar painel financeiro:', error)
     } finally {
       setCarregando(false)
     }
-  }, [profile])
+  }, [periodo.fimIso, periodo.inicioIso, profile])
 
-  // ==========================================
-  // 1. CARGA INICIAL E NOTIFICAÇÃO DO DIA 1
-  // ==========================================
   useEffect(() => {
     if (!profile) return
-    void Promise.resolve().then(carregarCaixas)
+    void Promise.resolve().then(carregarDadosFinanceiros)
 
-    // Sistema automático de notificação no dia 1
     if (isDiaUm) {
-      const mesPassado = new Date(hoje.getFullYear(), hoje.getMonth() - 1, 1).toLocaleDateString('pt-BR', { month: 'long' })
+      const mesPassado = new Date(hoje.getFullYear(), hoje.getMonth() - 1, 1)
+        .toLocaleDateString('pt-BR', { month: 'long' })
       const flagRelatorio = `relatorio_gerado_${profile.loja_id}_${hoje.getFullYear()}_${hoje.getMonth()}`
-      
       if (!localStorage.getItem(flagRelatorio)) {
         dispararNotificacao(
           'Fechamento Mensal Disponível',
           `O relatório financeiro de ${mesPassado.toUpperCase()} já está disponível no painel.`,
           profile.loja_id,
           { modulo: 'financeiro', url: '/financeiro' },
-        ).then(() => localStorage.setItem(flagRelatorio, 'true'))
-          .catch(err => console.error('Erro ao enviar fechamento mensal:', err))
+        )
+          .then(() => localStorage.setItem(flagRelatorio, 'true'))
+          .catch((err) => console.error('Erro ao enviar fechamento mensal:', err))
       }
     }
-  }, [carregarCaixas, hoje, isDiaUm, profile])
+  }, [carregarDadosFinanceiros, hoje, isDiaUm, profile])
 
-  // ==========================================
-  // 2. LÓGICA DO RELATÓRIO DE ESTOQUE
-  // ==========================================
-  const abrirRelatorioEstoque = async () => {
-    setView('estoque')
-    setCarregandoRelatorio(true)
-    try {
-      const { data: produtos, error } = await supabase.from('produtos')
-        .select('preco_venda, estoque_lotes(quantidade_atual, preco_custo, status)')
-        .eq('loja_id', profile.loja_id)
-        .eq('ativo', true)
-      if (error) throw error
+  const metrics = useMemo(
+    () => computeFinanceiroMetrics({
+      vendas: vendasPeriodo,
+      sessoes,
+      produtos,
+      setores,
+      marcas,
+      clientes,
+      fiadoContas,
+    }),
+    [clientes, fiadoContas, marcas, produtos, sessoes, setores, vendasPeriodo],
+  )
 
-      let totalCusto = 0
-      let totalVenda = 0
+  const taxasNumericas = useMemo(() => ({
+    debito: Math.max(0, Number(String(taxasForm.debito).replace(',', '.')) || 0),
+    creditoVista: Math.max(0, Number(String(taxasForm.creditoVista).replace(',', '.')) || 0),
+    creditoParcelado: Math.max(0, Number(String(taxasForm.creditoParcelado).replace(',', '.')) || 0),
+    pctParcelado: Math.min(100, Math.max(0, Number(String(taxasForm.pctParcelado).replace(',', '.')) || 0)),
+  }), [taxasForm])
 
-      produtos.forEach(prod => {
-        (prod.estoque_lotes || []).forEach(lote => {
-          if (lote.quantidade_atual > 0 && lote.status !== 'inativo') {
-            totalCusto += (lote.quantidade_atual * Number(lote.preco_custo))
-            totalVenda += (lote.quantidade_atual * Number(prod.preco_venda))
-          }
-        })
-      })
-
-      setDadosEstoque({ custo: totalCusto, venda: totalVenda, lucro: totalVenda - totalCusto })
-    } catch (error) {
-      console.error('Erro ao calcular estoque:', error)
-      alert(`Erro ao calcular estoque: ${error.message}`)
-    } finally {
-      setCarregandoRelatorio(false)
+  const impactoCartaoPeriodo = useMemo(() => {
+    const brutoDebito = metrics.resumo.pagamentos.debito
+    const brutoCredito = metrics.resumo.pagamentos.credito
+    const pctParc = taxasNumericas.pctParcelado / 100
+    const taxaMediaCred = taxasNumericas.creditoVista * (1 - pctParc) + taxasNumericas.creditoParcelado * pctParc
+    const descontoDeb = round2(brutoDebito * (taxasNumericas.debito / 100))
+    const descontoCred = round2(brutoCredito * (taxaMediaCred / 100))
+    const totalBruto = round2(brutoDebito + brutoCredito)
+    const totalTaxas = round2(descontoDeb + descontoCred)
+    return {
+      brutoDebito,
+      brutoCredito,
+      totalBruto,
+      descontoDeb,
+      descontoCred,
+      totalTaxas,
+      liquidoTotal: round2(totalBruto - totalTaxas),
     }
-  }
+  }, [metrics.resumo.pagamentos.credito, metrics.resumo.pagamentos.debito, taxasNumericas])
 
-  // ==========================================
-  // 3. LÓGICA DO RELATÓRIO MENSAL (DIA 1)
-  // ==========================================
-  const abrirRelatorioMensal = async () => {
-    if (!isDiaUm) return // Trava de segurança
-    
-    setView('mensal')
-    setCarregandoRelatorio(true)
-    try {
-      // Busca dados do mês ANTERIOR
-      const dataInicio = new Date(hoje.getFullYear(), hoje.getMonth() - 1, 1)
-      const dataFim = new Date(hoje.getFullYear(), hoje.getMonth(), 0, 23, 59, 59) // Último dia do mês passado
-      const nomeMes = dataInicio.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' })
-
-      const { data: vendas, error } = await supabase
-        .from('vendas')
-        .select('*')
-        .eq('loja_id', profile.loja_id)
-        .eq('status', 'concluida')
-        .gte('criado_em', dataInicio.toISOString())
-        .lte('criado_em', dataFim.toISOString())
-
-      if (error) throw error
-
-      let totalFaturado = 0
-      let totalFiado = 0
-      let totalDescontos = 0
-
-      ;(vendas || []).forEach(v => {
-        const valorVenda = Number(v.total)
-        totalFaturado += valorVenda
-        totalFiado += getVendaPagamento(v, 'ficha')
-        totalDescontos += Number(v.desconto || 0)
-      })
-
-      setDadosMensal({
-        mesNome: nomeMes,
-        totalFaturado,
-        totalRecebido: totalFaturado - totalFiado,
-        totalFiado,
-        totalDescontos,
-        qtdVendas: vendas?.length || 0
-      })
-
-    } catch (error) {
-      console.error('Erro ao gerar relatório mensal:', error)
-      alert(`Erro ao gerar relatório mensal: ${error.message}`)
-    } finally {
-      setCarregandoRelatorio(false)
+  const simulacaoAvulsa = useMemo(() => {
+    const bruto = Math.max(0, Number(String(valorSimulacao).replace(',', '.')) || 0)
+    const calc = (taxaPct) => {
+      const taxaValor = round2(bruto * (taxaPct / 100))
+      return { taxaPct, taxaValor, liquido: round2(bruto - taxaValor) }
     }
-  }
+    return {
+      bruto,
+      debito: calc(taxasNumericas.debito),
+      creditoVista: calc(taxasNumericas.creditoVista),
+      creditoParcelado: calc(taxasNumericas.creditoParcelado),
+    }
+  }, [taxasNumericas, valorSimulacao])
 
-  // ==========================================
-  // 4. LÓGICA DO RAIO-X DO CAIXA
-  // ==========================================
-  const abrirDetalhes = async (caixa) => {
+  const abrirDetalhesCaixa = async (caixa) => {
     setCaixaSelecionado(caixa)
     setCarregandoDetalhes(true)
-    
     try {
       const { data: vendas, error } = await supabase
         .from('vendas')
@@ -199,30 +350,49 @@ export default function Financeiro() {
 
       if (error) throw error
 
-      let totalDinheiro = 0, totalPix = 0, totalCartao = 0, totalFiado = 0
-      let faturamentoTotal = 0, custoTotal = 0, totalDescontos = 0
+      let totalDinheiro = 0
+      let totalPix = 0
+      let totalCredito = 0
+      let totalDebito = 0
+      let totalFiado = 0
+      let faturamentoTotal = 0
+      let custoTotal = 0
+      let totalDescontos = 0
+      let totalTrocos = 0
 
       const vendasProcessadas = vendas || []
-
-      vendasProcessadas.forEach(venda => {
-        faturamentoTotal += Number(venda.total)
+      vendasProcessadas.forEach((venda) => {
+        faturamentoTotal += Number(venda.total || 0)
         totalDescontos += Number(venda.desconto || 0)
-        const valorDinheiro = getVendaPagamento(venda, 'dinheiro')
-        totalDinheiro += Math.max(0, valorDinheiro - Number(venda.troco || 0))
+        totalTrocos += Number(venda.troco || 0)
+        totalDinheiro += Math.max(0, getVendaPagamento(venda, 'dinheiro') - Number(venda.troco || 0))
         totalPix += getVendaPagamento(venda, 'pix')
-        totalCartao += getVendaPagamento(venda, 'credito') + getVendaPagamento(venda, 'debito')
+        totalCredito += getVendaPagamento(venda, 'credito')
+        totalDebito += getVendaPagamento(venda, 'debito')
         totalFiado += getVendaPagamento(venda, 'ficha')
 
-        venda.vendas_itens.forEach(item => {
-          custoTotal += (Number(item.preco_custo) * item.quantidade)
+        ;(venda.vendas_itens || []).forEach((item) => {
+          custoTotal += Number(item.preco_custo || 0) * Number(item.quantidade || 0)
         })
       })
 
       setDetalhesCaixa({
         vendas: vendasProcessadas,
-        resumo: { faturamentoTotal, custoTotal, lucroBruto: faturamentoTotal - custoTotal, totalDescontos, totalDinheiro, totalPix, totalCartao, totalFiado, qtdVendas: vendasProcessadas.length }
+        resumo: {
+          faturamentoTotal: round2(faturamentoTotal),
+          custoTotal: round2(custoTotal),
+          lucroBruto: round2(faturamentoTotal - custoTotal),
+          totalDescontos: round2(totalDescontos),
+          totalTrocos: round2(totalTrocos),
+          totalDinheiro: round2(totalDinheiro),
+          totalPix: round2(totalPix),
+          totalCartao: round2(totalCredito + totalDebito),
+          totalCredito: round2(totalCredito),
+          totalDebito: round2(totalDebito),
+          totalFiado: round2(totalFiado),
+          qtdVendas: vendasProcessadas.length,
+        },
       })
-
     } catch (error) {
       console.error('Erro ao buscar detalhes do caixa:', error)
       alert(`Erro ao buscar detalhes do caixa: ${error.message}`)
@@ -231,457 +401,1279 @@ export default function Financeiro() {
     }
   }
 
-  // Helpers de formatação
-  const formatarDataComDia = (dataIso) => {
-    if (!dataIso) return '--/--/----'
-    const data = new Date(dataIso)
-    const diaSemana = data.toLocaleDateString('pt-BR', { weekday: 'long' })
-    const dataFormatada = data.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
-    return `${diaSemana.charAt(0).toUpperCase() + diaSemana.slice(1)}, ${dataFormatada}`
+  const registrarPagamentoDevedor = async (event) => {
+    event.preventDefault()
+    if (!devedorPagamentoModal || !user || !profile || salvandoPagamentoFiado) return
+    const valorNum = round2(Number(String(pagamentoFiadoForm.valor).replace(',', '.')))
+    if (!Number.isFinite(valorNum) || valorNum <= 0) {
+      alert('Informe um valor válido maior que zero.')
+      return
+    }
+    if (valorNum > devedorPagamentoModal.saldoDevido) {
+      alert(`O valor não pode exceder o saldo devedor (${formatBRL(devedorPagamentoModal.saldoDevido)}).`)
+      return
+    }
+
+    setSalvandoPagamentoFiado(true)
+    try {
+      await callIdempotentRpc({
+        userId: user.id,
+        operation: `fin_pag_fiado_${devedorPagamentoModal.clienteId}_${Date.now()}`,
+        functionName: 'registrar_pagamento_fiado',
+        payload: {
+          cliente_id: devedorPagamentoModal.clienteId,
+          valor: valorNum,
+          metodo_pagamento: pagamentoFiadoForm.metodo,
+          observacao: pagamentoFiadoForm.observacao.trim() || 'Recebimento registrado pelo Financeiro',
+        },
+      })
+
+      const saldoRestante = Math.max(0, devedorPagamentoModal.saldoDevido - valorNum)
+      const quitada = saldoRestante <= 0.009
+      await dispararNotificacao(
+        quitada ? 'Ficha Quitada' : 'Pagamento em Ficha Recebido',
+        quitada
+          ? `${devedorPagamentoModal.nome} quitou o saldo de ${formatBRL(valorNum)}.`
+          : `${devedorPagamentoModal.nome} abateu ${formatBRL(valorNum)}. Saldo restante: ${formatBRL(saldoRestante)}.`,
+        profile.loja_id,
+        { modulo: 'fiado', url: '/fiado' },
+      ).catch(() => {})
+
+      setDevedorPagamentoModal(null)
+      setPagamentoFiadoForm({ valor: '', metodo: 'pix', observacao: '' })
+      await carregarDadosFinanceiros()
+    } catch (error) {
+      alert(`Erro ao registrar pagamento: ${error.message}`)
+    } finally {
+      setSalvandoPagamentoFiado(false)
+    }
   }
 
-  // Filtros de Extratos de Caixa
-  const doisDiasAtras = new Date()
-  doisDiasAtras.setDate(doisDiasAtras.getDate() - 2)
-  doisDiasAtras.setHours(0, 0, 0, 0)
+  const exportarPdf = () => {
+    const sessoesNoPeriodo = sessoes.filter((s) => {
+      const ts = new Date(s.aberto_em).toISOString()
+      return ts >= periodo.inicioIso && ts <= periodo.fimIso
+    })
+    const ok = gerarRelatorioMensalPdf({
+      lojaNome: nomeLoja || 'Sua loja',
+      periodoLabel: periodo.label,
+      metrics,
+      sessoesPeriodo: sessoesNoPeriodo.length > 0 ? sessoesNoPeriodo : sessoes.slice(0, 20),
+      taxasSimulador: taxasNumericas,
+    })
+    if (!ok) {
+      alert('Permita janelas pop-up no navegador para abrir e baixar o Relatório em PDF.')
+    }
+  }
 
-  const caixasFechadosFiltrados = caixas.fechados.filter(caixa => {
-    const dataAbertura = new Date(caixa.aberto_em)
-    const matchOperador = caixa.operador?.toLowerCase().includes(filtroOperador.toLowerCase())
-    const matchData = filtroData ? dataAbertura.toISOString().split('T')[0] === filtroData : true
+  const rankingsFiltrados = useMemo(() => {
+    const termo = rankingBusca.trim().toLowerCase()
+    const base = rankingTipo === 'produtos'
+      ? metrics.rankingProdutos
+      : rankingTipo === 'setores'
+        ? metrics.rankingSetores
+        : metrics.rankingMarcas
 
-    if (filtroOperador || filtroData) return matchOperador && matchData
-    return dataAbertura >= doisDiasAtras
-  })
+    return base.filter((item) => {
+      const matchTermo = !termo
+        || item.nome.toLowerCase().includes(termo)
+        || (item.setorNome && item.setorNome.toLowerCase().includes(termo))
+        || (item.marcaNome && item.marcaNome.toLowerCase().includes(termo))
+      const matchSetor = rankingSetorFiltro === 'todos'
+        || rankingTipo === 'setores'
+        || item.setorNome === rankingSetorFiltro
+      return matchTermo && matchSetor
+    })
+  }, [metrics.rankingMarcas, metrics.rankingProdutos, metrics.rankingSetores, rankingBusca, rankingSetorFiltro, rankingTipo])
 
-  // ==========================================
-  // COMPONENTES REUTILIZÁVEIS
-  // ==========================================
-  const CaixaCard = ({ caixa, tipo }) => {
-    const isAberto = tipo === 'aberto'
-    return (
-      <motion.button 
-        whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }}
-        onClick={() => abrirDetalhes(caixa)}
-        className="group w-full bg-white rounded-2xl p-5 border border-gray-100 shadow-sm hover:shadow-md hover:border-blue-200 transition-all text-left flex flex-col justify-between h-full relative overflow-hidden"
-      >
-        {isAberto && <div className="absolute top-0 left-0 w-full h-1 bg-green-500"></div>}
-        <div>
-          <div className="flex justify-between items-start mb-4">
-            <div className="flex items-center gap-3">
-              <div className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 transition-colors shadow-inner ${isAberto ? 'bg-green-50 text-green-600' : 'bg-gray-50 text-gray-400'}`}>
-                {isAberto ? <Unlock size={24} /> : <Lock size={24} />}
-              </div>
-              <div>
-                <h3 className="font-black text-gray-800 text-lg leading-tight truncate">{caixa.operador}</h3>
-                <p className="text-[10px] uppercase font-bold text-gray-400 flex items-center gap-1 mt-1 tracking-wider">
-                  <Calendar size={12} /> {formatarDataComDia(caixa.aberto_em).split(',')[0]}
-                </p>
-              </div>
+  const devedoresFiltrados = useMemo(() => {
+    const termo = buscaDevedor.trim().toLowerCase()
+    if (!termo) return metrics.devedores.lista
+    return metrics.devedores.lista.filter(
+      (d) => d.nome.toLowerCase().includes(termo) || (d.telefone && d.telefone.includes(termo)),
+    )
+  }, [buscaDevedor, metrics.devedores.lista])
+
+  const sessoesFiltradas = useMemo(() => {
+    return sessoes.filter((caixa) => {
+      if (filtroStatusCaixa !== 'todos' && caixa.status !== filtroStatusCaixa) return false
+      if (filtroOperador && !caixa.operador?.toLowerCase().includes(filtroOperador.toLowerCase())) {
+        return false
+      }
+      if (filtroDataCaixa) {
+        const dt = new Date(caixa.aberto_em)
+        const isoLocal = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`
+        if (isoLocal !== filtroDataCaixa) return false
+      }
+      return true
+    })
+  }, [filtroDataCaixa, filtroOperador, filtroStatusCaixa, sessoes])
+
+  const { resumo, estoque, devedores, melhoresDiasSemana, melhorDiaSemana, melhoresDatas } = metrics
+
+  const meiosPagamentoLista = [
+    { label: 'Dinheiro', valor: resumo.pagamentos.dinheiro, barClass: 'bg-emerald-600' },
+    { label: 'Pix', valor: resumo.pagamentos.pix, barClass: 'bg-teal-600' },
+    { label: 'Crédito', valor: resumo.pagamentos.credito, barClass: 'bg-[#1D1D1F]' },
+    { label: 'Débito', valor: resumo.pagamentos.debito, barClass: 'bg-[#6E6E73]' },
+    { label: 'Ficha (Prazo)', valor: resumo.pagamentos.ficha, barClass: 'bg-amber-500' },
+  ]
+
+  return (
+    <div className="min-h-screen bg-[#F5F5F7] text-[#1D1D1F] px-4 py-5 sm:px-6 lg:px-8">
+      <div className="max-w-6xl mx-auto space-y-5">
+
+        {/* CABEÇALHO + CONTROLES PRINCIPAIS */}
+        <header className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div>
+            <button
+              type="button"
+              onClick={() => navigate('/admin-home')}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#6E6E73] hover:text-[#1D1D1F] bg-white border border-black/[0.08] px-3 py-1.5 rounded-xl mb-3 transition-colors"
+            >
+              <ArrowLeft size={14} /> Voltar ao Painel
+            </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#1D1D1F]">Financeiro</h1>
+              <span className="rounded-full bg-white border border-black/[0.08] px-3 py-1 text-xs font-semibold text-[#6E6E73]">
+                {periodo.label}
+              </span>
+            </div>
+            <p className="text-xs sm:text-sm text-[#6E6E73] mt-1">
+              Visão gerencial completa de {nomeLoja || 'sua loja'}: vendas, descontos, estoque, devedores e caixas.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Botão de privacidade (Ocultar/Mostrar valores) */}
+            <button
+              type="button"
+              onClick={togglePrivacidade}
+              title={ocultarValores ? 'Mostrar valores em reais' : 'Ocultar valores em reais'}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-[#EBEBED] border border-black/[0.1] px-3 py-2.5 text-xs font-semibold text-[#1D1D1F] transition-colors"
+            >
+              {ocultarValores ? <EyeOff size={15} /> : <Eye size={15} />}
+              <span>{ocultarValores ? 'Valores ocultos' : 'Ocultar valores'}</span>
+            </button>
+
+            {/* Gerar Relatório Mensal em PDF */}
+            <button
+              type="button"
+              onClick={exportarPdf}
+              disabled={carregando}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1D1D1F] hover:bg-black text-white px-3.5 py-2.5 text-xs font-semibold transition-colors disabled:opacity-50"
+            >
+              <FileDown size={15} />
+              <span>Relatório PDF</span>
+            </button>
+
+            {/* Chamada oficial do Bento */}
+            <BentoButton onClick={() => setBentoAberto(true)} />
+          </div>
+        </header>
+
+        {/* BARRA DE PERÍODO + FAIXA COMPACTA DE CAIXAS AO VIVO */}
+        <section className="grid grid-cols-1 lg:grid-cols-[1.1fr_0.9fr] gap-3">
+          {/* Seletor de Período */}
+          <div className="bg-white rounded-2xl border border-black/[0.08] px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { id: 'mes_atual', label: 'Mês selecionado' },
+                { id: 'mes_anterior', label: 'Mês anterior' },
+                { id: '7d', label: '7 dias' },
+                { id: '30d', label: '30 dias' },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setPresetPeriodo(opt.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    presetPeriodo === opt.id
+                      ? 'bg-[#1D1D1F] text-white'
+                      : 'bg-[#F5F5F7] text-[#6E6E73] hover:text-[#1D1D1F]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <Calendar size={14} className="text-[#6E6E73]" />
+              <input
+                type="month"
+                value={mesSelecionado}
+                onChange={(e) => {
+                  setMesSelecionado(e.target.value)
+                  setPresetPeriodo('mes_atual')
+                }}
+                aria-label="Selecionar mês"
+                className="rounded-lg border border-black/[0.1] bg-[#F5F5F7] px-2.5 py-1 text-xs font-semibold text-[#1D1D1F] outline-none focus:border-[#1D1D1F]"
+              />
             </div>
           </div>
-          
-          <div className="bg-gray-50 p-3 rounded-xl flex flex-col text-xs gap-1 border border-gray-100">
-            <div className="flex justify-between items-center text-gray-500">
-              <span className="font-bold uppercase">Abertura</span>
-              <span>{new Date(caixa.aberto_em).toLocaleTimeString('pt-BR')}</span>
+
+          {/* Caixas ao Vivo (Compacto e sutil) */}
+          <div className="bg-white rounded-2xl border border-black/[0.08] px-4 py-3 flex items-center justify-between gap-3 overflow-x-auto">
+            <div className="flex items-center gap-2 shrink-0">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  metrics.caixasAoVivo.length > 0 ? 'bg-emerald-500 animate-pulse' : 'bg-gray-300'
+                }`}
+              />
+              <span className="text-xs font-bold text-[#1D1D1F] whitespace-nowrap">
+                Caixas ao vivo ({metrics.caixasAoVivo.length})
+              </span>
             </div>
-            {!isAberto && (
-              <div className="flex justify-between items-center text-gray-800 font-bold">
-                <span className="uppercase">Fechamento</span>
-                <span>{new Date(caixa.fechado_em).toLocaleTimeString('pt-BR')}</span>
+
+            {metrics.caixasAoVivo.length === 0 ? (
+              <span className="text-xs text-[#86868B] whitespace-nowrap">Nenhum caixa aberto agora</span>
+            ) : (
+              <div className="flex items-center gap-2 overflow-x-auto">
+                {metrics.caixasAoVivo.map((cx) => (
+                  <button
+                    key={cx.id}
+                    type="button"
+                    onClick={() => void abrirDetalhesCaixa(cx)}
+                    className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/70 px-3 py-1.5 text-left transition-colors shrink-0"
+                  >
+                    <Unlock size={12} className="text-emerald-700 shrink-0" />
+                    <span className="text-xs font-bold text-[#1D1D1F]">{cx.operador}</span>
+                    <span className="text-[11px] text-[#6E6E73]">
+                      {new Date(cx.aberto_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                    <span className="text-xs font-extrabold text-emerald-800 tabular-nums">
+                      {formatBRL(cx.faturamentoAtual, ocultarValores)}
+                    </span>
+                  </button>
+                ))}
               </div>
             )}
           </div>
-        </div>
+        </section>
 
-        <div className="mt-4 pt-3 border-t border-gray-100 flex items-center justify-between text-blue-600 font-bold text-sm transition-colors group-hover:text-blue-700">
-          <span className="flex items-center gap-1.5"><Wallet size={16} /> Ver Resumo</span>
-          <ArrowRight size={16} className="opacity-0 group-hover:opacity-100 transition-all transform group-hover:translate-x-1" />
-        </div>
-      </motion.button>
-    )
-  }
+        {/* INDICADORES PRINCIPAIS + DESCONTOS CONCEDIDOS */}
+        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div className="bg-white rounded-2xl border border-black/[0.08] p-5">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">Faturamento Líquido</p>
+            <p className="text-2xl font-extrabold text-[#1D1D1F] mt-1.5 tabular-nums">
+              {formatBRL(resumo.faturamentoLiquido, ocultarValores)}
+            </p>
+            <p className="text-xs text-[#6E6E73] mt-1.5 tabular-nums">
+              {resumo.qtdVendas} venda(s) • Margem bruta {resumo.margemBrutaPct}%
+            </p>
+          </div>
 
-  // ==========================================
-  // RENDERIZAÇÃO DAS TELAS (VIEWS)
-  // ==========================================
-  return (
-    <div className="min-h-screen bg-[#F5F5F7] p-4 md:p-8 relative">
-      <div className="max-w-6xl mx-auto">
-        
-        {/* VIEW 1: PAINEL PRINCIPAL */}
-        <AnimatePresence mode="wait">
-          {view === 'main' && (
-            <motion.div key="main" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }} className="space-y-8">
-              
-              <header>
-                <button onClick={() => navigate('/admin-home')} className="text-gray-400 hover:text-gray-800 font-bold mb-4 flex items-center gap-1 transition-colors bg-white px-3 py-1.5 rounded-lg shadow-sm w-fit border border-gray-200">
-                  <ArrowLeft size={16} /> Voltar ao Painel
-                </button>
-                <h1 className="text-3xl font-black text-gray-800 tracking-tight">Financeiro</h1>
-                <p className="text-gray-500 font-medium text-sm mt-1">Acompanhe seus caixas abertos, estoque e resumos de vendas.</p>
-              </header>
+          <div className="bg-white rounded-2xl border border-black/[0.08] p-5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">Descontos Concedidos</p>
+              <Tag size={14} className="text-amber-700" />
+            </div>
+            <p className="text-2xl font-extrabold text-amber-800 mt-1.5 tabular-nums">
+              {formatBRL(resumo.totalDescontos, ocultarValores)}
+            </p>
+            <p className="text-xs text-[#6E6E73] mt-1.5 tabular-nums">
+              {resumo.qtdVendasComDesconto} venda(s) com desconto ({resumo.descontoPctSobreBruto}% do bruto)
+            </p>
+          </div>
 
-              {carregando ? (
-                <div className="text-center py-20 text-gray-400 font-bold animate-pulse">Carregando dados financeiros...</div>
-              ) : (
-                <>
-                  {/* CAIXAS ABERTOS SEMPRE NO TOPO */}
-                  <section>
-                    <h2 className="text-xs font-black text-gray-400 uppercase tracking-widest mb-4 flex items-center gap-2">
-                      <Unlock size={16} className="text-green-500" /> Caixas Operando Agora
-                    </h2>
-                    {caixas.abertos.length === 0 ? (
-                      <div className="bg-white border border-dashed border-gray-300 rounded-2xl p-8 text-center text-gray-400 text-sm font-bold shadow-sm">
-                        Nenhum caixa aberto neste momento.
+          <div className="bg-white rounded-2xl border border-black/[0.08] p-5">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">Ticket Médio</p>
+            <p className="text-2xl font-extrabold text-[#1D1D1F] mt-1.5 tabular-nums">
+              {formatBRL(resumo.ticketMedio, ocultarValores)}
+            </p>
+            <p className="text-xs text-[#6E6E73] mt-1.5 tabular-nums">
+              Lucro bruto est.: <strong className="text-emerald-700">{formatBRL(resumo.lucroBruto, ocultarValores)}</strong>
+            </p>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-black/[0.08] p-5">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">A Receber (Fiado)</p>
+            <p className="text-2xl font-extrabold text-[#1D1D1F] mt-1.5 tabular-nums">
+              {formatBRL(devedores.totalAReceber, ocultarValores)}
+            </p>
+            <p className="text-xs text-[#6E6E73] mt-1.5 tabular-nums">
+              +30 dias: <strong className="text-rose-700">{formatBRL(devedores.totalVencido, ocultarValores)}</strong> • {devedores.qtdClientes} cliente(s)
+            </p>
+          </div>
+        </section>
+
+        {/* DISTRIBUIÇÃO POR FORMAS DE PAGAMENTO */}
+        <section className="bg-white rounded-2xl border border-black/[0.08] p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-[#6E6E73]">
+              Formas de Pagamento no Período
+            </h2>
+            <span className="text-xs font-semibold text-[#6E6E73] tabular-nums">
+              Subtotal antes dos descontos: {formatBRL(resumo.subtotalBruto, ocultarValores)}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            {meiosPagamentoLista.map((meio) => {
+              const pct = resumo.faturamentoLiquido > 0
+                ? Math.round((meio.valor / resumo.faturamentoLiquido) * 100)
+                : 0
+              return (
+                <div key={meio.label} className="rounded-xl bg-[#F5F5F7] border border-black/[0.05] p-3">
+                  <p className="text-[11px] font-semibold text-[#6E6E73]">{meio.label}</p>
+                  <p className="text-sm sm:text-base font-bold text-[#1D1D1F] mt-1 tabular-nums">
+                    {formatBRL(meio.valor, ocultarValores)}
+                  </p>
+                  <div className="mt-2 h-1.5 rounded-full bg-black/[0.06] overflow-hidden">
+                    <div className={`h-full ${meio.barClass}`} style={{ width: `${Math.min(100, pct)}%` }} />
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </section>
+
+        {/* ABAS DE NAVEGAÇÃO INTERNA */}
+        <nav className="flex flex-wrap gap-1.5 bg-white p-1.5 rounded-2xl border border-black/[0.08]">
+          {[
+            { id: 'geral', label: 'Visão Geral e Melhores Dias' },
+            { id: 'rankings', label: 'Produtos, Setores e Marcas' },
+            { id: 'estoque', label: 'Reais em Estoque' },
+            { id: 'devedores', label: `Devedores (${devedores.qtdClientes})` },
+            { id: 'taxas', label: 'Taxas de Cartão' },
+            { id: 'extratos', label: 'Extratos de Caixa' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setAbaAtiva(tab.id)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
+                abaAtiva === tab.id
+                  ? 'bg-[#1D1D1F] text-white'
+                  : 'text-[#6E6E73] hover:text-[#1D1D1F] hover:bg-[#F5F5F7]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </nav>
+
+        {carregando ? (
+          <div className="bg-white rounded-2xl border border-black/[0.08] py-16 text-center text-sm font-semibold text-[#6E6E73]">
+            Carregando indicadores financeiros da loja...
+          </div>
+        ) : (
+          <>
+            {/* ABA 1: VISÃO GERAL E MELHORES DIAS */}
+            {abaAtiva === 'geral' && (
+              <div className="space-y-5">
+                <div className="grid grid-cols-1 lg:grid-cols-[1.2fr_0.8fr] gap-5">
+                  {/* Melhores dias da semana */}
+                  <section className="bg-white rounded-2xl border border-black/[0.08] p-5 space-y-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <h2 className="text-base font-bold text-[#1D1D1F]">Melhores Dias da Semana</h2>
+                        <p className="text-xs text-[#6E6E73]">
+                          Orientação para compras, promoções e escala da equipe no período
+                        </p>
                       </div>
+                      {melhorDiaSemana && melhorDiaSemana.faturamento > 0 && (
+                        <span className="rounded-full bg-[#FFF8D6] border border-[#F4D03F] px-3 py-1 text-[11px] font-bold text-[#7A5D00]">
+                          Pico: {melhorDiaSemana.nome}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {melhoresDiasSemana.map((dia) => {
+                        const ehPico = melhorDiaSemana && dia.diaIndex === melhorDiaSemana.diaIndex && dia.faturamento > 0
+                        return (
+                          <div key={dia.nome} className="space-y-1">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className={`font-semibold ${ehPico ? 'text-[#1D1D1F]' : 'text-[#6E6E73]'}`}>
+                                {dia.nome} <span className="text-[11px] text-[#86868B]">({dia.qtdVendas} vendas)</span>
+                              </span>
+                              <span className="font-bold text-[#1D1D1F] tabular-nums">
+                                {formatBRL(dia.faturamento, ocultarValores)}
+                              </span>
+                            </div>
+                            <div className="h-2 rounded-full bg-[#F5F5F7] overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${ehPico ? 'bg-[#FFD60A]' : 'bg-[#1D1D1F]'}`}
+                                style={{ width: `${dia.percentualMax}%` }}
+                              />
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </section>
+
+                  {/* Datas de maior movimento */}
+                  <section className="bg-white rounded-2xl border border-black/[0.08] p-5 space-y-4">
+                    <div>
+                      <h2 className="text-base font-bold text-[#1D1D1F]">Datas de Maior Faturamento</h2>
+                      <p className="text-xs text-[#6E6E73]">Dias mais fortes dentro do recorte atual</p>
+                    </div>
+
+                    {melhoresDatas.length === 0 ? (
+                      <p className="text-xs text-[#86868B] py-8 text-center">Nenhuma venda registrada no período.</p>
                     ) : (
-                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                        {caixas.abertos.map(caixa => <CaixaCard key={caixa.id} caixa={caixa} tipo="aberto" />)}
+                      <div className="divide-y divide-black/[0.06]">
+                        {melhoresDatas.slice(0, 6).map((d, idx) => (
+                          <div key={d.keyIso} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-2.5">
+                              <span className="w-5 h-5 rounded-md bg-[#F5F5F7] font-bold text-[#6E6E73] flex items-center justify-center text-[11px]">
+                                {idx + 1}
+                              </span>
+                              <div>
+                                <p className="font-bold text-[#1D1D1F]">{d.dataLabel}</p>
+                                <p className="text-[11px] text-[#6E6E73]">{d.diaSemana} • {d.qtdVendas} venda(s)</p>
+                              </div>
+                            </div>
+                            <span className="font-extrabold text-[#1D1D1F] tabular-nums">
+                              {formatBRL(d.faturamento, ocultarValores)}
+                            </span>
+                          </div>
+                        ))}
                       </div>
                     )}
                   </section>
+                </div>
 
-                  {/* BOTÕES DE AÇÃO (RELATÓRIOS E EXTRATOS) */}
-                  <section className="space-y-4 pt-4 border-t border-gray-200">
-                    <h2 className="text-xs font-black text-gray-400 uppercase tracking-widest mb-4">Relatórios e Consultas</h2>
-                    
-                    {/* Botão: Estoque */}
-                    <button onClick={abrirRelatorioEstoque} className="w-full bg-white p-5 rounded-2xl shadow-sm border border-gray-200 hover:border-blue-400 hover:shadow-md transition-all flex items-center justify-between group active:scale-[0.99]">
-                      <div className="flex items-center gap-4">
-                        <div className="bg-blue-50 text-blue-600 p-4 rounded-xl shadow-inner group-hover:scale-110 transition-transform"><Package size={28}/></div>
-                        <div className="text-left">
-                          <h3 className="font-black text-gray-800 text-lg">Quantos reais eu tenho em estoque?</h3>
-                          <p className="text-sm text-gray-500 font-medium">Veja o custo, o valor de venda e seu lucro presumido geral.</p>
+                {/* Cards resumo apontando para as abas detalhadas */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <button
+                    type="button"
+                    onClick={() => setAbaAtiva('rankings')}
+                    className="bg-white rounded-2xl border border-black/[0.08] p-5 text-left hover:border-black/25 transition-colors space-y-2"
+                  >
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">Top Produto do Período</p>
+                    <p className="text-sm font-bold text-[#1D1D1F] truncate">
+                      {metrics.rankingProdutos[0]?.nome || 'Sem vendas no período'}
+                    </p>
+                    <p className="text-xs text-[#6E6E73] tabular-nums">
+                      {metrics.rankingProdutos[0]
+                        ? `${metrics.rankingProdutos[0].quantidade} un. • ${formatBRL(metrics.rankingProdutos[0].faturamento, ocultarValores)}`
+                        : 'Clique para ver produtos, setores e marcas'}
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setAbaAtiva('estoque')}
+                    className="bg-white rounded-2xl border border-black/[0.08] p-5 text-left hover:border-black/25 transition-colors space-y-2"
+                  >
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">Capital em Estoque (Venda)</p>
+                    <p className="text-lg font-extrabold text-[#1D1D1F] tabular-nums">
+                      {formatBRL(estoque.valorVenda, ocultarValores)}
+                    </p>
+                    <p className="text-xs text-[#6E6E73] tabular-nums">
+                      Custo: {formatBRL(estoque.valorCusto, ocultarValores)} • {estoque.unidadesAtivas} un. ativas
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setAbaAtiva('taxas')}
+                    className="bg-white rounded-2xl border border-black/[0.08] p-5 text-left hover:border-black/25 transition-colors space-y-2"
+                  >
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">Líquido Estimado em Cartão</p>
+                    <p className="text-lg font-extrabold text-[#1D1D1F] tabular-nums">
+                      {formatBRL(impactoCartaoPeriodo.liquidoTotal, ocultarValores)}
+                    </p>
+                    <p className="text-xs text-[#6E6E73] tabular-nums">
+                      Taxas est.: - {formatBRL(impactoCartaoPeriodo.totalTaxas, ocultarValores)} sobre {formatBRL(impactoCartaoPeriodo.totalBruto, ocultarValores)}
+                    </p>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* ABA 2: PRODUTOS MAIS VENDIDOS POR SETOR E POR MARCA */}
+            {abaAtiva === 'rankings' && (
+              <section className="bg-white rounded-2xl border border-black/[0.08] p-5 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="inline-flex p-1 rounded-xl bg-[#F5F5F7] self-start">
+                    {[
+                      { id: 'produtos', label: 'Produtos' },
+                      { id: 'setores', label: 'Por Setor' },
+                      { id: 'marcas', label: 'Por Marca' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setRankingTipo(opt.id)}
+                        className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                          rankingTipo === opt.id ? 'bg-white text-[#1D1D1F] shadow-2xs' : 'text-[#6E6E73]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    <div className="relative">
+                      <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#6E6E73]" />
+                      <input
+                        type="text"
+                        value={rankingBusca}
+                        onChange={(e) => setRankingBusca(e.target.value)}
+                        placeholder="Filtrar ranking..."
+                        className="pl-8 pr-3 py-2 rounded-xl bg-[#F5F5F7] border border-black/[0.08] text-xs font-medium outline-none focus:bg-white focus:border-[#1D1D1F]"
+                      />
+                    </div>
+                    {rankingTipo !== 'setores' && (
+                      <select
+                        value={rankingSetorFiltro}
+                        onChange={(e) => setRankingSetorFiltro(e.target.value)}
+                        className="rounded-xl bg-[#F5F5F7] border border-black/[0.08] px-3 py-2 text-xs font-semibold text-[#1D1D1F] outline-none"
+                      >
+                        <option value="todos">Todos os setores</option>
+                        {setores.map((s) => (
+                          <option key={s.id} value={s.nome}>{s.nome}</option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                </div>
+
+                {rankingsFiltrados.length === 0 ? (
+                  <p className="text-center text-xs text-[#86868B] py-12">
+                    Nenhum item encontrado para o período ou filtro selecionado.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-black/[0.08] text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">
+                          <th className="py-2.5 pr-3">#</th>
+                          <th className="py-2.5 pr-3">Nome</th>
+                          {rankingTipo !== 'setores' && <th className="py-2.5 pr-3">Setor</th>}
+                          {rankingTipo === 'produtos' && <th className="py-2.5 pr-3">Marca</th>}
+                          <th className="py-2.5 pr-3 text-right">Unidades</th>
+                          <th className="py-2.5 pr-3 text-right">Faturamento</th>
+                          <th className="py-2.5 text-right">Participação</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-black/[0.05] text-xs">
+                        {rankingsFiltrados.slice(0, 50).map((item, idx) => (
+                          <tr key={`${item.nome}-${idx}`} className="hover:bg-[#FAFAFA]">
+                            <td className="py-3 pr-3 font-bold text-[#86868B]">{idx + 1}</td>
+                            <td className="py-3 pr-3 font-bold text-[#1D1D1F]">{item.nome}</td>
+                            {rankingTipo !== 'setores' && (
+                              <td className="py-3 pr-3 text-[#6E6E73]">{item.setorNome}</td>
+                            )}
+                            {rankingTipo === 'produtos' && (
+                              <td className="py-3 pr-3 text-[#6E6E73]">{item.marcaNome}</td>
+                            )}
+                            <td className="py-3 pr-3 text-right font-semibold tabular-nums">{item.quantidade} un.</td>
+                            <td className="py-3 pr-3 text-right font-bold text-[#1D1D1F] tabular-nums">
+                              {formatBRL(item.faturamento, ocultarValores)}
+                            </td>
+                            <td className="py-3 text-right font-semibold text-[#6E6E73] tabular-nums">
+                              {item.sharePct}%
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* ABA 3: REAIS EM ESTOQUE DETALHADO */}
+            {abaAtiva === 'estoque' && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                  <div className="bg-white rounded-2xl border border-black/[0.08] p-5">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">Valor a Preço de Venda</p>
+                    <p className="text-2xl font-extrabold text-[#1D1D1F] mt-1.5 tabular-nums">
+                      {formatBRL(estoque.valorVenda, ocultarValores)}
+                    </p>
+                    <p className="text-xs text-[#6E6E73] mt-1">Potencial bruto do inventário ativo</p>
+                  </div>
+                  <div className="bg-white rounded-2xl border border-black/[0.08] p-5">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">Valor a Preço de Custo</p>
+                    <p className="text-2xl font-extrabold text-[#1D1D1F] mt-1.5 tabular-nums">
+                      {formatBRL(estoque.valorCusto, ocultarValores)}
+                    </p>
+                    <p className="text-xs text-[#6E6E73] mt-1">Capital imobilizado informado nos lotes</p>
+                  </div>
+                  <div className="bg-[#1D1D1F] text-white rounded-2xl p-5">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-white/65">Margem Potencial</p>
+                    <p className="text-2xl font-extrabold text-[#FFD60A] mt-1.5 tabular-nums">
+                      {formatBRL(estoque.lucroPotencial, ocultarValores)}
+                    </p>
+                    <p className="text-xs text-white/70 mt-1 tabular-nums">{estoque.margemPct}% sobre valor de venda</p>
+                  </div>
+                  <div className="bg-white rounded-2xl border border-black/[0.08] p-5">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">Itens Ativos</p>
+                    <p className="text-2xl font-extrabold text-[#1D1D1F] mt-1.5 tabular-nums">
+                      {estoque.unidadesAtivas} un.
+                    </p>
+                    <p className="text-xs text-[#6E6E73] mt-1">
+                      {estoque.produtosComEstoque} produto(s) com saldo ativo
+                    </p>
+                  </div>
+                </div>
+
+                {estoque.produtosSemCusto > 0 && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 flex items-center gap-2">
+                    <AlertTriangle size={15} className="text-amber-700 shrink-0" />
+                    <span>
+                      {estoque.produtosSemCusto} produto(s) com estoque possuem lotes com custo R$ 0,00; preencha o custo para maior precisão da margem.
+                    </span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <section className="bg-white rounded-2xl border border-black/[0.08] p-5 space-y-3">
+                    <h3 className="text-sm font-bold text-[#1D1D1F]">Distribuição por Setor</h3>
+                    <div className="divide-y divide-black/[0.06] max-h-80 overflow-y-auto">
+                      {estoque.porSetor.map((s) => (
+                        <div key={s.nome} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                          <div>
+                            <p className="font-bold text-[#1D1D1F]">{s.nome}</p>
+                            <p className="text-[11px] text-[#6E6E73]">{s.unidades} un.</p>
+                          </div>
+                          <div className="text-right tabular-nums">
+                            <p className="font-bold text-[#1D1D1F]">{formatBRL(s.valorVenda, ocultarValores)}</p>
+                            <p className="text-[11px] text-[#6E6E73]">Custo: {formatBRL(s.valorCusto, ocultarValores)}</p>
+                          </div>
                         </div>
+                      ))}
+                    </div>
+                  </section>
+
+                  <section className="bg-white rounded-2xl border border-black/[0.08] p-5 space-y-3">
+                    <h3 className="text-sm font-bold text-[#1D1D1F]">Distribuição por Marca</h3>
+                    <div className="divide-y divide-black/[0.06] max-h-80 overflow-y-auto">
+                      {estoque.porMarca.slice(0, 15).map((m) => (
+                        <div key={m.nome} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                          <div>
+                            <p className="font-bold text-[#1D1D1F]">{m.nome}</p>
+                            <p className="text-[11px] text-[#6E6E73]">{m.setorNome} • {m.unidades} un.</p>
+                          </div>
+                          <div className="text-right tabular-nums">
+                            <p className="font-bold text-[#1D1D1F]">{formatBRL(m.valorVenda, ocultarValores)}</p>
+                            <p className="text-[11px] text-[#6E6E73]">Custo: {formatBRL(m.valorCusto, ocultarValores)}</p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                </div>
+              </div>
+            )}
+
+            {/* ABA 4: DEVEDORES (FICHAS / FIADO) */}
+            {abaAtiva === 'devedores' && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <div className="bg-white rounded-2xl border border-black/[0.08] p-5">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">Total a Receber</p>
+                    <p className="text-2xl font-extrabold text-[#1D1D1F] mt-1 tabular-nums">
+                      {formatBRL(devedores.totalAReceber, ocultarValores)}
+                    </p>
+                  </div>
+                  <div className="bg-white rounded-2xl border border-rose-200 p-5">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-rose-700">Vencido (+30 dias)</p>
+                    <p className="text-2xl font-extrabold text-rose-700 mt-1 tabular-nums">
+                      {formatBRL(devedores.totalVencido, ocultarValores)}
+                    </p>
+                  </div>
+                  <div className="bg-white rounded-2xl border border-black/[0.08] p-5">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">Recente (até 30 dias)</p>
+                    <p className="text-2xl font-extrabold text-emerald-700 mt-1 tabular-nums">
+                      {formatBRL(devedores.totalAVencer, ocultarValores)}
+                    </p>
+                  </div>
+                </div>
+
+                <section className="bg-white rounded-2xl border border-black/[0.08] p-5 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <h2 className="text-sm font-bold text-[#1D1D1F]">Clientes com Saldo Pendente</h2>
+                    <div className="flex items-center gap-2">
+                      <div className="relative flex-1 sm:w-64">
+                        <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#6E6E73]" />
+                        <input
+                          type="text"
+                          value={buscaDevedor}
+                          onChange={(e) => setBuscaDevedor(e.target.value)}
+                          placeholder="Buscar cliente ou telefone..."
+                          className="w-full pl-8 pr-3 py-2 rounded-xl bg-[#F5F5F7] border border-black/[0.08] text-xs font-medium outline-none focus:bg-white focus:border-[#1D1D1F]"
+                        />
                       </div>
-                      <ChevronRight className="text-gray-300 group-hover:text-blue-500 transition-colors" size={24} />
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => navigate('/fiado')}
+                        className="px-3.5 py-2 rounded-xl bg-[#F5F5F7] hover:bg-[#EBEBED] border border-black/[0.08] text-xs font-semibold text-[#1D1D1F] shrink-0"
+                      >
+                        Abrir Fichas Completas
+                      </button>
+                    </div>
+                  </div>
 
-                    {/* Botão: Vendas do Mês (TRAVADO SE NÃO FOR DIA 1) */}
-                    <button 
-                      onClick={abrirRelatorioMensal} 
-                      disabled={!isDiaUm}
-                      className={`w-full p-5 rounded-2xl shadow-sm border transition-all flex items-center justify-between group ${isDiaUm ? 'bg-white border-gray-200 hover:border-green-400 hover:shadow-md active:scale-[0.99] cursor-pointer' : 'bg-gray-50 border-gray-200 cursor-not-allowed opacity-80'}`}
-                    >
-                      <div className="flex items-center gap-4">
-                        <div className={`${isDiaUm ? 'bg-green-50 text-green-600 shadow-inner group-hover:scale-110' : 'bg-gray-200 text-gray-400'} p-4 rounded-xl transition-transform`}>
-                          {isDiaUm ? <BarChart3 size={28}/> : <Lock size={28} />}
+                  {devedoresFiltrados.length === 0 ? (
+                    <p className="text-center text-xs text-[#86868B] py-10">
+                      Nenhum cliente com saldo pendente encontrado.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-black/[0.06]">
+                      {devedoresFiltrados.map((dev) => (
+                        <div
+                          key={dev.clienteId}
+                          className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="text-sm font-bold text-[#1D1D1F]">{dev.nome}</p>
+                              {dev.valorVencido > 0 ? (
+                                <span className="rounded-md bg-rose-50 border border-rose-200 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                                  +30 dias: {formatBRL(dev.valorVencido, ocultarValores)}
+                                </span>
+                              ) : (
+                                <span className="rounded-md bg-[#F5F5F7] border border-black/[0.08] px-2 py-0.5 text-[10px] font-semibold text-[#6E6E73]">
+                                  Dentro de 30 dias
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-[#6E6E73]">
+                              {dev.contasAbertas} lançamento(s) • Desde{' '}
+                              {dev.contaMaisAntiga ? new Date(dev.contaMaisAntiga).toLocaleDateString('pt-BR') : '—'}
+                              {dev.telefone ? ` • ${dev.telefone}` : ''}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-3 self-end sm:self-center">
+                            <span className="text-base font-extrabold text-[#1D1D1F] tabular-nums">
+                              {formatBRL(dev.saldoDevido, ocultarValores)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDevedorPagamentoModal(dev)
+                                setPagamentoFiadoForm({
+                                  valor: dev.saldoDevido.toFixed(2),
+                                  metodo: 'pix',
+                                  observacao: '',
+                                })
+                              }}
+                              className="px-3 py-2 rounded-xl bg-[#1D1D1F] hover:bg-black text-white text-xs font-semibold transition-colors"
+                            >
+                              Registrar Pagamento
+                            </button>
+                          </div>
                         </div>
-                        <div className="text-left">
-                          <h3 className={`font-black text-lg ${isDiaUm ? 'text-gray-800' : 'text-gray-500'}`}>Quanto eu vendi nesse mês?</h3>
-                          <p className="text-sm text-gray-500 font-medium">
-                            {isDiaUm ? "Relatório mensal gerado! Clique para ver o fechamento do mês passado." : "Este relatório é gerado automaticamente e liberado apenas no dia 1º de cada mês."}
+                      ))}
+                    </div>
+                  )}
+                </section>
+              </div>
+            )}
+
+            {/* ABA 5: SIMULADOR DE TAXAS DE CARTÃO */}
+            {abaAtiva === 'taxas' && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                <section className="bg-white rounded-2xl border border-black/[0.08] p-5 space-y-4">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-xl bg-[#F5F5F7] flex items-center justify-center text-[#1D1D1F]">
+                      <Percent size={17} />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-bold text-[#1D1D1F]">Suas Taxas da Maquininha</h2>
+                      <p className="text-xs text-[#6E6E73]">Salvas automaticamente neste navegador</p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#1D1D1F] mb-1">Débito (%)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={taxasForm.debito}
+                        onChange={(e) => atualizarTaxa('debito', e.target.value)}
+                        className="w-full rounded-xl bg-[#F5F5F7] border border-black/[0.1] px-3 py-2.5 text-sm font-bold outline-none focus:bg-white focus:border-[#1D1D1F] tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#1D1D1F] mb-1">Crédito à vista (%)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={taxasForm.creditoVista}
+                        onChange={(e) => atualizarTaxa('creditoVista', e.target.value)}
+                        className="w-full rounded-xl bg-[#F5F5F7] border border-black/[0.1] px-3 py-2.5 text-sm font-bold outline-none focus:bg-white focus:border-[#1D1D1F] tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#1D1D1F] mb-1">Crédito parcelado (%)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={taxasForm.creditoParcelado}
+                        onChange={(e) => atualizarTaxa('creditoParcelado', e.target.value)}
+                        className="w-full rounded-xl bg-[#F5F5F7] border border-black/[0.1] px-3 py-2.5 text-sm font-bold outline-none focus:bg-white focus:border-[#1D1D1F] tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#1D1D1F] mb-1">% Crédito parcelado</label>
+                      <input
+                        type="number"
+                        step="1"
+                        min="0"
+                        max="100"
+                        value={taxasForm.pctParcelado}
+                        onChange={(e) => atualizarTaxa('pctParcelado', e.target.value)}
+                        className="w-full rounded-xl bg-[#F5F5F7] border border-black/[0.1] px-3 py-2.5 text-sm font-bold outline-none focus:bg-white focus:border-[#1D1D1F] tabular-nums"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl bg-[#F5F5F7] border border-black/[0.06] p-4 space-y-2 text-xs">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">
+                      Impacto sobre o Faturamento Real ({periodo.label})
+                    </p>
+                    <div className="flex justify-between">
+                      <span>Vendas brutas em Cartão (Débito + Crédito)</span>
+                      <strong className="tabular-nums">{formatBRL(impactoCartaoPeriodo.totalBruto, ocultarValores)}</strong>
+                    </div>
+                    <div className="flex justify-between text-rose-700">
+                      <span>Taxas estimadas descontadas</span>
+                      <strong className="tabular-nums">- {formatBRL(impactoCartaoPeriodo.totalTaxas, ocultarValores)}</strong>
+                    </div>
+                    <div className="flex justify-between pt-2 border-t border-black/[0.08] text-sm font-extrabold text-emerald-700">
+                      <span>Líquido real estimado</span>
+                      <span className="tabular-nums">{formatBRL(impactoCartaoPeriodo.liquidoTotal, ocultarValores)}</span>
+                    </div>
+                  </div>
+                </section>
+
+                <section className="bg-white rounded-2xl border border-black/[0.08] p-5 space-y-4">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-xl bg-[#F5F5F7] flex items-center justify-center text-[#1D1D1F]">
+                      <CreditCard size={17} />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-bold text-[#1D1D1F]">Simulador de Valor Avulso</h2>
+                      <p className="text-xs text-[#6E6E73]">Compare quanto cai na conta antes de cobrar no balcão</p>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#1D1D1F] mb-1">Valor da venda (R$)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={valorSimulacao}
+                      onChange={(e) => setValorSimulacao(e.target.value)}
+                      className="w-full rounded-xl bg-[#F5F5F7] border border-black/[0.1] px-3.5 py-3 text-lg font-extrabold outline-none focus:bg-white focus:border-[#1D1D1F] tabular-nums"
+                    />
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {[
+                      { titulo: 'Cartão de Débito', info: simulacaoAvulsa.debito },
+                      { titulo: 'Crédito à vista', info: simulacaoAvulsa.creditoVista },
+                      { titulo: 'Crédito parcelado', info: simulacaoAvulsa.creditoParcelado },
+                    ].map((linha) => (
+                      <div
+                        key={linha.titulo}
+                        className="rounded-xl border border-black/[0.08] p-3.5 flex items-center justify-between gap-2"
+                      >
+                        <div>
+                          <p className="text-xs font-bold text-[#1D1D1F]">{linha.titulo}</p>
+                          <p className="text-[11px] text-[#6E6E73] tabular-nums">
+                            Taxa {linha.info.taxaPct.toFixed(2)}% (- {formatBRL(linha.info.taxaValor, ocultarValores)})
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="text-[10px] uppercase font-bold text-[#6E6E73]">Líquido</p>
+                          <p className="text-base font-extrabold text-emerald-700 tabular-nums">
+                            {formatBRL(linha.info.liquido, ocultarValores)}
                           </p>
                         </div>
                       </div>
-                      <ChevronRight className={`${isDiaUm ? 'text-gray-300 group-hover:text-green-500' : 'text-gray-300'} transition-colors`} size={24} />
+                    ))}
+                  </div>
+                </section>
+              </div>
+            )}
+
+            {/* ABA 6: EXTRATOS COMPLETOS DE CAIXA */}
+            {abaAtiva === 'extratos' && (
+              <section className="bg-white rounded-2xl border border-black/[0.08] p-5 space-y-4">
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <div className="relative flex-1">
+                    <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#6E6E73]" />
+                    <input
+                      type="text"
+                      value={filtroOperador}
+                      onChange={(e) => setFiltroOperador(e.target.value)}
+                      placeholder="Filtrar por operador..."
+                      className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#F5F5F7] border border-black/[0.08] text-xs font-medium outline-none focus:bg-white focus:border-[#1D1D1F]"
+                    />
+                  </div>
+                  <select
+                    value={filtroStatusCaixa}
+                    onChange={(e) => setFiltroStatusCaixa(e.target.value)}
+                    className="rounded-xl bg-[#F5F5F7] border border-black/[0.08] px-3 py-2.5 text-xs font-semibold text-[#1D1D1F] outline-none"
+                  >
+                    <option value="todos">Todos os status</option>
+                    <option value="aberto">Somente abertos</option>
+                    <option value="fechado">Somente fechados</option>
+                  </select>
+                  <div className="relative">
+                    <Filter size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#6E6E73]" />
+                    <input
+                      type="date"
+                      value={filtroDataCaixa}
+                      onChange={(e) => setFiltroDataCaixa(e.target.value)}
+                      className="pl-8 pr-3 py-2.5 rounded-xl bg-[#F5F5F7] border border-black/[0.08] text-xs font-semibold outline-none focus:bg-white focus:border-[#1D1D1F]"
+                    />
+                  </div>
+                  {(filtroOperador || filtroStatusCaixa !== 'todos' || filtroDataCaixa) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFiltroOperador('')
+                        setFiltroStatusCaixa('todos')
+                        setFiltroDataCaixa('')
+                      }}
+                      className="px-3 py-2 rounded-xl bg-rose-50 text-rose-700 text-xs font-semibold hover:bg-rose-100"
+                    >
+                      Limpar
                     </button>
-
-                    {/* Botão: Extrato de Caixas Fechados */}
-                    <button onClick={() => setView('extratos')} className="w-full bg-white p-5 rounded-2xl shadow-sm border border-gray-200 hover:border-gray-400 hover:shadow-md transition-all flex items-center justify-between group active:scale-[0.99]">
-                      <div className="flex items-center gap-4">
-                        <div className="bg-gray-100 text-gray-600 p-4 rounded-xl shadow-inner group-hover:scale-110 transition-transform"><ArchiveBoxIcon /></div>
-                        <div className="text-left">
-                          <h3 className="font-black text-gray-800 text-lg">Extrato de Caixas Fechados</h3>
-                          <p className="text-sm text-gray-500 font-medium">Pesquise e visualize o histórico de caixas anteriores.</p>
-                        </div>
-                      </div>
-                      <ChevronRight className="text-gray-300 group-hover:text-gray-600 transition-colors" size={24} />
-                    </button>
-                  </section>
-                </>
-              )}
-            </motion.div>
-          )}
-
-          {/* VIEW 2: ESTOQUE */}
-          {view === 'estoque' && (
-            <motion.div key="estoque" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} className="space-y-6">
-              <header className="flex items-center gap-4 mb-8 border-b border-gray-200 pb-4">
-                <button onClick={() => setView('main')} className="bg-white p-2 rounded-xl shadow-sm hover:bg-gray-50 text-gray-600"><ArrowLeft size={24}/></button>
-                <div>
-                  <h1 className="text-2xl font-black text-gray-800">Capital em Estoque</h1>
-                  <p className="text-gray-500 text-sm">Cálculo em tempo real baseado nos produtos ativos.</p>
+                  )}
                 </div>
-              </header>
 
-              {carregandoRelatorio ? (
-                 <div className="text-center py-20 text-gray-400 font-bold animate-pulse flex flex-col items-center gap-2"><Package size={40}/> Calculando inventário...</div>
-              ) : dadosEstoque && (
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                  <div className="bg-white p-8 rounded-3xl shadow-sm border border-gray-200 text-center">
-                    <p className="text-sm font-bold text-gray-400 uppercase tracking-widest mb-2">Valor de Custo (Imobilizado)</p>
-                    <p className="text-4xl font-black text-red-500">R$ {dadosEstoque.custo.toFixed(2)}</p>
-                    <p className="text-xs text-gray-400 mt-4">Quanto você pagou por tudo que está na loja.</p>
+                {sessoesFiltradas.length === 0 ? (
+                  <p className="text-center text-xs text-[#86868B] py-12">
+                    Nenhuma sessão de caixa encontrada com esses filtros.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {sessoesFiltradas.map((caixa) => {
+                      const aberto = caixa.status === 'aberto'
+                      return (
+                        <button
+                          key={caixa.id}
+                          type="button"
+                          onClick={() => void abrirDetalhesCaixa(caixa)}
+                          className="rounded-2xl border border-black/[0.08] bg-[#FAFAFA] hover:bg-white hover:border-black/25 p-4 text-left transition-colors space-y-3"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-sm text-[#1D1D1F] truncate">{caixa.operador}</span>
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                                aberto
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  : 'bg-white text-[#6E6E73] border border-black/[0.08]'
+                              }`}
+                            >
+                              {aberto ? <Unlock size={10} /> : <Lock size={10} />}
+                              {aberto ? 'Aberto' : 'Fechado'}
+                            </span>
+                          </div>
+
+                          <div className="space-y-1 text-xs text-[#6E6E73]">
+                            <div className="flex justify-between">
+                              <span>Abertura</span>
+                              <span className="font-medium text-[#1D1D1F]">
+                                {new Date(caixa.aberto_em).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
+                              </span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span>Fechamento</span>
+                              <span className="font-medium text-[#1D1D1F]">
+                                {caixa.fechado_em
+                                  ? new Date(caixa.fechado_em).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+                                  : 'Em operação'}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="pt-2 border-t border-black/[0.06] flex items-center justify-between text-xs font-bold text-[#1D1D1F]">
+                            <span className="inline-flex items-center gap-1.5">
+                              <Wallet size={14} className="text-[#6E6E73]" /> Ver extrato completo
+                            </span>
+                          </div>
+                        </button>
+                      )
+                    })}
                   </div>
-                  <div className="bg-white p-8 rounded-3xl shadow-sm border border-gray-200 text-center">
-                    <p className="text-sm font-bold text-gray-400 uppercase tracking-widest mb-2">Valor Bruto de Venda</p>
-                    <p className="text-4xl font-black text-blue-600">R$ {dadosEstoque.venda.toFixed(2)}</p>
-                    <p className="text-xs text-gray-400 mt-4">Se vender todo o estoque hoje, este é o faturamento.</p>
-                  </div>
-                  <div className="bg-gradient-to-br from-green-500 to-green-600 p-8 rounded-3xl shadow-xl text-center text-white transform md:-translate-y-4">
-                    <p className="text-sm font-bold text-green-100 uppercase tracking-widest mb-2">Lucro Presumido Geral</p>
-                    <p className="text-4xl font-black">R$ {dadosEstoque.lucro.toFixed(2)}</p>
-                    <p className="text-xs text-green-200 mt-4">A diferença limpa entre a venda e o custo.</p>
-                  </div>
+                )}
+              </section>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* DRAWER DO ASSISTENTE FINANCEIRO BENTO */}
+      <BentoFinanceiroDrawer
+        aberto={bentoAberto}
+        onFechar={() => setBentoAberto(false)}
+        periodoInicio={periodo.inicioIso}
+        periodoFim={periodo.fimIso}
+        periodoLabel={periodo.label}
+        taxasCartao={taxasNumericas}
+      />
+
+      {/* MODAL DE PAGAMENTO RÁPIDO DO DEVEDOR */}
+      {devedorPagamentoModal && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs">
+          <form
+            onSubmit={registrarPagamentoDevedor}
+            className="bg-white rounded-2xl border border-black/[0.1] shadow-2xl w-full max-w-md overflow-hidden"
+          >
+            <header className="px-5 py-4 border-b border-black/[0.08] flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-[#1D1D1F]">Registrar Pagamento</h3>
+                <p className="text-xs text-[#6E6E73]">
+                  {devedorPagamentoModal.nome} • Saldo: {formatBRL(devedorPagamentoModal.saldoDevido, ocultarValores)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDevedorPagamentoModal(null)}
+                className="p-1.5 text-[#6E6E73] hover:text-[#1D1D1F]"
+              >
+                <X size={18} />
+              </button>
+            </header>
+
+            <div className="p-5 space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-[#1D1D1F] mb-1">Valor recebido (R$)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  max={devedorPagamentoModal.saldoDevido}
+                  required
+                  value={pagamentoFiadoForm.valor}
+                  onChange={(e) => setPagamentoFiadoForm((p) => ({ ...p, valor: e.target.value }))}
+                  className="w-full rounded-xl bg-[#F5F5F7] border border-black/[0.1] px-3.5 py-2.5 text-base font-bold outline-none focus:bg-white focus:border-[#1D1D1F] tabular-nums"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#1D1D1F] mb-1">Forma de pagamento</label>
+                <select
+                  value={pagamentoFiadoForm.metodo}
+                  onChange={(e) => setPagamentoFiadoForm((p) => ({ ...p, metodo: e.target.value }))}
+                  className="w-full rounded-xl bg-[#F5F5F7] border border-black/[0.1] px-3 py-2.5 text-xs font-semibold outline-none focus:bg-white focus:border-[#1D1D1F]"
+                >
+                  <option value="pix">Pix</option>
+                  <option value="dinheiro">Dinheiro</option>
+                  <option value="credito">Cartão de Crédito</option>
+                  <option value="debito">Cartão de Débito</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#1D1D1F] mb-1">Observação (opcional)</label>
+                <input
+                  type="text"
+                  value={pagamentoFiadoForm.observacao}
+                  onChange={(e) => setPagamentoFiadoForm((p) => ({ ...p, observacao: e.target.value }))}
+                  placeholder="Ex.: Abatimento no balcão"
+                  className="w-full rounded-xl bg-[#F5F5F7] border border-black/[0.1] px-3.5 py-2.5 text-xs outline-none focus:bg-white focus:border-[#1D1D1F]"
+                />
+              </div>
+            </div>
+
+            <footer className="px-5 py-3.5 bg-[#FAFAFA] border-t border-black/[0.08] flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={salvandoPagamentoFiado}
+                onClick={() => setDevedorPagamentoModal(null)}
+                className="px-4 py-2 rounded-xl border border-black/[0.1] bg-white text-xs font-semibold text-[#6E6E73]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={salvandoPagamentoFiado}
+                className="px-5 py-2 rounded-xl bg-[#1D1D1F] hover:bg-black text-white text-xs font-bold disabled:opacity-50"
+              >
+                {salvandoPagamentoFiado ? 'Registrando...' : 'Confirmar Pagamento'}
+              </button>
+            </footer>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL GLOBAL: RAIO-X / EXTRATO COMPLETO DO CAIXA */}
+      {caixaSelecionado && (
+        <div className="fixed inset-0 z-[95] flex items-center justify-center p-4">
+          <div
+            onClick={() => setCaixaSelecionado(null)}
+            className="absolute inset-0 bg-black/55 backdrop-blur-xs"
+          />
+
+          <div className="relative bg-white w-full max-w-2xl max-h-[90vh] rounded-2xl border border-black/[0.1] shadow-2xl overflow-hidden flex flex-col">
+            <header className="bg-[#FAFAFA] border-b border-black/[0.08] px-6 py-4 flex justify-between items-center">
+              <div>
+                <h2 className="text-lg font-bold text-[#1D1D1F]">Extrato Completo do Caixa</h2>
+                <p className="text-xs text-[#6E6E73] mt-0.5">
+                  Operador: <strong className="text-[#1D1D1F]">{caixaSelecionado.operador}</strong> • Abertura{' '}
+                  {new Date(caixaSelecionado.aberto_em).toLocaleString('pt-BR')}
+                  {caixaSelecionado.fechado_em
+                    ? ` • Fechamento ${new Date(caixaSelecionado.fechado_em).toLocaleString('pt-BR')}`
+                    : ' • Sessão em aberto'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCaixaSelecionado(null)}
+                className="p-2 rounded-xl border border-black/[0.08] bg-white text-[#6E6E73] hover:text-[#1D1D1F]"
+              >
+                <X size={18} />
+              </button>
+            </header>
+
+            <div className="flex-1 overflow-y-auto p-6 bg-[#F5F5F7] space-y-5">
+              {carregandoDetalhes ? (
+                <div className="py-16 text-center text-xs font-semibold text-[#6E6E73]">
+                  Carregando movimentações do caixa...
                 </div>
-              )}
-            </motion.div>
-          )}
-
-          {/* VIEW 3: RELATÓRIO MENSAL */}
-          {view === 'mensal' && (
-            <motion.div key="mensal" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} className="space-y-6">
-              <header className="flex items-center gap-4 mb-8 border-b border-gray-200 pb-4">
-                <button onClick={() => setView('main')} className="bg-white p-2 rounded-xl shadow-sm hover:bg-gray-50 text-gray-600"><ArrowLeft size={24}/></button>
-                <div>
-                  <h1 className="text-2xl font-black text-gray-800 capitalize">Fechamento: {dadosMensal?.mesNome}</h1>
-                  <p className="text-gray-500 text-sm">Resumo de tudo que foi vendido no mês passado.</p>
-                </div>
-              </header>
-
-              {carregandoRelatorio ? (
-                 <div className="text-center py-20 text-gray-400 font-bold animate-pulse flex flex-col items-center gap-2"><BarChart3 size={40}/> Gerando relatório...</div>
-              ) : dadosMensal && (
-                <div className="max-w-3xl mx-auto space-y-6">
-                  
-                  <div className="bg-white p-8 rounded-3xl shadow-sm border border-gray-200 text-center">
-                    <p className="text-sm font-bold text-gray-400 uppercase tracking-widest mb-2">Faturamento Bruto do Mês</p>
-                    <p className="text-5xl font-black text-gray-800">R$ {dadosMensal.totalFaturado.toFixed(2)}</p>
-                    <div className="mt-4 inline-flex items-center gap-2 bg-gray-50 text-gray-500 px-4 py-2 rounded-full text-sm font-bold border border-gray-200">
-                      <Receipt size={16}/> Total de {dadosMensal.qtdVendas} vendas registradas
+              ) : detalhesCaixa && (
+                <>
+                  <div className="bg-[#1D1D1F] rounded-2xl p-6 text-white space-y-5">
+                    <div className="flex items-center gap-2 text-white/60 text-[11px] font-bold uppercase tracking-wider">
+                      <TrendingUp size={15} /> Resumo Financeiro da Sessão
                     </div>
-                    {dadosMensal.totalDescontos > 0 && (
-                      <p className="mt-3 text-xs font-bold text-emerald-600">
-                        Descontos concedidos no mês: - R$ {dadosMensal.totalDescontos.toFixed(2)} (já abatidos do faturamento)
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                      <div>
+                        <p className="text-white/60 text-[10px] font-bold uppercase">Entradas Líq.</p>
+                        <p className="font-extrabold text-lg tabular-nums mt-0.5">
+                          {formatBRL(detalhesCaixa.resumo.faturamentoTotal, ocultarValores)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-white/60 text-[10px] font-bold uppercase">Custos</p>
+                        <p className="font-extrabold text-lg text-rose-300 tabular-nums mt-0.5">
+                          - {formatBRL(detalhesCaixa.resumo.custoTotal, ocultarValores)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-white/60 text-[10px] font-bold uppercase">Descontos</p>
+                        <p className="font-extrabold text-lg text-[#FFD60A] tabular-nums mt-0.5">
+                          - {formatBRL(detalhesCaixa.resumo.totalDescontos, ocultarValores)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-white/60 text-[10px] font-bold uppercase">Lucro Bruto</p>
+                        <p className="font-extrabold text-lg text-emerald-400 tabular-nums mt-0.5">
+                          {formatBRL(detalhesCaixa.resumo.lucroBruto, ocultarValores)}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-4 border-t border-white/10 text-center">
+                      <div className="bg-white/8 rounded-xl p-2.5">
+                        <p className="text-[10px] text-white/60 font-bold uppercase">Dinheiro</p>
+                        <p className="font-bold text-xs tabular-nums mt-1">
+                          {formatBRL(detalhesCaixa.resumo.totalDinheiro, ocultarValores)}
+                        </p>
+                      </div>
+                      <div className="bg-white/8 rounded-xl p-2.5">
+                        <p className="text-[10px] text-white/60 font-bold uppercase">Pix</p>
+                        <p className="font-bold text-xs tabular-nums mt-1">
+                          {formatBRL(detalhesCaixa.resumo.totalPix, ocultarValores)}
+                        </p>
+                      </div>
+                      <div className="bg-white/8 rounded-xl p-2.5">
+                        <p className="text-[10px] text-white/60 font-bold uppercase">Crédito</p>
+                        <p className="font-bold text-xs tabular-nums mt-1">
+                          {formatBRL(detalhesCaixa.resumo.totalCredito, ocultarValores)}
+                        </p>
+                      </div>
+                      <div className="bg-white/8 rounded-xl p-2.5">
+                        <p className="text-[10px] text-white/60 font-bold uppercase">Débito</p>
+                        <p className="font-bold text-xs tabular-nums mt-1">
+                          {formatBRL(detalhesCaixa.resumo.totalDebito, ocultarValores)}
+                        </p>
+                      </div>
+                      <div className="bg-amber-500/20 border border-amber-400/30 rounded-xl p-2.5">
+                        <p className="text-[10px] text-amber-200 font-bold uppercase">Fiado</p>
+                        <p className="font-bold text-xs text-amber-300 tabular-nums mt-1">
+                          {formatBRL(detalhesCaixa.resumo.totalFiado, ocultarValores)}
+                        </p>
+                      </div>
+                    </div>
+
+                    {detalhesCaixa.resumo.totalTrocos > 0 && (
+                      <p className="text-[11px] text-white/65 tabular-nums">
+                        Troco total devolvido em espécie nesta sessão: {formatBRL(detalhesCaixa.resumo.totalTrocos, ocultarValores)}
                       </p>
                     )}
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    <div className="bg-green-50 p-6 rounded-3xl border border-green-100 flex flex-col justify-center items-center text-center">
-                       <p className="text-xs font-bold text-green-600 uppercase tracking-widest mb-1 flex items-center gap-1"><Wallet size={14}/> Entrou no Caixa (Pagos)</p>
-                       <p className="text-3xl font-black text-green-700">R$ {dadosMensal.totalRecebido.toFixed(2)}</p>
-                       <p className="text-xs text-green-600/70 mt-2">Valor real gerado (Dinheiro, Pix, Cartões)</p>
-                    </div>
-                    
-                    <div className="bg-orange-50 p-6 rounded-3xl border border-orange-100 flex flex-col justify-center items-center text-center relative overflow-hidden">
-                       <div className="absolute top-0 w-full h-1 bg-orange-400"></div>
-                       <p className="text-xs font-bold text-orange-600 uppercase tracking-widest mb-1 flex items-center gap-1"><NotepadText size={14}/> Vendido na Ficha (Fiado)</p>
-                       <p className="text-3xl font-black text-orange-700">R$ {dadosMensal.totalFiado.toFixed(2)}</p>
-                       <p className="text-xs text-orange-600/70 mt-2">Valor pendente aguardando recebimento</p>
-                    </div>
-                  </div>
-
-                  <div className="bg-blue-50 border border-blue-100 p-4 rounded-2xl flex items-start gap-3 text-blue-700 text-sm font-medium">
-                     <AlertCircle size={20} className="shrink-0 mt-0.5" />
-                     <p>Este relatório é salvo automaticamente. O valor na Ficha representa compras que passaram pelo PDV marcadas como Fiado e devem ser cobradas posteriormente na aba respectiva.</p>
-                  </div>
-                </div>
-              )}
-            </motion.div>
-          )}
-
-          {/* VIEW 4: EXTRATOS DE CAIXA FECHADOS */}
-          {view === 'extratos' && (
-            <motion.div key="extratos" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} className="space-y-6">
-              <header className="flex items-center justify-between mb-6 border-b border-gray-200 pb-4">
-                <div className="flex items-center gap-4">
-                  <button onClick={() => setView('main')} className="bg-white p-2 rounded-xl shadow-sm hover:bg-gray-50 text-gray-600"><ArrowLeft size={24}/></button>
-                  <div>
-                    <h1 className="text-2xl font-black text-gray-800">Extratos Anteriores</h1>
-                    <p className="text-gray-500 text-sm">Pesquise por caixas já fechados no sistema.</p>
-                  </div>
-                </div>
-              </header>
-
-              {/* FILTROS */}
-              <div className="flex flex-col sm:flex-row gap-3 bg-white p-4 rounded-2xl shadow-sm border border-gray-200">
-                <div className="relative flex-1">
-                  <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
-                  <input 
-                    type="text" placeholder="Buscar por nome do operador..." 
-                    value={filtroOperador} onChange={(e) => setFiltroOperador(e.target.value)}
-                    className="w-full pl-11 pr-4 py-3 bg-gray-50 rounded-xl border border-gray-200 text-sm focus:border-blue-500 outline-none font-bold text-gray-700"
-                  />
-                </div>
-                <div className="relative w-full sm:w-48">
-                  <Filter className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
-                  <input 
-                    type="date" value={filtroData} onChange={(e) => setFiltroData(e.target.value)}
-                    className="w-full pl-11 pr-4 py-3 bg-gray-50 rounded-xl border border-gray-200 text-sm text-gray-700 focus:border-blue-500 outline-none font-bold uppercase"
-                  />
-                </div>
-                {(filtroOperador || filtroData) && (
-                  <button onClick={() => { setFiltroOperador(''); setFiltroData('') }} className="px-5 py-3 text-sm text-white bg-red-500 hover:bg-red-600 rounded-xl transition-colors font-bold shrink-0 shadow-sm">
-                    Limpar
-                  </button>
-                )}
-              </div>
-
-              {!filtroOperador && !filtroData && (
-                <p className="text-xs text-gray-400 font-bold bg-gray-200/50 w-fit px-4 py-2 rounded-full border border-gray-200">
-                  Por padrão, mostrando apenas caixas dos últimos 2 dias. Use os filtros acima para ver mais antigos.
-                </p>
-              )}
-
-              {caixasFechadosFiltrados.length === 0 ? (
-                <div className="bg-white border border-dashed border-gray-300 rounded-2xl p-8 text-center text-gray-400 text-sm font-bold shadow-sm">
-                  Nenhum caixa fechado encontrado.
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pb-20">
-                  {caixasFechadosFiltrados.map(caixa => <CaixaCard key={caixa.id} caixa={caixa} tipo="fechado" />)}
-                </div>
-              )}
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-
-      {/* ==========================================
-          MODAL GLOBAL: RAIO-X DO CAIXA SELECIONADO
-          ========================================== */}
-      <AnimatePresence>
-        {caixaSelecionado && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setCaixaSelecionado(null)} className="absolute inset-0 bg-black/60 backdrop-blur-sm" />
-
-            <motion.div initial={{ opacity: 0, scale: 0.95, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95, y: 20 }} className="relative bg-white w-full max-w-2xl max-h-[90vh] rounded-3xl shadow-2xl overflow-hidden flex flex-col">
-              
-              <header className="bg-gray-50 border-b border-gray-200 p-6 flex justify-between items-center">
-                <div>
-                  <h2 className="text-2xl font-black text-gray-800">Raio-X do Caixa</h2>
-                  <p className="text-sm text-gray-500 font-medium mt-1">Operador: <span className="font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded">{caixaSelecionado.operador}</span></p>
-                </div>
-                <button onClick={() => setCaixaSelecionado(null)} className="p-2 bg-white rounded-xl border border-gray-200 hover:bg-gray-100 text-gray-500 transition-colors shadow-sm"><X size={24} /></button>
-              </header>
-
-              <div className="flex-1 overflow-y-auto p-6 bg-[#F5F5F7]">
-                {carregandoDetalhes ? (
-                  <div className="flex flex-col items-center justify-center py-20 text-gray-400">
-                    <div className="animate-spin mb-4"><Wallet size={32} /></div>
-                    <p className="font-bold">Contando as moedas...</p>
-                  </div>
-                ) : detalhesCaixa && (
-                  <div className="space-y-6">
-                    
-                    {/* DRE DO CAIXA */}
-                    <div className="bg-[#1D1D1F] rounded-3xl p-8 text-white shadow-xl relative overflow-hidden">
-                      <div className="absolute top-0 right-0 w-32 h-32 bg-blue-500/10 rounded-full blur-3xl -mr-10 -mt-10"></div>
-                      
-                      <div className="flex items-center gap-2 text-gray-400 text-xs font-bold uppercase tracking-widest mb-6">
-                        <TrendingUp size={16} /> Resumo Financeiro da Sessão
-                      </div>
-                      
-                      <div className="grid grid-cols-2 md:grid-cols-4 gap-6 mb-8">
-                        <div>
-                          <p className="text-gray-400 text-xs font-bold mb-1 uppercase tracking-wider">Entradas</p>
-                          <p className="font-black text-xl">R$ {detalhesCaixa.resumo.faturamentoTotal.toFixed(2)}</p>
-                        </div>
-                        <div>
-                          <p className="text-gray-400 text-xs font-bold mb-1 uppercase tracking-wider">Custos</p>
-                          <p className="font-black text-xl text-red-400">- R$ {detalhesCaixa.resumo.custoTotal.toFixed(2)}</p>
-                        </div>
-                        <div className="col-span-2 bg-white/10 rounded-2xl p-4 border border-white/10 shadow-inner">
-                          <p className="text-gray-300 text-xs font-bold mb-1 uppercase tracking-wider">Lucro Bruto Caixa</p>
-                          <p className="font-black text-3xl text-green-400">R$ {detalhesCaixa.resumo.lucroBruto.toFixed(2)}</p>
-                          {detalhesCaixa.resumo.totalDescontos > 0 && (
-                            <p className="text-[11px] text-emerald-300 font-bold mt-2">
-                              Subtotal bruto: R$ {(detalhesCaixa.resumo.faturamentoTotal + detalhesCaixa.resumo.totalDescontos).toFixed(2)} • Descontos: - R$ {detalhesCaixa.resumo.totalDescontos.toFixed(2)}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-4 gap-3 pt-6 border-t border-white/10 text-center">
-                        <div className="bg-white/5 rounded-xl p-3">
-                          <p className="text-[10px] text-gray-400 font-bold uppercase tracking-wider mb-1">Dinheiro</p>
-                          <p className="font-black text-sm text-white">R$ {detalhesCaixa.resumo.totalDinheiro.toFixed(2)}</p>
-                        </div>
-                        <div className="bg-white/5 rounded-xl p-3">
-                          <p className="text-[10px] text-gray-400 font-bold uppercase tracking-wider mb-1">Pix</p>
-                          <p className="font-black text-sm text-white">R$ {detalhesCaixa.resumo.totalPix.toFixed(2)}</p>
-                        </div>
-                        <div className="bg-white/5 rounded-xl p-3">
-                          <p className="text-[10px] text-gray-400 font-bold uppercase tracking-wider mb-1">Cartões</p>
-                          <p className="font-black text-sm text-white">R$ {detalhesCaixa.resumo.totalCartao.toFixed(2)}</p>
-                        </div>
-                        <div className="bg-orange-500/20 border border-orange-500/30 rounded-xl p-3">
-                          <p className="text-[10px] text-orange-300 font-bold uppercase tracking-wider mb-1">Fiado</p>
-                          <p className="font-black text-sm text-orange-400">R$ {detalhesCaixa.resumo.totalFiado.toFixed(2)}</p>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* EXTRATO DE VENDAS DESSE CAIXA */}
-                    <div className="bg-white rounded-3xl p-6 border border-gray-200 shadow-sm">
-                      <h3 className="font-black text-gray-800 flex items-center gap-2 mb-4">
-                        <Receipt size={20} className="text-blue-500" /> Histórico de Vendas ({detalhesCaixa.resumo.qtdVendas})
+                  <div className="bg-white rounded-2xl p-5 border border-black/[0.08] space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-bold text-[#1D1D1F] flex items-center gap-2">
+                        <Receipt size={16} className="text-[#6E6E73]" />
+                        Vendas da Sessão ({detalhesCaixa.resumo.qtdVendas})
                       </h3>
-                      
-                      {detalhesCaixa.vendas.length === 0 ? (
-                        <p className="text-gray-400 text-sm font-bold text-center py-6 bg-gray-50 rounded-2xl">Nenhuma venda registrada.</p>
-                      ) : (
-                        <div className="space-y-4 max-h-[300px] overflow-y-auto pr-2 scrollbar-thin">
-                          {detalhesCaixa.vendas.map((venda) => (
-                            <div key={venda.id} className="bg-gray-50 border border-gray-100 rounded-2xl p-5">
-                              <div className="flex justify-between items-center mb-4">
-                                <span className="text-xs text-gray-500 font-bold bg-white border border-gray-200 px-3 py-1.5 rounded-lg shadow-sm">
-                                  {new Date(venda.criado_em).toLocaleTimeString('pt-BR')}
-                                </span>
-                                <div className="text-right">
-                                  <span className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">
-                                    {venda.metodo_pagamento === 'desconto' ? 'Desconto integral' : `Pago via ${venda.metodo_pagamento}`}
-                                  </span>
-                                  <span className="font-black text-lg text-gray-800">R$ {Number(venda.total).toFixed(2)}</span>
-                                  {Number(venda.desconto || 0) > 0 && (
-                                    <span className="text-[11px] font-bold text-emerald-600 block mt-0.5">
-                                      Subtotal R$ {(Number(venda.subtotal || 0) > 0 ? Number(venda.subtotal) : Number(venda.total) + Number(venda.desconto || 0)).toFixed(2)} • Desc. -R$ {Number(venda.desconto).toFixed(2)}
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-                              
-                              <div className="border-t border-dashed border-gray-300 pt-3 space-y-2">
-                                {venda.vendas_itens.map(item => (
-                                  <div key={item.id} className="flex justify-between text-sm text-gray-600 font-medium">
-                                    <span className="flex items-center gap-2 truncate">
-                                      <ShoppingBag size={14} className="text-blue-400 shrink-0" />
-                                      {item.quantidade}x {item.nome}
-                                    </span>
-                                    <span className="shrink-0 text-gray-400 text-xs font-bold bg-white px-2 py-0.5 rounded border border-gray-100">
-                                      Custo R$ {Number(item.preco_custo).toFixed(2)}
-                                    </span>
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[#6E6E73]">
+                        <DollarSign size={12} /> Valores líquidos de desconto
+                      </span>
                     </div>
 
+                    {detalhesCaixa.vendas.length === 0 ? (
+                      <p className="text-center text-xs text-[#86868B] py-6">Nenhuma venda registrada nesta sessão.</p>
+                    ) : (
+                      <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
+                        {detalhesCaixa.vendas.map((venda) => (
+                          <div key={venda.id} className="rounded-xl bg-[#F5F5F7] border border-black/[0.06] p-3.5 space-y-2">
+                            <div className="flex justify-between items-center text-xs">
+                              <span className="font-semibold text-[#6E6E73]">
+                                {new Date(venda.criado_em).toLocaleTimeString('pt-BR')} • {venda.metodo_pagamento}
+                              </span>
+                              <span className="font-extrabold text-[#1D1D1F] tabular-nums">
+                                {formatBRL(venda.total, ocultarValores)}
+                              </span>
+                            </div>
+                            {Number(venda.desconto || 0) > 0 && (
+                              <p className="text-[11px] font-semibold text-emerald-700 tabular-nums">
+                                Desconto aplicado: - {formatBRL(venda.desconto, ocultarValores)}
+                              </p>
+                            )}
+                            <div className="border-t border-black/[0.06] pt-2 space-y-1">
+                              {(venda.vendas_itens || []).map((item) => (
+                                <div key={item.id} className="flex justify-between text-xs text-[#6E6E73]">
+                                  <span className="flex items-center gap-1.5 truncate">
+                                    <ShoppingBag size={12} className="shrink-0" />
+                                    {item.quantidade}x {item.nome}
+                                  </span>
+                                  <span className="tabular-nums shrink-0">
+                                    Custo: {formatBRL(item.preco_custo, ocultarValores)}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-    </div>
-  )
-}
 
-// Icone Helper
-function ArchiveBoxIcon() {
-  return (
-    <svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <rect width="20" height="8" x="2" y="3" rx="2" />
-      <path d="M4 11v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-9" />
-      <path d="M10 8h4" />
-    </svg>
+                  <div className="rounded-xl bg-white border border-black/[0.06] p-3.5 text-[11px] text-[#6E6E73] flex items-center gap-2">
+                    <NotepadText size={14} className="shrink-0" />
+                    <span>Este extrato consolida abertura, entradas por meio de pagamento, trocos, descontos e fechamento da sessão.</span>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
   )
 }

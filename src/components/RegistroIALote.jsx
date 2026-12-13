@@ -6,6 +6,7 @@ import { motion } from 'framer-motion'
 import { FileText, Trash2, CheckCircle, PackagePlus, Loader2, Sparkles, DollarSign, Hash, Layers, Barcode, Calendar } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
+import { BentoAvatar, BentoBadge } from './BentoIdentity'
 
 const apiKey = import.meta.env.VITE_GEMINI_API_KEY 
 const genAI = apiKey ? new GoogleGenerativeAI(apiKey) : null
@@ -306,11 +307,11 @@ export default function RegistroIALote({ onVoltar }) {
   if (carregando) {
     return (
       <div className="flex flex-col items-center justify-center py-20 px-4">
-        <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="bg-white p-8 rounded-3xl shadow-xl flex flex-col items-center max-w-xs w-full text-center">
-          <Sparkles size={40} className="text-blue-500 mb-6 animate-pulse" />
-          <Loader2 size={32} className="text-gray-200 animate-spin absolute" />
-          <h3 className="font-bold text-gray-800 text-lg mb-2 mt-4">Processando...</h3>
-          <p className="text-sm text-gray-500 font-medium animate-pulse">{statusIA}</p>
+        <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="bg-white p-8 rounded-3xl shadow-xl border border-[#F4D03F] flex flex-col items-center max-w-xs w-full text-center">
+          <BentoAvatar size="lg" className="mb-4" />
+          <Loader2 size={24} className="text-[#B88A00] animate-spin mb-2" />
+          <h3 className="font-bold text-[#1D1D1F] text-lg mb-1">Bento processando...</h3>
+          <p className="text-sm text-[#6E6E73] font-medium">{statusIA}</p>
         </motion.div>
       </div>
     )
@@ -343,6 +344,9 @@ export default function RegistroIALote({ onVoltar }) {
         <div className="bg-white rounded-3xl p-6 shadow-sm border border-gray-100 mb-6 text-center">
           <div className="w-16 h-16 bg-blue-50 rounded-2xl flex items-center justify-center text-blue-500 mx-auto mb-4 shadow-inner">
             <Layers size={32} />
+          </div>
+          <div className="flex justify-center mb-3">
+            <BentoBadge>Pede para o Bento</BentoBadge>
           </div>
           <h2 className="text-2xl font-bold text-gray-800 mb-2">Importar Nota / PDF</h2>
           <p className="text-gray-500 text-sm mb-6">
@@ -401,8 +405,11 @@ export default function RegistroIALote({ onVoltar }) {
                 ))}
               </div>
               
-              <button onClick={processarLoteIA} className="w-full mt-4 py-4 font-bold text-white bg-gradient-to-r from-blue-500 to-indigo-500 rounded-xl shadow-lg transition-transform active:scale-95 flex items-center justify-center gap-2">
-                <Sparkles size={20} /> Processar {filaFotos.length} Produtos
+              <button
+                onClick={processarLoteIA}
+                className="w-full mt-4 py-4 font-bold text-[#17140A] bg-[#FFD60A] hover:bg-[#F5CA00] border border-[#E6B800] rounded-xl shadow-sm transition-colors flex items-center justify-center gap-2"
+              >
+                <Sparkles size={18} /> Pede para o Bento processar ({filaFotos.length})
               </button>
             </div>
           ) : (

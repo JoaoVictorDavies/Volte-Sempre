@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom'
 import { useAuth } from '../context/useAuth'
 import { hasPermission } from '../constants/permissions'
 import BrandWordmark, { VolteText } from '../components/BrandWordmark'
+import { BentoAvatar, BentoBadge } from '../components/BentoIdentity'
 
 const BoxIcon = () => (
   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -65,12 +66,6 @@ const CalendarClockIcon = () => (
     <path d="M3 10h5" />
     <path d="M17.5 17.5 16 16.3V14" />
     <circle cx="16" cy="16" r="6" />
-  </svg>
-)
-
-const SparklesIcon = () => (
-  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-    <path d="m12 3-1.9 5.8a2 2 0 0 1-1.29 1.29L3 12l5.8 1.9a2 2 0 0 1 1.29 1.29L12 21l1.9-5.8a2 2 0 0 1 1.29-1.29L21 12l-5.8-1.9a2 2 0 0 1-1.29-1.29Z" />
   </svg>
 )
 
@@ -303,29 +298,27 @@ export default function AdminHome() {
               {podeAgenteIA && (
                 <Link
                   to="/registro-ia"
-                  className="group flex flex-col justify-between bg-[#1D1D1F] text-white border border-black rounded-3xl p-8 transition-all duration-300 ease-in-out hover:bg-black hover:scale-[1.02] hover:shadow-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#ffd60a]"
+                  className="group flex flex-col justify-between bg-[#1D1D1F] text-white border border-black rounded-3xl p-8 transition-all duration-300 ease-in-out hover:bg-black hover:scale-[1.02] hover:shadow-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD60A]"
                   style={{ boxShadow: '0 8px 28px rgba(0,0,0,0.16)' }}
-                  aria-label="Ir para Agente Volte AI"
+                  aria-label="Pede para o Bento"
                 >
                   <div>
-                    <div className="w-10 h-10 rounded-2xl bg-white/12 flex items-center justify-center text-[#ffd60a] mb-5">
-                      <SparklesIcon />
+                    <div className="flex items-center justify-between gap-3 mb-5">
+                      <BentoAvatar size="md" />
+                      <BentoBadge dark>Pede para o Bento</BentoBadge>
                     </div>
                     <h3
                       className="text-lg font-semibold text-white leading-snug"
                       style={{ letterSpacing: '-0.01em' }}
                     >
-                      Agente <VolteText variant="dark" /> AI
-                      <span className="ml-2 text-xs font-medium text-white/90 bg-white/12 px-2 py-0.5 rounded-full align-middle">
-                        Assistente
-                      </span>
+                      Bento — Assistente <VolteText variant="dark" />
                     </h3>
                     <p className="text-white/70 mt-2 text-sm leading-relaxed">
-                      Converse com o assistente para criar setores, marcas, cadastrar produtos por foto ou importar notas e PDFs.
+                      Converse com o Bento para criar setores e marcas, cadastre produtos por foto ou importe notas e PDFs.
                     </p>
                   </div>
-                  <div className="mt-6 flex items-center text-[#ffd60a] text-sm font-medium gap-1 transition-all duration-300 group-hover:gap-2">
-                    Acessar <ChevronRightIcon />
+                  <div className="mt-6 flex items-center text-[#FFD60A] text-sm font-bold gap-1 transition-all duration-300 group-hover:gap-2">
+                    Pede para o Bento <ChevronRightIcon />
                   </div>
                 </Link>
               )}

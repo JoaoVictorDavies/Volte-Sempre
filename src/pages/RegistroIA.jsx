@@ -9,6 +9,7 @@ import RegistroIALote from '../components/RegistroIALote'
 import CadastroPorFoto from '../components/CadastroPorFoto'
 import AgenteVolteActionCard from '../components/AgenteVolteActionCard'
 import { VolteText } from '../components/BrandWordmark'
+import { BentoAvatar, BentoBadge } from '../components/BentoIdentity'
 import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
 import { getDefaultHomeRoute } from '../constants/permissions'
@@ -342,13 +343,12 @@ export default function RegistroIA() {
               <ArrowLeft size={18} />
             </button>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2.5">
+                <BentoAvatar size="sm" />
                 <h1 className="text-xl sm:text-2xl font-bold text-[#1D1D1F] tracking-tight">
-                  Agente <VolteText variant="light" /> AI
+                  Bento · <VolteText variant="light" />
                 </h1>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white border border-black/[0.08] text-[#6E6E73]">
-                  <Sparkles size={11} /> Assistente
-                </span>
+                <BentoBadge>Pede para o Bento</BentoBadge>
               </div>
               <p className="text-xs text-[#6E6E73] mt-0.5">
                 {carregandoContexto
@@ -364,11 +364,11 @@ export default function RegistroIA() {
               onClick={() => setAbaAtiva('agente')}
               className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 ${
                 abaAtiva === 'agente'
-                  ? 'bg-white text-[#1D1D1F] shadow-sm'
+                  ? 'bg-[#FFD60A] text-[#17140A] shadow-sm font-bold'
                   : 'text-[#6E6E73] hover:text-[#1D1D1F]'
               }`}
             >
-              <Sparkles size={14} /> Agente <VolteText variant="light" /> AI
+              <Sparkles size={14} /> Pede para o Bento
             </button>
             <button
               type="button"
@@ -439,14 +439,12 @@ export default function RegistroIA() {
                   animate={{ opacity: 1, y: 0 }}
                   className="h-full flex flex-col justify-center items-center text-center max-w-lg mx-auto py-8"
                 >
-                  <div className="w-12 h-12 rounded-2xl bg-[#F5F5F7] border border-black/[0.06] flex items-center justify-center text-[#1D1D1F] mb-4">
-                    <Sparkles size={22} strokeWidth={1.6} />
-                  </div>
+                  <BentoAvatar size="lg" className="mb-4" />
                   <h2 className="text-lg sm:text-xl font-bold text-[#1D1D1F] tracking-tight">
-                    Como posso ajudar no catálogo hoje?
+                    Pede para o Bento
                   </h2>
                   <p className="text-sm text-[#6E6E73] mt-2 leading-relaxed">
-                    Peça para criar setores, vincular marcas ao setor certo, cadastrar um produto com estoque e validade ou ajustar um item específico.
+                    Peça para o Bento criar setores, vincular marcas ao setor certo, cadastrar um produto com estoque e validade ou ajustar um item específico.
                   </p>
 
                   <div className="flex flex-wrap justify-center gap-2 mt-6">
@@ -506,9 +504,9 @@ export default function RegistroIA() {
 
               {enviando && (
                 <div className="flex items-start">
-                  <div className="rounded-2xl px-4 py-3 bg-[#F5F5F7] border border-black/[0.04] text-xs font-medium text-[#6E6E73] flex items-center gap-2">
-                    <Loader2 size={14} className="animate-spin text-[#1D1D1F]" />
-                    <span>Analisando catálogo da loja...</span>
+                  <div className="rounded-2xl px-4 py-3 bg-[#FFF8D6] border border-[#F4D03F] text-xs font-semibold text-[#17140A] flex items-center gap-2">
+                    <Loader2 size={14} className="animate-spin text-[#17140A]" />
+                    <span>Bento está analisando o catálogo da loja...</span>
                   </div>
                 </div>
               )}
@@ -524,20 +522,20 @@ export default function RegistroIA() {
               }}
               className="p-4 border-t border-black/[0.06] bg-white"
             >
-              <div className="flex items-center gap-2 bg-[#F5F5F7] rounded-2xl p-1.5 pl-4 border border-black/[0.06] focus-within:border-black/25 focus-within:bg-white transition-all">
+              <div className="flex items-center gap-2 bg-[#F5F5F7] rounded-2xl p-1.5 pl-4 border border-black/[0.06] focus-within:border-[#E6B800] focus-within:bg-white transition-all">
                 <input
                   type="text"
                   value={entrada}
                   onChange={(e) => setEntrada(e.target.value)}
                   disabled={enviando}
-                  placeholder="Ex: Adicione a marca Volte Essências ou cadastre um produto..."
+                  placeholder="Pede para o Bento: ex. adicione a marca Volte Essências ou cadastre um produto..."
                   className="flex-1 bg-transparent text-sm text-[#1D1D1F] placeholder-[#86868B] outline-none py-2 disabled:opacity-60"
                 />
                 <button
                   type="submit"
                   disabled={enviando || !entrada.trim()}
-                  className="w-10 h-10 rounded-xl bg-[#1D1D1F] hover:bg-black text-white flex items-center justify-center transition-colors disabled:bg-gray-300 disabled:cursor-not-allowed shrink-0"
-                  aria-label="Enviar mensagem"
+                  className="w-10 h-10 rounded-xl bg-[#FFD60A] hover:bg-[#F5CA00] text-[#17140A] flex items-center justify-center transition-colors disabled:bg-gray-200 disabled:text-gray-400 disabled:cursor-not-allowed shrink-0"
+                  aria-label="Enviar mensagem para o Bento"
                 >
                   {enviando ? <Loader2 size={16} className="animate-spin" /> : <ArrowUp size={18} />}
                 </button>
