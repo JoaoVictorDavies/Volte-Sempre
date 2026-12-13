@@ -23,6 +23,7 @@ import { authorizedFetch } from '../services/apiAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
 import LeitorCamera from './LeitorCamera'
 import { BentoAvatar, BentoBadge } from './BentoIdentity'
+import BentoWorkingScene from './BentoWorkingScene'
 
 function normalizeText(value) {
   return String(value || '')
@@ -651,22 +652,13 @@ export default function CadastroPorFoto({
 
       {/* ETAPA 3: ANALISANDO COM IA */}
       {etapa === 'analisando' && (
-        <div className="bg-white rounded-3xl border border-black/[0.06] shadow-sm p-10 flex flex-col items-center justify-center text-center gap-4">
-          {fotoPreviewUrl && (
-            <img
-              src={fotoPreviewUrl}
-              alt="Foto capturada"
-              className="w-28 h-28 rounded-2xl object-cover border border-black/[0.08]"
-            />
-          )}
-          <div className="flex items-center gap-2.5 text-sm font-bold text-[#1D1D1F]">
-            <BentoAvatar size="xs" />
-            <Loader2 size={18} className="animate-spin text-[#B88A00]" />
-            <span>Bento está lendo a embalagem...</span>
-          </div>
-          <p className="text-xs text-[#6E6E73] max-w-sm">
-            Extraindo apenas as informações visíveis do rótulo sem inventar dados.
-          </p>
+        <div className="py-4">
+          <BentoWorkingScene
+            variant="foto"
+            layout="card"
+            previewUrl={fotoPreviewUrl}
+            subtitle="Extraindo apenas as informações visíveis do rótulo sem inventar dados."
+          />
         </div>
       )}
 

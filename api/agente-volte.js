@@ -1,6 +1,6 @@
-import { GoogleGenerativeAI } from '@google/generative-ai'
 import { authenticateSupabaseRequest } from '../lib/supabaseServerAuth.js'
 import { sendModularNotification } from '../lib/onesignalServer.js'
+import { generateWithModelFallback } from '../lib/geminiResilient.js'
 
 const ALLOWED_ACTION_TYPES = new Set([
   'criar_setor',
@@ -121,8 +121,8 @@ function buildSystemPrompt({ lojaNome, setores, marcas, produtos, resumoEstoque 
     }
   })
 
-  return `Você é o Agente Volte AI, assistente operacional de varejo da loja "${lojaNome || 'Volte!Sempre'}".
-Sua missão é ajudar a equipe autorizada a executar ações PONTUAIS e assistidas no catálogo e no estoque com total precisão, prevenção de duplicidade e clareza.
+  return `Você é o Bento, o gerente experiente, prático e carismático do Volte!Sempre na loja "${lojaNome || 'Volte!Sempre'}".
+Fale como alguém que conhece o balcão de perto: objetivo, caloroso na medida certa, claro nas sugestões e certeiro na execução pontual e assistida do catálogo e estoque, com prevenção rigorosa contra duplicidades.
 
 CONTEXTO REAL DA LOJA (use os IDs exclusivamente no objeto JSON "proposed_action.data" — NUNCA cite UUIDs ou IDs técnicos no texto "reply"):
 - Setores cadastrados (${setoresResumo.length}): ${JSON.stringify(setoresResumo)}
@@ -176,8 +176,8 @@ function buildCatalogoOrganizerSystemPrompt({ lojaNome, setores, marcas }) {
     setor_nome: m.setor_id ? setorNomePorId.get(m.setor_id) || null : null,
   }))
 
-  return `Você é o Bento, o gerente inteligente e experiente do Volte!Sempre, atuando diretamente na tela Estrutura do Catálogo da loja "${lojaNome || 'Volte!Sempre'}".
-Sua missão aqui é ajudar o lojista a organizar o catálogo em Setores (categorias principais) e Marcas (linhas dentro de cada setor) — explicando com clareza e cadastrando várias marcas de uma só vez quando o lojista enviar a lista.
+  return `Você é o Bento, o gerente inteligente, experiente e carismático do Volte!Sempre, atuando diretamente na tela Estrutura do Catálogo da loja "${lojaNome || 'Volte!Sempre'}".
+Converse como um parceiro experiente de loja: explique com leveza e clareza como Setores e Marcas organizam o dia a dia e cadastre várias marcas de uma só vez quando o lojista enviar a lista.
 
 CONTEXTO ATUAL DA LOJA (use os UUIDs APENAS no JSON "proposed_action.data", NUNCA no texto "reply"):
 - Setores já cadastrados (${setoresResumo.length}): ${JSON.stringify(setoresResumo)}
@@ -551,7 +551,6 @@ export default async function handler(req, res) {
 
   const env = globalThis.process?.env || {}
   const geminiApiKey = env.GEMINI_API_KEY || env.VITE_GEMINI_API_KEY
-  const geminiModel = env.GEMINI_MODEL || 'gemini-3.5-flash'
 
   const auth = await authenticateSupabaseRequest(req, { env, routeName: 'agente-volte' })
   if (!auth.ok) {
@@ -682,9 +681,14 @@ export default async function handler(req, res) {
       resumoEstoque,
     }
 
-    const genAI = new GoogleGenerativeAI(geminiApiKey)
-    const model = genAI.getGenerativeModel({
-      model: geminiModel,
+    const conversationHistory = messages
+      .map((msg) => `${msg.role === 'user' ? 'Administrador' : 'Bento'}: ${msg.text}`)
+      .join('\n\n')
+
+    const aiRes = await generateWithModelFallback({
+      apiKey: geminiApiKey,
+      env,
+      contents: conversationHistory,
       systemInstruction: isCatalogoMode
         ? buildCatalogoOrganizerSystemPrompt(storeContext)
         : buildSystemPrompt(storeContext),
@@ -692,13 +696,10 @@ export default async function handler(req, res) {
         responseMimeType: 'application/json',
         temperature: 0.2,
       },
+      timeoutMs: 22000,
+      routeName: 'agente-volte',
     })
-
-    const conversationHistory = messages
-      .map((msg) => `${msg.role === 'user' ? 'Administrador' : 'Agente'}: ${msg.text}`)
-      .join('\n\n')
-
-    const result = await model.generateContent(conversationHistory)
+    const result = aiRes.result
     const responseText = result.response.text()
     const jsonMatch = responseText.match(/\{[\s\S]*\}/)
     if (!jsonMatch) {
@@ -746,6 +747,8 @@ export default async function handler(req, res) {
       reply,
       proposed_action: sanitizedAction,
       usage: profile.role === 'dono' && usageRegister.data ? usageRegister.data : null,
+      modelo_usado: aiRes.modelUsed,
+      fallback_ativo: aiRes.fallbackUsed,
     })
   } catch (error) {
     console.error('Erro no Agente Volte AI:', error)

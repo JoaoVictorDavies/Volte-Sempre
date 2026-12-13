@@ -1,5 +1,5 @@
-import { GoogleGenerativeAI } from '@google/generative-ai'
 import { authenticateSupabaseRequest } from '../lib/supabaseServerAuth.js'
+import { generateWithModelFallback } from '../lib/geminiResilient.js'
 
 function normalizeText(value) {
   return String(value || '')
@@ -44,60 +44,33 @@ function cleanString(value, maxLen = 180) {
   return value.trim().slice(0, maxLen)
 }
 
-function buildPrompt({ setores, marcas, codigoBarras }) {
+function buildPrompt({ setores, marcas, codigoBarras, isPdf = false }) {
   const setoresLista = setores.map((s) => s.nome).filter(Boolean)
   const marcasLista = marcas.map((m) => m.nome).filter(Boolean)
 
-  return `Você é um analista de catálogo de varejo/perfumaria/cosméticos.
-Analise a foto da embalagem do produto enviada pelo lojista.
+  return `Você é o Bento, analista experiente de catálogo do Volte!Sempre.
+Analise ${isPdf ? 'este documento PDF/nota de produto' : 'a foto da embalagem do produto'} enviada pelo lojista.
 ${codigoBarras ? `Código de barras bipado pelo operador: ${codigoBarras}` : 'Nenhum código de barras foi informado.'}
 
 Setores já cadastrados nesta loja: ${setoresLista.length > 0 ? setoresLista.join(', ') : '(nenhum ainda)'}
 Marcas já cadastradas nesta loja: ${marcasLista.length > 0 ? marcasLista.join(', ') : '(nenhuma ainda)'}
 
 REGRAS RÍGIDAS DE EXTRAÇÃO:
-1. Extraia APENAS informações que estejam claramente visíveis na imagem da embalagem/rótulo.
-2. NUNCA invente, adivinhe ou suponha dados não visíveis. Se um campo não estiver legível na imagem, retorne "".
+1. Extraia APENAS informações que estejam claramente visíveis ${isPdf ? 'no documento/nota' : 'na imagem da embalagem/rótulo'}.
+2. NUNCA invente, adivinhe ou suponha dados não visíveis. Se um campo não estiver legível, retorne "".
 3. Para "setor", prefira escolher o nome exato de um dos setores já cadastrados na loja se houver compatibilidade clara; se não houver compatibilidade, sugira o nome mais coerente (ex: "Perfumaria", "Cosméticos", "Cuidados Pessoais", "Maquiagem", "Suplementos", "Alimentos", "Bebidas", "Limpeza", etc.) ou "" se não for possível identificar o tipo de produto.
-4. Para "marca", prefira o nome exato da marca já cadastrada na loja se corresponder ao rótulo visível; se for uma marca nova visível no rótulo, retorne o nome dela; se nenhuma marca estiver legível, retorne "".
-5. Para "data_validade", retorne no formato YYYY-MM-DD somente se a validade estiver claramente legível na embalagem; caso contrário retorne "".
+4. Para "marca", prefira o nome exato da marca já cadastrada na loja se corresponder ao visível; se for uma marca nova legível, retorne o nome dela; se nenhuma marca estiver legível, retorne "".
+5. Para "data_validade", retorne no formato YYYY-MM-DD somente se a validade estiver claramente legível; caso contrário retorne "".
 
 Retorne EXCLUSIVAMENTE um objeto JSON válido com estas exatas 6 chaves:
 {
   "nome": "Nome completo visível do produto (ex: Colônia Volte Essências 100ml), ou string vazia se ilegível",
-  "marca": "Marca visível na embalagem, ou string vazia se ilegível",
+  "marca": "Marca visível, ou string vazia se ilegível",
   "setor": "Setor correspondente da loja ou sugerido, ou string vazia se incerto",
   "volume_peso": "Conteúdo líquido visível (ex: 100ml, 200g, 60 cápsulas), ou string vazia",
   "caracteristicas": "Breve observação útil visível (ex: Desodorante Colônia, Hidratante Corporal, Sem Açúcar), ou string vazia",
   "data_validade": "YYYY-MM-DD se visível e legível, ou string vazia"
 }`
-}
-
-async function gerarComFallback(genAI, primaryModel, parts) {
-  try {
-    const model = genAI.getGenerativeModel({
-      model: primaryModel,
-      generationConfig: {
-        responseMimeType: 'application/json',
-        temperature: 0.1,
-      },
-    })
-    return await model.generateContent(parts)
-  } catch (err) {
-    const msg = String(err?.message || '')
-    const isModelMissing = /not found|404|unsupported/i.test(msg)
-    if (isModelMissing && primaryModel !== 'gemini-2.5-flash') {
-      const fallbackModel = genAI.getGenerativeModel({
-        model: 'gemini-2.5-flash',
-        generationConfig: {
-          responseMimeType: 'application/json',
-          temperature: 0.1,
-        },
-      })
-      return await fallbackModel.generateContent(parts)
-    }
-    throw err
-  }
 }
 
 export default async function handler(req, res) {
@@ -107,7 +80,6 @@ export default async function handler(req, res) {
 
   const env = globalThis.process?.env || {}
   const geminiApiKey = env.GEMINI_API_KEY || env.VITE_GEMINI_API_KEY
-  const geminiModel = env.GEMINI_MODEL || 'gemini-3.5-flash'
 
   const auth = await authenticateSupabaseRequest(req, { env, routeName: 'analisar-produto' })
   if (!auth.ok) {
@@ -124,13 +96,14 @@ export default async function handler(req, res) {
   if (!imageBase64 || typeof imageBase64 !== 'string') {
     return res.status(400).json({ error: 'Nenhuma imagem enviada para análise.' })
   }
-  if (imageBase64.length > 14_000_000) {
-    return res.status(413).json({ error: 'A imagem enviada é muito grande. Tente aproximar e fotografar novamente.' })
+  if (imageBase64.length > 20_000_000) {
+    return res.status(413).json({ error: 'O arquivo enviado é muito grande. Tente enviar um arquivo menor.' })
   }
 
-  const safeMimeType = typeof mimeType === 'string' && mimeType.startsWith('image/')
-    ? mimeType
-    : 'image/jpeg'
+  const isPdf = mimeType === 'application/pdf'
+  const safeMimeType = isPdf
+    ? 'application/pdf'
+    : (typeof mimeType === 'string' && mimeType.startsWith('image/') ? mimeType : 'image/jpeg')
 
   const supabase = auth.supabaseUser
   const authData = { user: auth.user }
@@ -189,11 +162,11 @@ export default async function handler(req, res) {
     const setores = resSetores.data || []
     const marcas = resMarcas.data || []
 
-    const genAI = new GoogleGenerativeAI(geminiApiKey)
     const prompt = buildPrompt({
       setores,
       marcas,
       codigoBarras: cleanString(codigoBarras, 64),
+      isPdf,
     })
 
     const imagePart = {
@@ -203,7 +176,18 @@ export default async function handler(req, res) {
       },
     }
 
-    const result = await gerarComFallback(genAI, geminiModel, [prompt, imagePart])
+    const aiRes = await generateWithModelFallback({
+      apiKey: geminiApiKey,
+      env,
+      contents: [prompt, imagePart],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        temperature: 0.1,
+      },
+      timeoutMs: 25000,
+      routeName: 'analisar-produto',
+    })
+    const result = aiRes.result
     const responseText = result.response.text()
     const jsonMatch = responseText.match(/\{[\s\S]*\}/)
     if (!jsonMatch) {
@@ -260,6 +244,8 @@ export default async function handler(req, res) {
       data_validade: dataValidade,
       setor_id_sugerido: resolvedSetorId,
       marca_id_sugerida: marcaMatch?.id || null,
+      modelo_usado: aiRes.modelUsed,
+      fallback_ativo: aiRes.fallbackUsed,
     })
   } catch (error) {
     console.error('Erro na análise visual de produto:', error)

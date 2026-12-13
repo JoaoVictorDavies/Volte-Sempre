@@ -5,6 +5,7 @@ import { supabase } from '../services/supabase'
 import { dispararNotificacao } from '../services/notificacoes'
 import { useAuth } from '../context/useAuth'
 import { BentoAvatar, BentoBadge } from './BentoIdentity'
+import BentoWorkingScene from './BentoWorkingScene'
 
 function normalizeKey(value) {
   return String(value || '')
@@ -456,10 +457,7 @@ export default function BentoCatalogoAssistant({
 
           {enviando && (
             <div className="flex justify-start">
-              <div className="inline-flex items-center gap-2 rounded-2xl border border-black/[0.08] bg-white px-4 py-3 text-xs font-semibold text-[#6E6E73]">
-                <Loader2 size={14} className="animate-spin text-[#9B7413]" />
-                Bento está analisando suas marcas e setores...
-              </div>
+              <BentoWorkingScene variant="catalogo" layout="compact" />
             </div>
           )}
 

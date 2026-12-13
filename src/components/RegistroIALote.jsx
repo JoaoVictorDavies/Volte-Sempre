@@ -1,16 +1,14 @@
 import { useState, useRef, useEffect } from 'react'
 import { supabase } from '../services/supabase'
-import { GoogleGenerativeAI } from '@google/generative-ai'
 import imageCompression from 'browser-image-compression'
 import { motion } from 'framer-motion'
-import { FileText, Trash2, CheckCircle, PackagePlus, Loader2, Sparkles, DollarSign, Hash, Layers, Barcode, Calendar } from 'lucide-react'
+import { FileText, Trash2, CheckCircle, PackagePlus, Sparkles, DollarSign, Hash, Layers, Barcode, Calendar } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
-import { BentoAvatar, BentoBadge } from './BentoIdentity'
+import { authorizedFetch } from '../services/apiAuth'
+import { BentoBadge } from './BentoIdentity'
+import BentoWorkingScene from './BentoWorkingScene'
 import { dispararNotificacao } from '../services/notificacoes'
-
-const apiKey = import.meta.env.VITE_GEMINI_API_KEY 
-const genAI = apiKey ? new GoogleGenerativeAI(apiKey) : null
 
 const parseNumber = (value) => {
   if (!value) return 0
@@ -140,89 +138,109 @@ export default function RegistroIALote({ onVoltar }) {
     setFilaFotos(prev => prev.filter(foto => foto.id !== idParaRemover))
   }
 
-  // === PASSO 2: PROCESSAR LOTE NA I.A. ===
+  // === PASSO 2: PROCESSAR LOTE NA I.A. (Backend Seguro + Fallback Multi-Modelo) ===
   const processarLoteIA = async () => {
     if (filaFotos.length === 0) return
-    if (!apiKey) {
-      alert("Chave VITE_GEMINI_API_KEY não encontrada.")
-      return
-    }
 
     setCarregando(true)
-    const resultadosProcessados = []
+    const resultadosOrdenados = new Array(filaFotos.length)
+    let processadosCount = 0
 
-    try {
-      const model = genAI.getGenerativeModel({ model: "gemini-3.5-flash" })
+    const analisarArquivo = async (fotoAtual, index) => {
+      setStatusIA(`Bento analisando arquivo ${Math.min(filaFotos.length, processadosCount + 1)} de ${filaFotos.length}...`)
 
-      for (let i = 0; i < filaFotos.length; i++) {
-        const fotoAtual = filaFotos[i]
-        setStatusIA(`Lendo embalagem ${i + 1} de ${filaFotos.length}...`)
-
-        const base64Data = await new Promise((resolve, reject) => {
-          const reader = new FileReader()
-          reader.readAsDataURL(fotoAtual.file)
-          reader.onload = () => resolve(reader.result.split(',')[1])
-          reader.onerror = () => reject(reader.error || new Error('Não foi possível ler o arquivo selecionado.'))
-        })
-        const imagePart = { inlineData: { data: base64Data, mimeType: fotoAtual.mimeType } }
-
-        const prompt = `
-          Você é um assistente de perfumaria experiente. Analise esta imagem ou este PDF de produto.
-          Extraia as informações e retorne APENAS um objeto JSON válido.
-          O JSON deve conter exatamente estas 4 chaves:
-          "nome": o nome completo do produto com volume (ex: Colônia Volte Essências 100ml).
-          "marca": a marca principal do produto (ex: Volte Perfumaria, Volte Care, Volte Home).
-          "setor": sugira o setor (ex: Perfumaria, Corpo e Banho, Maquiagem).
-          "data_validade": data de validade encontrada na embalagem, etiqueta ou PDF no formato YYYY-MM-DD (ex: "2027-09-30"), ou "" caso não exista ou não esteja legível. Se houver apenas mês e ano (ex: 09/2027), use o último dia do mês em YYYY-MM-DD.
-        `
-
-        let jsonIA = { nome: '', marca: '', setor: '', data_validade: '' }
-        try {
-          const result = await model.generateContent([prompt, imagePart])
-          const responseText = result.response.text()
-          const jsonMatch = responseText.match(/\{[\s\S]*\}/)
-          if (jsonMatch) jsonIA = JSON.parse(jsonMatch[0])
-        } catch (iaError) {
-          console.error(`Erro na leitura da foto ${i+1}:`, iaError)
+      const base64Data = await new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.readAsDataURL(fotoAtual.file)
+        reader.onload = () => {
+          const resultStr = String(reader.result || '')
+          resolve(resultStr.includes(',') ? resultStr.split(',')[1] : resultStr)
         }
+        reader.onerror = () => reject(reader.error || new Error('Não foi possível ler o arquivo selecionado.'))
+      })
 
-        let matchedSetorId = ''
-        let matchedMarcaId = ''
-        const iaSetor = normalize(jsonIA.setor)
-        const iaMarca = normalize(jsonIA.marca)
-
-        const setorEncontrado = setoresDoBanco.find(s => normalize(s.nome).includes(iaSetor) || iaSetor.includes(normalize(s.nome)))
-        if (setorEncontrado) {
-          matchedSetorId = setorEncontrado.id
-          const marcaEncontrada = marcasDoBanco.find(m => m.setor_id === matchedSetorId && (normalize(m.nome).includes(iaMarca) || iaMarca.includes(normalize(m.nome))))
-          if (marcaEncontrada) matchedMarcaId = marcaEncontrada.id
-        }
-
-        const dataValidadeDetectada = normalizeDateInput(jsonIA.data_validade)
-
-        resultadosProcessados.push({
-          idUnico: fotoAtual.id,
-          arquivoOriginal: fotoAtual.file,
-          isPdf: fotoAtual.isPdf,
-          fileName: fotoAtual.file.name,
-          previewUrl: fotoAtual.previewUrl,
-          codigoBarras: fotoAtual.codigoBarras, // Repassa o código para a revisão!
-          nome: jsonIA.nome || '',
-          setorId: matchedSetorId,
-          marcaId: matchedMarcaId,
-          estoque: '',
-          precoCusto: '',
-          precoVenda: '',
-          dataValidade: dataValidadeDetectada,
-          dataValidadeIA: Boolean(dataValidadeDetectada)
-        })
+      let jsonIA = {
+        nome: '',
+        marca: '',
+        setor: '',
+        data_validade: '',
+        setor_id_sugerido: null,
+        marca_id_sugerida: null,
       }
 
-      setProdutosLote(resultadosProcessados)
-      setEtapa(2)
+      try {
+        const response = await authorizedFetch('/api/analisar-produto', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            imageBase64: base64Data,
+            mimeType: fotoAtual.mimeType,
+            codigoBarras: fotoAtual.codigoBarras || '',
+          }),
+        })
 
+        const dados = await response.json().catch(() => ({}))
+        if (response.ok && dados) {
+          jsonIA = dados
+        } else {
+          console.warn(`Aviso na leitura do arquivo ${index + 1}:`, dados?.error || response.status)
+        }
+      } catch (iaError) {
+        console.error(`Erro na leitura do arquivo ${index + 1}:`, iaError)
+      }
+
+      let matchedSetorId = jsonIA.setor_id_sugerido || ''
+      let matchedMarcaId = jsonIA.marca_id_sugerida || ''
+
+      if (!matchedSetorId && jsonIA.setor) {
+        const iaSetor = normalize(jsonIA.setor)
+        const iaMarca = normalize(jsonIA.marca)
+        const setorEncontrado = setoresDoBanco.find((s) => normalize(s.nome).includes(iaSetor) || iaSetor.includes(normalize(s.nome)))
+        if (setorEncontrado) {
+          matchedSetorId = setorEncontrado.id
+          if (!matchedMarcaId && iaMarca) {
+            const marcaEncontrada = marcasDoBanco.find((m) => m.setor_id === matchedSetorId && (normalize(m.nome).includes(iaMarca) || iaMarca.includes(normalize(m.nome))))
+            if (marcaEncontrada) matchedMarcaId = marcaEncontrada.id
+          }
+        }
+      }
+
+      const dataValidadeDetectada = normalizeDateInput(jsonIA.data_validade)
+      processadosCount += 1
+      setStatusIA(`Concluído ${processadosCount} de ${filaFotos.length} arquivo(s)...`)
+
+      resultadosOrdenados[index] = {
+        idUnico: fotoAtual.id,
+        arquivoOriginal: fotoAtual.file,
+        isPdf: fotoAtual.isPdf,
+        fileName: fotoAtual.file.name,
+        previewUrl: fotoAtual.previewUrl,
+        codigoBarras: fotoAtual.codigoBarras,
+        nome: jsonIA.nome || '',
+        setorId: matchedSetorId,
+        marcaId: matchedMarcaId,
+        estoque: '',
+        precoCusto: '',
+        precoVenda: '',
+        dataValidade: dataValidadeDetectada,
+        dataValidadeIA: Boolean(dataValidadeDetectada),
+      }
+    }
+
+    try {
+      // Processa em blocos de 2 arquivos por vez para agilizar lotes sem sobrecarregar
+      const CONCURRENCY = 2
+      for (let i = 0; i < filaFotos.length; i += CONCURRENCY) {
+        const slice = filaFotos.slice(i, i + CONCURRENCY)
+        await Promise.all(slice.map((foto, offset) => analisarArquivo(foto, i + offset)))
+      }
+
+      setProdutosLote(resultadosOrdenados.filter(Boolean))
+      setEtapa(2)
     } catch (error) {
-      alert("Houve um erro grave no processamento: " + error.message)
+      alert('Houve um erro no processamento: ' + error.message)
     } finally {
       setCarregando(false)
       setStatusIA('')
@@ -318,13 +336,13 @@ export default function RegistroIALote({ onVoltar }) {
 
   if (carregando) {
     return (
-      <div className="flex flex-col items-center justify-center py-20 px-4">
-        <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="bg-white p-8 rounded-3xl shadow-xl border border-[#F4D03F] flex flex-col items-center max-w-xs w-full text-center">
-          <BentoAvatar size="lg" className="mb-4" />
-          <Loader2 size={24} className="text-[#B88A00] animate-spin mb-2" />
-          <h3 className="font-bold text-[#1D1D1F] text-lg mb-1">Bento processando...</h3>
-          <p className="text-sm text-[#6E6E73] font-medium">{statusIA}</p>
-        </motion.div>
+      <div className="flex flex-col items-center justify-center py-10 px-4">
+        <BentoWorkingScene
+          variant="nota"
+          layout="card"
+          statusText={statusIA}
+          subtitle="Conferindo nomes, marcas e validades de cada item do lote."
+        />
       </div>
     )
   }

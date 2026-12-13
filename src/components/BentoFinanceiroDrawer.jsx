@@ -4,6 +4,7 @@ import { ArrowUp, Loader2, ShieldCheck, X } from 'lucide-react'
 import { authorizedFetch } from '../services/apiAuth'
 import { useAuth } from '../context/useAuth'
 import { BentoAvatar, BentoBadge } from './BentoIdentity'
+import BentoWorkingScene from './BentoWorkingScene'
 
 const BENTO_FINANCEIRO_PROMPTS = [
   'Resuma o desempenho financeiro do período',
@@ -229,10 +230,7 @@ export default function BentoFinanceiroDrawer({
 
           {enviando && (
             <div className="flex items-start">
-              <div className="rounded-2xl px-4 py-3 bg-[#FFF8D6] border border-[#F4D03F] text-xs font-semibold text-[#17140A] flex items-center gap-2">
-                <Loader2 size={14} className="animate-spin" />
-                <span>Bento está conferindo os números da loja...</span>
-              </div>
+              <BentoWorkingScene variant="financeiro" layout="compact" />
             </div>
           )}
 

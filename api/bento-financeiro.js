@@ -1,6 +1,6 @@
-import { GoogleGenerativeAI } from '@google/generative-ai'
 import { authenticateSupabaseRequest } from '../lib/supabaseServerAuth.js'
 import { sendModularNotification } from '../lib/onesignalServer.js'
+import { generateWithModelFallback } from '../lib/geminiResilient.js'
 
 const WEEKDAYS_PT = [
   'Domingo',
@@ -333,41 +333,18 @@ function buildSnapshot({
 }
 
 function buildSystemPrompt(snapshot) {
-  return `Você é o BENTO, o gerente financeiro experiente e confiável do sistema Volte!Sempre.
-Seu papel é analisar exclusivamente os dados reais da loja fornecidos abaixo e ajudar o lojista com conferências, resumos e orientações práticas.
+  return `Você é o BENTO, o gerente financeiro experiente, carismático e confiável do sistema Volte!Sempre.
+Analise exclusivamente os números reais da loja abaixo e entregue conclusões rápidas, claras e acionáveis (margem, impacto de descontos, produtos/marcas campeões, estoque parado e fiado em aberto), como um mentor experiente conversando no balcão.
 
 REGRAS OBRIGATÓRIAS:
 1. NUNCA invente, suponha ou extrapole números. Use EXCLUSIVAMENTE os valores presentes no JSON real da loja abaixo.
 2. Se algum dado estiver zerado (ex.: custo de mercadoria não preenchido ou nenhuma venda no período), diga claramente ao usuário com base no que o JSON mostra.
 3. NÃO use emojis em nenhuma parte da resposta.
 4. NÃO exiba UUIDs, nomes técnicos de tabelas ou JSON bruto.
-5. Escreva em português do Brasil claro, direto, sóbrio e gerencial, usando formatação em reais (R$ X.XXX,XX) e tópicos curtos quando listar rankings ou valores.
+5. Escreva em português do Brasil claro, humano, direto e gerencial, usando formatação em reais (R$ X.XXX,XX) e tópicos curtos quando listar rankings ou valores.
 
 DADOS REAIS DA LOJA (${snapshot.loja.nome} — Período: ${snapshot.periodo.label}):
 ${JSON.stringify(snapshot)}`
-}
-
-async function gerarRespostaComFallback(genAI, primaryModel, promptInput) {
-  try {
-    const model = genAI.getGenerativeModel({
-      model: primaryModel,
-      systemInstruction: promptInput.systemInstruction,
-      generationConfig: { temperature: 0.2 },
-    })
-    return await model.generateContent(promptInput.conversation)
-  } catch (err) {
-    const msg = String(err?.message || '')
-    const isModelMissing = /not found|404|unsupported/i.test(msg)
-    if (isModelMissing && primaryModel !== 'gemini-2.5-flash') {
-      const fallbackModel = genAI.getGenerativeModel({
-        model: 'gemini-2.5-flash',
-        systemInstruction: promptInput.systemInstruction,
-        generationConfig: { temperature: 0.2 },
-      })
-      return await fallbackModel.generateContent(promptInput.conversation)
-    }
-    throw err
-  }
 }
 
 export default async function handler(req, res) {
@@ -377,7 +354,6 @@ export default async function handler(req, res) {
 
   const env = globalThis.process?.env || {}
   const geminiApiKey = env.GEMINI_API_KEY || env.VITE_GEMINI_API_KEY
-  const geminiModel = env.GEMINI_MODEL || 'gemini-3.5-flash'
 
   const auth = await authenticateSupabaseRequest(req, { env, routeName: 'bento-financeiro' })
   if (!auth.ok) {
@@ -530,15 +506,20 @@ export default async function handler(req, res) {
       taxasCartao: req.body?.taxasCartao || null,
     })
 
-    const genAI = new GoogleGenerativeAI(geminiApiKey)
     const conversation = messages
       .map((m) => `${m.role === 'user' ? 'Lojista' : 'Bento'}: ${m.text}`)
       .join('\n\n')
 
-    const result = await gerarRespostaComFallback(genAI, geminiModel, {
+    const aiRes = await generateWithModelFallback({
+      apiKey: geminiApiKey,
+      env,
+      contents: conversation,
       systemInstruction: buildSystemPrompt(snapshot),
-      conversation,
+      generationConfig: { temperature: 0.2 },
+      timeoutMs: 22000,
+      routeName: 'bento-financeiro',
     })
+    const result = aiRes.result
 
     const replyText = String(result.response.text() || '').trim()
     if (!replyText) {
@@ -581,6 +562,8 @@ export default async function handler(req, res) {
     return res.status(200).json({
       reply: replyText,
       usage: profile.role === 'dono' ? usageData : null,
+      modelo_usado: aiRes.modelUsed,
+      fallback_ativo: aiRes.fallbackUsed,
     })
   } catch (error) {
     console.error('Erro no Bento Financeiro:', error)

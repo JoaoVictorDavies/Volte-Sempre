@@ -10,6 +10,7 @@ import CadastroPorFoto from '../components/CadastroPorFoto'
 import AgenteVolteActionCard from '../components/AgenteVolteActionCard'
 import { VolteText } from '../components/BrandWordmark'
 import { BentoAvatar, BentoBadge } from '../components/BentoIdentity'
+import BentoWorkingScene from '../components/BentoWorkingScene'
 import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
 import { getDefaultHomeRoute } from '../constants/permissions'
@@ -459,7 +460,7 @@ export default function RegistroIA() {
                   animate={{ opacity: 1, y: 0 }}
                   className="h-full flex flex-col justify-center items-center text-center max-w-lg mx-auto py-8"
                 >
-                  <BentoAvatar size="lg" className="mb-4" />
+                  <BentoAvatar size="xl" mood="happy" animated className="mb-4" />
                   <h2 className="text-lg sm:text-xl font-bold text-[#1D1D1F] tracking-tight">
                     Pede para o Bento
                   </h2>
@@ -524,10 +525,7 @@ export default function RegistroIA() {
 
               {enviando && (
                 <div className="flex items-start">
-                  <div className="rounded-2xl px-4 py-3 bg-[#FFF8D6] border border-[#F4D03F] text-xs font-semibold text-[#17140A] flex items-center gap-2">
-                    <Loader2 size={14} className="animate-spin text-[#17140A]" />
-                    <span>Bento está analisando o catálogo da loja...</span>
-                  </div>
+                  <BentoWorkingScene variant="agente" layout="compact" />
                 </div>
               )}
 
