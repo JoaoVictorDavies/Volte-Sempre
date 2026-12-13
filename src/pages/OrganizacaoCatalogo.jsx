@@ -1,10 +1,12 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../services/supabase'
 import { motion, AnimatePresence } from 'framer-motion'
-import { ArrowLeft, Layers, Tags, Plus, Trash2, Info, ChevronRight, ChevronDown, Package, Edit2, Check, X } from 'lucide-react'
+import { ArrowLeft, Layers, Tags, Plus, Trash2, ChevronRight, Edit2, Check, X } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
 import { dispararNotificacao } from '../services/notificacoes'
+import { BentoAvatar, BentoBadge, BentoButton } from '../components/BentoIdentity'
+import BentoCatalogoAssistant from '../components/BentoCatalogoAssistant'
 
 async function buscarSetores(lojaId) {
   const { data, error } = await supabase.from('setores')
@@ -39,9 +41,30 @@ export default function OrganizacaoCatalogo() {
   const [editandoMarcaId, setEditandoMarcaId] = useState(null)
   const [textoEdicaoMarca, setTextoEdicaoMarca] = useState('')
 
-  // Tutorial
-  const [tutorialAberto, setTutorialAberto] = useState(false)
-  const [tutorialJaVisto, setTutorialJaVisto] = useState(false)
+  // Assistente Bento (Organizar Catálogo)
+  const [bentoAberto, setBentoAberto] = useState(false)
+
+  const recarregarCatalogo = useCallback(async () => {
+    if (!profile) return
+    try {
+      const data = await buscarSetores(profile.loja_id)
+      setSetores(data)
+      setSetorSelecionado((atual) => (
+        atual ? data.find((setor) => setor.id === atual.id) || data[0] || null : data[0] || null
+      ))
+      const setorAlvo = setorSelecionado
+        ? data.find((setor) => setor.id === setorSelecionado.id) || data[0]
+        : data[0]
+      if (setorAlvo) {
+        const marcasAtualizadas = await buscarMarcas(profile.loja_id, setorAlvo.id)
+        setMarcas(marcasAtualizadas)
+      } else {
+        setMarcas([])
+      }
+    } catch (error) {
+      console.error('Erro ao atualizar catálogo:', error)
+    }
+  }, [profile, setorSelecionado])
 
   // ==========================================
   // 1. BUSCAR DADOS
@@ -218,22 +241,25 @@ export default function OrganizacaoCatalogo() {
     setTextoEdicaoMarca('')
   }
 
-  // Exemplos dinâmicos pro diagrama
-  const exSetor = setores.length > 0 ? setores[0].nome : 'Alimentação'
-  const exMarca = marcas.length > 0 ? marcas[0].nome : (setores.length > 0 ? 'Marca X' : 'Nestlé')
-
   return (
     <div className="min-h-screen bg-[#F5F5F7] px-4 py-10 animate-in fade-in duration-300">
       <div className="max-w-5xl mx-auto">
         
-        <header className="mb-10">
-          <button onClick={() => navigate('/admin-home')} className="text-blue-600 font-bold mb-4 flex items-center gap-1 hover:underline focus:outline-none">
-            <ArrowLeft size={16} /> Voltar ao Painel
-          </button>
-          <h1 className="text-3xl font-bold text-[#1D1D1F]" style={{ letterSpacing: '-0.02em' }}>
-            Estrutura do Catálogo
-          </h1>
-          <p className="text-[#86868B] mt-1 text-sm">Crie as categorias (Setores) e as linhas (Marcas) da sua loja.</p>
+        <header className="mb-10 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <button onClick={() => navigate('/admin-home')} className="text-blue-600 font-bold mb-4 flex items-center gap-1 hover:underline focus:outline-none">
+              <ArrowLeft size={16} /> Voltar ao Painel
+            </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="text-3xl font-bold text-[#1D1D1F]" style={{ letterSpacing: '-0.02em' }}>
+                Estrutura do Catálogo
+              </h1>
+              <BentoBadge>Pede para o Bento</BentoBadge>
+            </div>
+            <p className="text-[#86868B] mt-1 text-sm">Crie as categorias (Setores) e as linhas (Marcas) da sua loja, ou peça para o Bento organizar tudo para você.</p>
+          </div>
+
+          <BentoButton onClick={() => setBentoAberto(true)} />
         </header>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
@@ -381,96 +407,40 @@ export default function OrganizacaoCatalogo() {
           </div>
         </div>
 
-        {/* SEÇÃO: TUTORIAL (ACCORDION) */}
+        {/* SEÇÃO: COMO ORGANIZAR SUA LOJA? -> BENTO */}
         <div className="mb-10">
-          <button 
-            onClick={() => {
-              setTutorialAberto(!tutorialAberto);
-              setTutorialJaVisto(true);
-            }}
-            className={`w-full flex items-center justify-between p-5 rounded-2xl transition-all shadow-md ${!tutorialJaVisto && !tutorialAberto ? 'bg-[#1D1D1F] text-white animate-pulse shadow-xl' : 'bg-white text-[#1D1D1F] border border-gray-200 hover:bg-gray-50'}`}
+          <button
+            type="button"
+            onClick={() => setBentoAberto(true)}
+            className="w-full flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 sm:p-6 rounded-3xl bg-[#1D1D1F] hover:bg-black text-white shadow-lg border border-black/20 transition-all text-left cursor-pointer group"
           >
-            <div className="flex items-center gap-3">
-              <div className={`p-2 rounded-xl ${!tutorialJaVisto && !tutorialAberto ? 'bg-white/10' : 'bg-blue-50 text-blue-500'}`}>
-                <Info size={20} />
-              </div>
-              <span className="font-bold text-lg tracking-tight">Como organizar sua loja? (O padrão Volte!Sempre)</span>
-            </div>
-            <motion.div animate={{ rotate: tutorialAberto ? 180 : 0 }}>
-              <ChevronDown size={20} className={!tutorialJaVisto && !tutorialAberto ? 'text-gray-300' : 'text-gray-400'} />
-            </motion.div>
-          </button>
-
-          <AnimatePresence>
-            {tutorialAberto && (
-              <motion.div 
-                initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }}
-                className="overflow-hidden"
-              >
-                <div className="bg-[#1D1D1F] rounded-b-3xl p-6 md:p-8 text-white shadow-xl relative -mt-4 pt-10">
-                  <div className="absolute top-0 right-0 w-64 h-64 bg-white opacity-5 rounded-full blur-3xl -translate-y-1/2 translate-x-1/4 pointer-events-none"></div>
-                  
-                  <p className="text-gray-400 text-sm mb-10 leading-relaxed max-w-3xl relative z-10">
-                    Para o sistema financeiro e de estoque funcionar com precisão, tudo precisa de uma "gaveta" correta. 
-                    Imagine a loja como um grande armário. O <strong className="text-white">Setor</strong> é a porta do armário, 
-                    a <strong className="text-white">Marca</strong> é a prateleira lá dentro, e o <strong className="text-white">Produto</strong> é o que fica em cima da prateleira.
-                  </p>
-
-                  {/* DIAGRAMA RESPONSIVO (Vira vertical no celular e horizontal no PC) */}
-                  <div className="bg-black/30 rounded-2xl p-6 md:p-10 border border-white/10 relative z-10">
-                    <div className="flex flex-col md:flex-row items-center justify-between relative gap-8 md:gap-0">
-                      
-                      {/* Linha conectora de fundo (Horizontal no PC) */}
-                      <div className="hidden md:block absolute top-1/2 left-16 right-16 h-1 bg-gradient-to-r from-blue-500 via-purple-500 to-green-500 -translate-y-1/2 opacity-30"></div>
-                      
-                      {/* Linha conectora de fundo (Vertical no Celular) */}
-                      <div className="block md:hidden absolute top-10 bottom-10 left-1/2 w-1 bg-gradient-to-b from-blue-500 via-purple-500 to-green-500 -translate-x-1/2 opacity-30"></div>
-
-                      {/* Nó 1: Setor */}
-                      <div className="relative z-10 flex flex-col items-center w-full md:w-1/3">
-                        <div className="w-16 h-16 bg-blue-600 rounded-2xl flex items-center justify-center shadow-lg shadow-blue-900/50 mb-3 border-2 border-blue-400">
-                          <Layers size={28} className="text-white" />
-                        </div>
-                        <span className="text-xs text-blue-400 font-bold tracking-widest uppercase mb-1 bg-[#1D1D1F] px-2">Setor</span>
-                        <span className="font-bold text-lg text-center px-4 bg-[#1D1D1F]">Ex: {exSetor}</span>
-                      </div>
-
-                      {/* Seta animada (Vira pra baixo no celular) */}
-                      <div className="relative z-10 animate-pulse text-gray-500 bg-[#1D1D1F] p-1 rounded-full">
-                        <ChevronRight size={24} className="rotate-90 md:rotate-0" />
-                      </div>
-
-                      {/* Nó 2: Marca */}
-                      <div className="relative z-10 flex flex-col items-center w-full md:w-1/3">
-                        <div className="w-16 h-16 bg-purple-600 rounded-2xl flex items-center justify-center shadow-lg shadow-purple-900/50 mb-3 border-2 border-purple-400">
-                          <Tags size={28} className="text-white" />
-                        </div>
-                        <span className="text-xs text-purple-400 font-bold tracking-widest uppercase mb-1 bg-[#1D1D1F] px-2">Marca</span>
-                        <span className="font-bold text-lg text-center px-4 bg-[#1D1D1F]">Ex: {exMarca}</span>
-                      </div>
-
-                      {/* Seta animada */}
-                      <div className="relative z-10 animate-pulse text-gray-500 bg-[#1D1D1F] p-1 rounded-full">
-                        <ChevronRight size={24} className="rotate-90 md:rotate-0" />
-                      </div>
-
-                      {/* Nó 3: Produto */}
-                      <div className="relative z-10 flex flex-col items-center w-full md:w-1/3">
-                        <div className="w-16 h-16 bg-green-600 rounded-2xl flex items-center justify-center shadow-lg shadow-green-900/50 mb-3 border-2 border-green-400">
-                          <Package size={28} className="text-white" />
-                        </div>
-                        <span className="text-xs text-green-400 font-bold tracking-widest uppercase mb-1 bg-[#1D1D1F] px-2">Produto Final</span>
-                        <span className="font-bold text-sm md:text-lg text-center px-4 text-gray-300 bg-[#1D1D1F]">Cadastrado no Caixa</span>
-                      </div>
-
-                    </div>
-                  </div>
-
+            <div className="flex items-start sm:items-center gap-3.5">
+              <BentoAvatar size="lg" />
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-bold text-base sm:text-lg tracking-tight text-white">
+                    Como organizar sua loja?
+                  </span>
+                  <BentoBadge dark>Pede para o Bento</BentoBadge>
                 </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
+                <p className="mt-1 text-xs sm:text-sm text-white/70 leading-relaxed">
+                  Converse com o Bento para entender como Setores e Marcas funcionam e envie as marcas da sua loja para ele cadastrar nos setores certos.
+                </p>
+              </div>
+            </div>
+
+            <span className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#FFD60A] group-hover:bg-[#f5ca00] px-4 py-2.5 text-xs font-extrabold text-[#17140A] transition-colors">
+              Falar com o Bento <ChevronRight size={15} />
+            </span>
+          </button>
         </div>
+
+        <BentoCatalogoAssistant
+          aberto={bentoAberto}
+          onFechar={() => setBentoAberto(false)}
+          setores={setores}
+          onCatalogoAtualizado={recarregarCatalogo}
+        />
 
       </div>
     </div>

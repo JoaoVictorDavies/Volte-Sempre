@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ArrowUp, Loader2, ShieldCheck, X } from 'lucide-react'
 import { authorizedFetch } from '../services/apiAuth'
@@ -21,6 +21,8 @@ export default function BentoFinanceiroDrawer({
   periodoFim,
   periodoLabel,
   taxasCartao,
+  promptInicial = '',
+  onPromptConsumido,
 }) {
   const navigate = useNavigate()
   const { profile } = useAuth()
@@ -29,6 +31,13 @@ export default function BentoFinanceiroDrawer({
   const [enviando, setEnviando] = useState(false)
   const [usoIA, setUsoIA] = useState(null)
   const chatEndRef = useRef(null)
+  const enviandoRef = useRef(false)
+  const mensagensRef = useRef([])
+  const lastPromptSentRef = useRef('')
+
+  useEffect(() => {
+    mensagensRef.current = mensagens
+  }, [mensagens])
 
   useEffect(() => {
     if (!aberto) return undefined
@@ -45,14 +54,14 @@ export default function BentoFinanceiroDrawer({
     }
   }, [aberto, enviando, mensagens])
 
-  if (!aberto) return null
-
-  const enviarPergunta = async (textoOpcional) => {
+  const enviarPergunta = useCallback(async (textoOpcional) => {
     const texto = (typeof textoOpcional === 'string' ? textoOpcional : entrada).trim()
-    if (!texto || enviando) return
+    if (!texto || enviandoRef.current) return
 
+    enviandoRef.current = true
     const userMsg = { id: crypto.randomUUID(), role: 'user', text: texto }
-    const proximas = [...mensagens, userMsg]
+    const proximas = [...mensagensRef.current, userMsg]
+    mensagensRef.current = proximas
     setMensagens(proximas)
     if (typeof textoOpcional !== 'string') setEntrada('')
     setEnviando(true)
@@ -101,9 +110,23 @@ export default function BentoFinanceiroDrawer({
         },
       ])
     } finally {
+      enviandoRef.current = false
       setEnviando(false)
     }
-  }
+  }, [entrada, periodoFim, periodoInicio, periodoLabel, profile?.role, taxasCartao])
+
+  useEffect(() => {
+    if (!aberto || !promptInicial) {
+      lastPromptSentRef.current = ''
+      return
+    }
+    if (lastPromptSentRef.current === promptInicial) return
+    lastPromptSentRef.current = promptInicial
+    void enviarPergunta(promptInicial)
+    onPromptConsumido?.()
+  }, [aberto, enviarPergunta, onPromptConsumido, promptInicial])
+
+  if (!aberto) return null
 
   return (
     <div className="fixed inset-0 z-[100] flex justify-end">

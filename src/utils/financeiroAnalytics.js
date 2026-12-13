@@ -112,14 +112,19 @@ export function computeFinanceiroMetrics({
       const keyIso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`
       const prevDate = dateBuckets.get(keyIso) || {
         keyIso,
+        labelCurta: dt.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }),
         dataLabel: dt.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' }),
         diaSemana: WEEKDAY_NAMES[dt.getDay()],
         faturamento: 0,
+        subtotalBruto: 0,
+        descontos: 0,
         qtdVendas: 0,
       }
       dateBuckets.set(keyIso, {
         ...prevDate,
         faturamento: prevDate.faturamento + total,
+        subtotalBruto: prevDate.subtotalBruto + subtotal,
+        descontos: prevDate.descontos + desconto,
         qtdVendas: prevDate.qtdVendas + 1,
       })
     }
@@ -189,9 +194,27 @@ export function computeFinanceiroMetrics({
   const melhorDiaSemana = [...melhoresDiasSemana].sort((a, b) => b.faturamento - a.faturamento)[0] || null
 
   const melhoresDatas = Array.from(dateBuckets.values())
-    .map((d) => ({ ...d, faturamento: round2(d.faturamento) }))
+    .map((d) => ({
+      ...d,
+      faturamento: round2(d.faturamento),
+      subtotalBruto: round2(d.subtotalBruto),
+      descontos: round2(d.descontos),
+    }))
     .sort((a, b) => b.faturamento - a.faturamento)
     .slice(0, 7)
+
+  const serieDiaria = Array.from(dateBuckets.values())
+    .map((d) => ({
+      keyIso: d.keyIso,
+      labelCurta: d.labelCurta,
+      dataLabel: d.dataLabel,
+      diaSemana: d.diaSemana,
+      faturamentoLiquido: round2(d.faturamento),
+      subtotalBruto: round2(d.subtotalBruto),
+      descontos: round2(d.descontos),
+      qtdVendas: d.qtdVendas,
+    }))
+    .sort((a, b) => a.keyIso.localeCompare(b.keyIso))
 
   const totalItensFaturamento = Array.from(sectorAgg.values()).reduce((acc, s) => acc + s.faturamento, 0)
 
@@ -365,6 +388,7 @@ export function computeFinanceiroMetrics({
     melhoresDiasSemana,
     melhorDiaSemana,
     melhoresDatas,
+    serieDiaria,
     rankingProdutos,
     rankingSetores,
     rankingMarcas,

@@ -217,13 +217,13 @@ export default function AdminHome() {
                       <DollarIcon />
                     </div>
                     <h3 className="text-lg font-semibold text-[#1D1D1F] leading-snug" style={{ letterSpacing: '-0.01em' }}>
-                      Fechamento do Caixa
-                      <span className="ml-2 text-xs font-medium text-green-500 bg-green-50 px-2 py-0.5 rounded-full align-middle">
-                        Diário
+                      Financeiro
+                      <span className="ml-2 text-xs font-medium text-green-600 bg-green-50 px-2 py-0.5 rounded-full align-middle">
+                        Painel
                       </span>
                     </h3>
                     <p className="text-[#86868B] mt-2 text-sm leading-relaxed">
-                      Confira as vendas de hoje, totais por método de pagamento e verifique quem abriu os caixas.
+                      Acompanhe gráficos de faturamento, pagamentos, descontos, estoque, devedores e análises do Bento.
                     </p>
                   </div>
                   <div className="mt-6 flex items-center text-green-500 text-sm font-medium gap-1 transition-all duration-300 group-hover:gap-2">

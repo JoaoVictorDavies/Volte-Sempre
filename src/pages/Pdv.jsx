@@ -253,7 +253,42 @@ export default function Pdv() {
 
       if (error) throw error
 
-      const historicoFormatado = data.map((v) => {
+      const vendasRows = data || []
+      const vendaIds = vendasRows.map((v) => v.id).filter(Boolean)
+      const vinculoPorVendaId = new Map()
+
+      if (vendaIds.length > 0) {
+        const { data: contasVinculadas, error: erroVinculos } = await supabase
+          .from('fiado_contas')
+          .select('venda_id, cliente_id')
+          .eq('loja_id', profile.loja_id)
+          .in('venda_id', vendaIds)
+
+        if (!erroVinculos && Array.isArray(contasVinculadas) && contasVinculadas.length > 0) {
+          const clienteIds = Array.from(
+            new Set(contasVinculadas.map((c) => c.cliente_id).filter(Boolean)),
+          )
+          let clientesMap = new Map()
+          if (clienteIds.length > 0) {
+            const { data: clientesRows } = await supabase
+              .from('clientes')
+              .select('id, nome')
+              .eq('loja_id', profile.loja_id)
+              .in('id', clienteIds)
+            clientesMap = new Map((clientesRows || []).map((c) => [c.id, c.nome]))
+          }
+
+          contasVinculadas.forEach((conta) => {
+            if (!conta.venda_id) return
+            vinculoPorVendaId.set(
+              conta.venda_id,
+              clientesMap.get(conta.cliente_id) || 'Ficha vinculada',
+            )
+          })
+        }
+      }
+
+      const historicoFormatado = vendasRows.map((v) => {
         const totalVenda = Number(v.total)
         const descontoVenda = Number(v.desconto || 0)
         const subtotalVenda = Number(v.subtotal || 0) > 0
@@ -267,6 +302,8 @@ export default function Pdv() {
           valor_recebido: Number(v.valor_recebido || 0),
           troco: Number(v.troco || 0),
           metodo_pagamento: v.metodo_pagamento,
+          ficha_vinculada: vinculoPorVendaId.has(v.id),
+          ficha_cliente_nome: vinculoPorVendaId.get(v.id) || null,
           itens: v.vendas_itens.map((i) => ({
             nome: i.nome,
             qtd: i.quantidade,
@@ -378,7 +415,22 @@ export default function Pdv() {
               payload: { clientId, carrinho: carrinhoRef.current, ultimoProduto: ultimoProdutoRef.current },
             })
           }
-        }).subscribe((status) => {
+        })
+        myChannel.on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'fiado_contas',
+            filter: `loja_id=eq.${profile.loja_id}`,
+          },
+          () => {
+            if (active) {
+              void carregarHistoricoSessao(sessao.id)
+            }
+          },
+        )
+        myChannel.subscribe((status) => {
           if (status === 'SUBSCRIBED') {
             myChannel.send({ type: 'broadcast', event: 'request_sync', payload: { clientId } })
           }
@@ -399,6 +451,21 @@ export default function Pdv() {
       if (currentChannel) supabase.removeChannel(currentChannel)
     }
   }, [carregarEstoque, carregarHistoricoSessao, clientId, navigate, profile, user])
+
+  // Atualiza status de vínculos de fichas ao voltar para o PDV
+  useEffect(() => {
+    if (!sessaoValidada || !sessaoAtiva?.id) return undefined
+    const atualizarVinculos = () => {
+      if (document.visibilityState === 'hidden') return
+      void carregarHistoricoSessao(sessaoAtiva.id)
+    }
+    window.addEventListener('focus', atualizarVinculos)
+    document.addEventListener('visibilitychange', atualizarVinculos)
+    return () => {
+      window.removeEventListener('focus', atualizarVinculos)
+      document.removeEventListener('visibilitychange', atualizarVinculos)
+    }
+  }, [carregarHistoricoSessao, sessaoAtiva?.id, sessaoValidada])
 
   useEffect(() => {
     if (!user || !sessaoValidada) return
@@ -788,6 +855,8 @@ export default function Pdv() {
         valor_recebido: Number(vendaCadastrada.valor_recebido || 0),
         troco: Number(vendaCadastrada.troco || 0),
         metodo_pagamento: nomesMetodos,
+        ficha_vinculada: false,
+        ficha_cliente_nome: null,
         itens: vendaItens.map((item) => ({
           nome: item.nome,
           qtd: item.quantidade,
@@ -925,7 +994,12 @@ export default function Pdv() {
 
             <button
               type="button"
-              onClick={() => setModalExtratoAberto(true)}
+              onClick={() => {
+                setModalExtratoAberto(true)
+                if (sessaoAtiva?.id) {
+                  void carregarHistoricoSessao(sessaoAtiva.id)
+                }
+              }}
               disabled={vendasDaSessao.length === 0}
               className={`inline-flex items-center gap-1.5 font-semibold px-3.5 py-2 rounded-xl transition-colors text-xs ${
                 vendasDaSessao.length > 0
@@ -1736,13 +1810,24 @@ export default function Pdv() {
                       </div>
                     )}
 
-                    {venda.metodo_pagamento.includes('ficha') && (
-                      <div className="flex items-center justify-between text-xs font-bold text-amber-800 bg-amber-50 px-3 py-2 rounded-lg mt-2.5 border border-amber-200 font-sans">
-                        <span className="flex items-center gap-1.5">
-                          <NotepadText size={14} /> Ficha / Venda a Prazo
-                        </span>
-                        <span className="text-[11px] uppercase tracking-wider">Pendente de vínculo</span>
-                      </div>
+                    {String(venda.metodo_pagamento || '').toLowerCase().includes('ficha') && (
+                      venda.ficha_vinculada ? (
+                        <div className="flex items-center justify-between gap-2 text-xs font-bold text-emerald-800 bg-emerald-50 px-3 py-2 rounded-lg mt-2.5 border border-emerald-200 font-sans">
+                          <span className="flex items-center gap-1.5 shrink-0">
+                            <CheckCircle2 size={14} /> Ficha vinculada
+                          </span>
+                          <span className="text-[11px] font-semibold truncate">
+                            {venda.ficha_cliente_nome || 'Vinculada'}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-between text-xs font-bold text-amber-800 bg-amber-50 px-3 py-2 rounded-lg mt-2.5 border border-amber-200 font-sans">
+                          <span className="flex items-center gap-1.5">
+                            <NotepadText size={14} /> Ficha / Venda a Prazo
+                          </span>
+                          <span className="text-[11px] uppercase tracking-wider">Pendente de vínculo</span>
+                        </div>
+                      )
                     )}
                   </div>
                 </div>

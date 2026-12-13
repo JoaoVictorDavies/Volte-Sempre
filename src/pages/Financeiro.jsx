@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   ArrowLeft,
   Calendar,
+  CheckCircle2,
+  ChevronDown,
   CreditCard,
   DollarSign,
   Eye,
@@ -26,8 +28,9 @@ import { supabase } from '../services/supabase'
 import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
 import { dispararNotificacao } from '../services/notificacoes'
-import { BentoButton } from '../components/BentoIdentity'
+import { BentoAvatar, BentoBadge, BentoButton } from '../components/BentoIdentity'
 import BentoFinanceiroDrawer from '../components/BentoFinanceiroDrawer'
+import FinanceiroCharts from '../components/FinanceiroCharts'
 import {
   computeFinanceiroMetrics,
   formatBRL,
@@ -125,6 +128,8 @@ export default function Financeiro() {
   // 'geral' | 'rankings' | 'estoque' | 'devedores' | 'taxas' | 'extratos'
   const [abaAtiva, setAbaAtiva] = useState('geral')
   const [bentoAberto, setBentoAberto] = useState(false)
+  const [bentoPromptInicial, setBentoPromptInicial] = useState('')
+  const [melhoresDiasAberto, setMelhoresDiasAberto] = useState(false)
 
   // Dados carregados
   const [carregando, setCarregando] = useState(true)
@@ -363,7 +368,45 @@ export default function Financeiro() {
       let totalDescontos = 0
       let totalTrocos = 0
 
-      const vendasProcessadas = vendas || []
+      const vendasRows = vendas || []
+      const vendaIds = vendasRows.map((v) => v.id).filter(Boolean)
+      const vinculoPorVendaId = new Map()
+
+      if (vendaIds.length > 0) {
+        const { data: contasVinculadas } = await supabase
+          .from('fiado_contas')
+          .select('venda_id, cliente_id')
+          .eq('loja_id', profile.loja_id)
+          .in('venda_id', vendaIds)
+
+        if (Array.isArray(contasVinculadas) && contasVinculadas.length > 0) {
+          const clienteIds = Array.from(
+            new Set(contasVinculadas.map((c) => c.cliente_id).filter(Boolean)),
+          )
+          let clientesMap = new Map()
+          if (clienteIds.length > 0) {
+            const { data: clientesRows } = await supabase
+              .from('clientes')
+              .select('id, nome')
+              .eq('loja_id', profile.loja_id)
+              .in('id', clienteIds)
+            clientesMap = new Map((clientesRows || []).map((c) => [c.id, c.nome]))
+          }
+          contasVinculadas.forEach((conta) => {
+            if (!conta.venda_id) return
+            vinculoPorVendaId.set(
+              conta.venda_id,
+              clientesMap.get(conta.cliente_id) || 'Ficha vinculada',
+            )
+          })
+        }
+      }
+
+      const vendasProcessadas = vendasRows.map((venda) => ({
+        ...venda,
+        ficha_vinculada: vinculoPorVendaId.has(venda.id),
+        ficha_cliente_nome: vinculoPorVendaId.get(venda.id) || null,
+      }))
       vendasProcessadas.forEach((venda) => {
         faturamentoTotal += Number(venda.total || 0)
         totalDescontos += Number(venda.desconto || 0)
@@ -527,7 +570,12 @@ export default function Financeiro() {
     })
   }, [filtroDataCaixa, filtroOperador, filtroStatusCaixa, sessoes])
 
-  const { resumo, estoque, devedores, melhoresDiasSemana, melhorDiaSemana, melhoresDatas } = metrics
+  const { resumo, estoque, devedores, melhoresDiasSemana, melhorDiaSemana, melhoresDatas, serieDiaria } = metrics
+
+  const abrirBentoComPergunta = (pergunta = '') => {
+    setBentoPromptInicial(pergunta)
+    setBentoAberto(true)
+  }
 
   const meiosPagamentoLista = [
     { label: 'Dinheiro', valor: resumo.pagamentos.dinheiro, barClass: 'bg-emerald-600' },
@@ -586,7 +634,7 @@ export default function Financeiro() {
             </button>
 
             {/* Chamada oficial do Bento */}
-            <BentoButton onClick={() => setBentoAberto(true)} />
+            <BentoButton onClick={() => abrirBentoComPergunta('')} />
           </div>
         </header>
 
@@ -670,87 +718,11 @@ export default function Financeiro() {
           </div>
         </section>
 
-        {/* INDICADORES PRINCIPAIS + DESCONTOS CONCEDIDOS */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-          <div className="bg-white rounded-2xl border border-black/[0.08] p-5">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">Faturamento Líquido</p>
-            <p className="text-2xl font-extrabold text-[#1D1D1F] mt-1.5 tabular-nums">
-              {formatBRL(resumo.faturamentoLiquido, ocultarValores)}
-            </p>
-            <p className="text-xs text-[#6E6E73] mt-1.5 tabular-nums">
-              {resumo.qtdVendas} venda(s) • Margem bruta {resumo.margemBrutaPct}%
-            </p>
-          </div>
-
-          <div className="bg-white rounded-2xl border border-black/[0.08] p-5">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">Descontos Concedidos</p>
-              <Tag size={14} className="text-amber-700" />
-            </div>
-            <p className="text-2xl font-extrabold text-amber-800 mt-1.5 tabular-nums">
-              {formatBRL(resumo.totalDescontos, ocultarValores)}
-            </p>
-            <p className="text-xs text-[#6E6E73] mt-1.5 tabular-nums">
-              {resumo.qtdVendasComDesconto} venda(s) com desconto ({resumo.descontoPctSobreBruto}% do bruto)
-            </p>
-          </div>
-
-          <div className="bg-white rounded-2xl border border-black/[0.08] p-5">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">Ticket Médio</p>
-            <p className="text-2xl font-extrabold text-[#1D1D1F] mt-1.5 tabular-nums">
-              {formatBRL(resumo.ticketMedio, ocultarValores)}
-            </p>
-            <p className="text-xs text-[#6E6E73] mt-1.5 tabular-nums">
-              Lucro bruto est.: <strong className="text-emerald-700">{formatBRL(resumo.lucroBruto, ocultarValores)}</strong>
-            </p>
-          </div>
-
-          <div className="bg-white rounded-2xl border border-black/[0.08] p-5">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">A Receber (Fiado)</p>
-            <p className="text-2xl font-extrabold text-[#1D1D1F] mt-1.5 tabular-nums">
-              {formatBRL(devedores.totalAReceber, ocultarValores)}
-            </p>
-            <p className="text-xs text-[#6E6E73] mt-1.5 tabular-nums">
-              +30 dias: <strong className="text-rose-700">{formatBRL(devedores.totalVencido, ocultarValores)}</strong> • {devedores.qtdClientes} cliente(s)
-            </p>
-          </div>
-        </section>
-
-        {/* DISTRIBUIÇÃO POR FORMAS DE PAGAMENTO */}
-        <section className="bg-white rounded-2xl border border-black/[0.08] p-4 sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-[#6E6E73]">
-              Formas de Pagamento no Período
-            </h2>
-            <span className="text-xs font-semibold text-[#6E6E73] tabular-nums">
-              Subtotal antes dos descontos: {formatBRL(resumo.subtotalBruto, ocultarValores)}
-            </span>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-            {meiosPagamentoLista.map((meio) => {
-              const pct = resumo.faturamentoLiquido > 0
-                ? Math.round((meio.valor / resumo.faturamentoLiquido) * 100)
-                : 0
-              return (
-                <div key={meio.label} className="rounded-xl bg-[#F5F5F7] border border-black/[0.05] p-3">
-                  <p className="text-[11px] font-semibold text-[#6E6E73]">{meio.label}</p>
-                  <p className="text-sm sm:text-base font-bold text-[#1D1D1F] mt-1 tabular-nums">
-                    {formatBRL(meio.valor, ocultarValores)}
-                  </p>
-                  <div className="mt-2 h-1.5 rounded-full bg-black/[0.06] overflow-hidden">
-                    <div className={`h-full ${meio.barClass}`} style={{ width: `${Math.min(100, pct)}%` }} />
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        </section>
-
         {/* ABAS DE NAVEGAÇÃO INTERNA */}
-        <nav className="flex flex-wrap gap-1.5 bg-white p-1.5 rounded-2xl border border-black/[0.08]">
+        <nav className="flex items-center gap-1.5 overflow-x-auto bg-white p-1.5 rounded-2xl border border-black/[0.08]">
           {[
-            { id: 'geral', label: 'Visão Geral e Melhores Dias' },
-            { id: 'rankings', label: 'Produtos, Setores e Marcas' },
+            { id: 'geral', label: 'Resumo' },
+            { id: 'rankings', label: 'Produtos e Marcas' },
             { id: 'estoque', label: 'Reais em Estoque' },
             { id: 'devedores', label: `Devedores (${devedores.qtdClientes})` },
             { id: 'taxas', label: 'Taxas de Cartão' },
@@ -760,7 +732,7 @@ export default function Financeiro() {
               key={tab.id}
               type="button"
               onClick={() => setAbaAtiva(tab.id)}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 abaAtiva === tab.id
                   ? 'bg-[#1D1D1F] text-white'
                   : 'text-[#6E6E73] hover:text-[#1D1D1F] hover:bg-[#F5F5F7]'
@@ -777,89 +749,200 @@ export default function Financeiro() {
           </div>
         ) : (
           <>
-            {/* ABA 1: VISÃO GERAL E MELHORES DIAS */}
+            {/* ABA 1: RESUMO (KPIS + BENTO DESTACADO + GRÁFICOS + MELHORES DIAS RECOLHÍVEL) */}
             {abaAtiva === 'geral' && (
               <div className="space-y-5">
-                <div className="grid grid-cols-1 lg:grid-cols-[1.2fr_0.8fr] gap-5">
-                  {/* Melhores dias da semana */}
-                  <section className="bg-white rounded-2xl border border-black/[0.08] p-5 space-y-4">
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <h2 className="text-base font-bold text-[#1D1D1F]">Melhores Dias da Semana</h2>
-                        <p className="text-xs text-[#6E6E73]">
-                          Orientação para compras, promoções e escala da equipe no período
+                {/* 4 Indicadores Principais */}
+                <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                  <div className="bg-white rounded-2xl border border-black/[0.08] p-5">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">Faturamento Líquido</p>
+                    <p className="text-2xl font-extrabold text-[#1D1D1F] mt-1.5 tabular-nums">
+                      {formatBRL(resumo.faturamentoLiquido, ocultarValores)}
+                    </p>
+                    <p className="text-xs text-[#6E6E73] mt-1.5 tabular-nums">
+                      {resumo.qtdVendas} venda(s) • Margem {resumo.margemBrutaPct}%
+                    </p>
+                  </div>
+
+                  <div className="bg-white rounded-2xl border border-black/[0.08] p-5">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">Descontos Concedidos</p>
+                      <Tag size={14} className="text-amber-700" />
+                    </div>
+                    <p className="text-2xl font-extrabold text-amber-800 mt-1.5 tabular-nums">
+                      {formatBRL(resumo.totalDescontos, ocultarValores)}
+                    </p>
+                    <p className="text-xs text-[#6E6E73] mt-1.5 tabular-nums">
+                      {resumo.qtdVendasComDesconto} venda(s) ({resumo.descontoPctSobreBruto}% do bruto)
+                    </p>
+                  </div>
+
+                  <div className="bg-white rounded-2xl border border-black/[0.08] p-5">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">Ticket Médio</p>
+                    <p className="text-2xl font-extrabold text-[#1D1D1F] mt-1.5 tabular-nums">
+                      {formatBRL(resumo.ticketMedio, ocultarValores)}
+                    </p>
+                    <p className="text-xs text-[#6E6E73] mt-1.5 tabular-nums">
+                      Lucro bruto: <strong className="text-emerald-700">{formatBRL(resumo.lucroBruto, ocultarValores)}</strong>
+                    </p>
+                  </div>
+
+                  <div className="bg-white rounded-2xl border border-black/[0.08] p-5">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">A Receber (Fiado)</p>
+                    <p className="text-2xl font-extrabold text-[#1D1D1F] mt-1.5 tabular-nums">
+                      {formatBRL(devedores.totalAReceber, ocultarValores)}
+                    </p>
+                    <p className="text-xs text-[#6E6E73] mt-1.5 tabular-nums">
+                      +30 dias: <strong className="text-rose-700">{formatBRL(devedores.totalVencido, ocultarValores)}</strong> • {devedores.qtdClientes} cliente(s)
+                    </p>
+                  </div>
+                </section>
+
+                {/* Card em destaque do Bento integrado ao Financeiro */}
+                <section className="rounded-3xl border border-[#E6B800]/50 bg-[#1D1D1F] p-5 sm:p-6 text-white shadow-sm">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+                    <div className="flex items-start gap-3.5">
+                      <BentoAvatar size="lg" />
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="text-base sm:text-lg font-bold tracking-tight text-white">
+                            Consultoria Financeira do Bento
+                          </h2>
+                          <BentoBadge dark>Pede para o Bento</BentoBadge>
+                        </div>
+                        <p className="text-xs sm:text-sm text-white/75 leading-relaxed max-w-2xl">
+                          Pergunte sobre margens, impacto dos descontos, giro de produtos, fiado a receber ou saúde do caixa em{' '}
+                          <strong className="text-white">{periodo.label}</strong> usando os números reais da loja.
                         </p>
+                        <div className="flex flex-wrap gap-1.5 pt-1.5">
+                          {[
+                            'Resuma o desempenho financeiro do período',
+                            'Quanto dei de desconto e qual o impacto no faturamento?',
+                            'Quais produtos, setores e marcas mais venderam?',
+                          ].map((prompt) => (
+                            <button
+                              key={prompt}
+                              type="button"
+                              onClick={() => abrirBentoComPergunta(prompt)}
+                              className="rounded-full border border-white/15 bg-white/8 hover:bg-white/15 px-3 py-1 text-[11px] font-semibold text-white/90 transition-colors cursor-pointer"
+                            >
+                              {prompt}
+                            </button>
+                          ))}
+                        </div>
                       </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => abrirBentoComPergunta('')}
+                      className="inline-flex shrink-0 items-center justify-center gap-2 rounded-2xl bg-[#FFD60A] hover:bg-[#f5ca00] border border-[#E6B800] px-5 py-3.5 text-xs sm:text-sm font-extrabold text-[#17140A] shadow-sm transition-colors cursor-pointer"
+                    >
+                      <BentoAvatar size="xs" className="ring-0 bg-[#17140A] text-[#FFD60A]" />
+                      Pede para o Bento
+                    </button>
+                  </div>
+                </section>
+
+                {/* Gráficos Responsivos (Evolução, Pagamentos e Comparativo Bruto x Lucro) */}
+                <FinanceiroCharts
+                  serieDiaria={serieDiaria}
+                  meiosPagamentoLista={meiosPagamentoLista}
+                  resumo={resumo}
+                  ocultarValores={ocultarValores}
+                />
+
+                {/* Seção Recolhível: Melhores Dias da Semana e Datas de Pico */}
+                <section className="bg-white rounded-2xl border border-black/[0.08] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setMelhoresDiasAberto((prev) => !prev)}
+                    className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-[#FAFAFA] transition-colors cursor-pointer"
+                  >
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="text-sm font-bold text-[#1D1D1F]">
+                        Melhores dias da semana e datas de pico
+                      </span>
                       {melhorDiaSemana && melhorDiaSemana.faturamento > 0 && (
-                        <span className="rounded-full bg-[#FFF8D6] border border-[#F4D03F] px-3 py-1 text-[11px] font-bold text-[#7A5D00]">
+                        <span className="rounded-full bg-[#FFF8D6] border border-[#F4D03F] px-2.5 py-0.5 text-[11px] font-bold text-[#7A5D00]">
                           Pico: {melhorDiaSemana.nome}
                         </span>
                       )}
                     </div>
+                    <ChevronDown
+                      size={18}
+                      className={`text-[#6E6E73] transition-transform duration-200 ${melhoresDiasAberto ? 'rotate-180' : ''}`}
+                    />
+                  </button>
 
-                    <div className="space-y-2.5">
-                      {melhoresDiasSemana.map((dia) => {
-                        const ehPico = melhorDiaSemana && dia.diaIndex === melhorDiaSemana.diaIndex && dia.faturamento > 0
-                        return (
-                          <div key={dia.nome} className="space-y-1">
-                            <div className="flex items-center justify-between text-xs">
-                              <span className={`font-semibold ${ehPico ? 'text-[#1D1D1F]' : 'text-[#6E6E73]'}`}>
-                                {dia.nome} <span className="text-[11px] text-[#86868B]">({dia.qtdVendas} vendas)</span>
-                              </span>
-                              <span className="font-bold text-[#1D1D1F] tabular-nums">
-                                {formatBRL(dia.faturamento, ocultarValores)}
-                              </span>
-                            </div>
-                            <div className="h-2 rounded-full bg-[#F5F5F7] overflow-hidden">
-                              <div
-                                className={`h-full rounded-full ${ehPico ? 'bg-[#FFD60A]' : 'bg-[#1D1D1F]'}`}
-                                style={{ width: `${dia.percentualMax}%` }}
-                              />
-                            </div>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  </section>
-
-                  {/* Datas de maior movimento */}
-                  <section className="bg-white rounded-2xl border border-black/[0.08] p-5 space-y-4">
-                    <div>
-                      <h2 className="text-base font-bold text-[#1D1D1F]">Datas de Maior Faturamento</h2>
-                      <p className="text-xs text-[#6E6E73]">Dias mais fortes dentro do recorte atual</p>
-                    </div>
-
-                    {melhoresDatas.length === 0 ? (
-                      <p className="text-xs text-[#86868B] py-8 text-center">Nenhuma venda registrada no período.</p>
-                    ) : (
-                      <div className="divide-y divide-black/[0.06]">
-                        {melhoresDatas.slice(0, 6).map((d, idx) => (
-                          <div key={d.keyIso} className="py-2.5 flex items-center justify-between gap-2 text-xs">
-                            <div className="flex items-center gap-2.5">
-                              <span className="w-5 h-5 rounded-md bg-[#F5F5F7] font-bold text-[#6E6E73] flex items-center justify-center text-[11px]">
-                                {idx + 1}
-                              </span>
-                              <div>
-                                <p className="font-bold text-[#1D1D1F]">{d.dataLabel}</p>
-                                <p className="text-[11px] text-[#6E6E73]">{d.diaSemana} • {d.qtdVendas} venda(s)</p>
+                  {melhoresDiasAberto && (
+                    <div className="border-t border-black/[0.06] p-5 grid grid-cols-1 lg:grid-cols-[1.2fr_0.8fr] gap-5">
+                      <div className="space-y-3">
+                        <p className="text-xs font-semibold text-[#6E6E73]">
+                          Faturamento por dia da semana para orientar compras, promoções e escala
+                        </p>
+                        <div className="space-y-2.5">
+                          {melhoresDiasSemana.map((dia) => {
+                            const ehPico = melhorDiaSemana && dia.diaIndex === melhorDiaSemana.diaIndex && dia.faturamento > 0
+                            return (
+                              <div key={dia.nome} className="space-y-1">
+                                <div className="flex items-center justify-between text-xs">
+                                  <span className={`font-semibold ${ehPico ? 'text-[#1D1D1F]' : 'text-[#6E6E73]'}`}>
+                                    {dia.nome} <span className="text-[11px] text-[#86868B]">({dia.qtdVendas} vendas)</span>
+                                  </span>
+                                  <span className="font-bold text-[#1D1D1F] tabular-nums">
+                                    {formatBRL(dia.faturamento, ocultarValores)}
+                                  </span>
+                                </div>
+                                <div className="h-2 rounded-full bg-[#F5F5F7] overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full ${ehPico ? 'bg-[#FFD60A]' : 'bg-[#1D1D1F]'}`}
+                                    style={{ width: `${dia.percentualMax}%` }}
+                                  />
+                                </div>
                               </div>
-                            </div>
-                            <span className="font-extrabold text-[#1D1D1F] tabular-nums">
-                              {formatBRL(d.faturamento, ocultarValores)}
-                            </span>
-                          </div>
-                        ))}
+                            )
+                          })}
+                        </div>
                       </div>
-                    )}
-                  </section>
-                </div>
 
-                {/* Cards resumo apontando para as abas detalhadas */}
+                      <div className="space-y-3">
+                        <p className="text-xs font-semibold text-[#6E6E73]">
+                          Datas de maior faturamento no período
+                        </p>
+                        {melhoresDatas.length === 0 ? (
+                          <p className="text-xs text-[#86868B] py-6 text-center">Nenhuma venda registrada no período.</p>
+                        ) : (
+                          <div className="divide-y divide-black/[0.06]">
+                            {melhoresDatas.slice(0, 6).map((d, idx) => (
+                              <div key={d.keyIso} className="py-2 flex items-center justify-between gap-2 text-xs">
+                                <div className="flex items-center gap-2.5">
+                                  <span className="w-5 h-5 rounded-md bg-[#F5F5F7] font-bold text-[#6E6E73] flex items-center justify-center text-[11px]">
+                                    {idx + 1}
+                                  </span>
+                                  <div>
+                                    <p className="font-bold text-[#1D1D1F]">{d.dataLabel}</p>
+                                    <p className="text-[11px] text-[#6E6E73]">{d.diaSemana} • {d.qtdVendas} venda(s)</p>
+                                  </div>
+                                </div>
+                                <span className="font-extrabold text-[#1D1D1F] tabular-nums">
+                                  {formatBRL(d.faturamento, ocultarValores)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </section>
+
+                {/* Atalhos rápidos para abas detalhadas */}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <button
                     type="button"
                     onClick={() => setAbaAtiva('rankings')}
-                    className="bg-white rounded-2xl border border-black/[0.08] p-5 text-left hover:border-black/25 transition-colors space-y-2"
+                    className="bg-white rounded-2xl border border-black/[0.08] p-5 text-left hover:border-black/25 transition-colors space-y-2 cursor-pointer"
                   >
                     <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">Top Produto do Período</p>
                     <p className="text-sm font-bold text-[#1D1D1F] truncate">
@@ -875,7 +958,7 @@ export default function Financeiro() {
                   <button
                     type="button"
                     onClick={() => setAbaAtiva('estoque')}
-                    className="bg-white rounded-2xl border border-black/[0.08] p-5 text-left hover:border-black/25 transition-colors space-y-2"
+                    className="bg-white rounded-2xl border border-black/[0.08] p-5 text-left hover:border-black/25 transition-colors space-y-2 cursor-pointer"
                   >
                     <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">Capital em Estoque (Venda)</p>
                     <p className="text-lg font-extrabold text-[#1D1D1F] tabular-nums">
@@ -889,7 +972,7 @@ export default function Financeiro() {
                   <button
                     type="button"
                     onClick={() => setAbaAtiva('taxas')}
-                    className="bg-white rounded-2xl border border-black/[0.08] p-5 text-left hover:border-black/25 transition-colors space-y-2"
+                    className="bg-white rounded-2xl border border-black/[0.08] p-5 text-left hover:border-black/25 transition-colors space-y-2 cursor-pointer"
                   >
                     <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">Líquido Estimado em Cartão</p>
                     <p className="text-lg font-extrabold text-[#1D1D1F] tabular-nums">
@@ -1433,11 +1516,16 @@ export default function Financeiro() {
       {/* DRAWER DO ASSISTENTE FINANCEIRO BENTO */}
       <BentoFinanceiroDrawer
         aberto={bentoAberto}
-        onFechar={() => setBentoAberto(false)}
+        onFechar={() => {
+          setBentoAberto(false)
+          setBentoPromptInicial('')
+        }}
         periodoInicio={periodo.inicioIso}
         periodoFim={periodo.fimIso}
         periodoLabel={periodo.label}
         taxasCartao={taxasNumericas}
+        promptInicial={bentoPromptInicial}
+        onPromptConsumido={() => setBentoPromptInicial('')}
       />
 
       {/* MODAL DE PAGAMENTO RÁPIDO DO DEVEDOR */}
@@ -1662,6 +1750,25 @@ export default function Financeiro() {
                               <p className="text-[11px] font-semibold text-emerald-700 tabular-nums">
                                 Desconto aplicado: - {formatBRL(venda.desconto, ocultarValores)}
                               </p>
+                            )}
+                            {String(venda.metodo_pagamento || '').toLowerCase().includes('ficha') && (
+                              venda.ficha_vinculada ? (
+                                <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1.5 rounded-lg border border-emerald-200">
+                                  <span className="inline-flex items-center gap-1 shrink-0">
+                                    <CheckCircle2 size={12} /> Ficha vinculada
+                                  </span>
+                                  <span className="font-semibold truncate">
+                                    {venda.ficha_cliente_nome || 'Vinculada'}
+                                  </span>
+                                </div>
+                              ) : (
+                                <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-amber-800 bg-amber-50 px-2.5 py-1.5 rounded-lg border border-amber-200">
+                                  <span className="inline-flex items-center gap-1">
+                                    <NotepadText size={12} /> Ficha / Venda a Prazo
+                                  </span>
+                                  <span className="uppercase tracking-wider">Pendente de vínculo</span>
+                                </div>
+                              )
                             )}
                             <div className="border-t border-black/[0.06] pt-2 space-y-1">
                               {(venda.vendas_itens || []).map((item) => (
