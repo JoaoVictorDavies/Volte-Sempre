@@ -270,12 +270,15 @@ export default function Financeiro() {
         .toLocaleDateString('pt-BR', { month: 'long' })
       const flagRelatorio = `relatorio_gerado_${profile.loja_id}_${hoje.getFullYear()}_${hoje.getMonth()}`
       if (!localStorage.getItem(flagRelatorio)) {
-        dispararNotificacao(
-          'Fechamento Mensal Disponível',
-          `O relatório financeiro de ${mesPassado.toUpperCase()} já está disponível no painel.`,
-          profile.loja_id,
-          { modulo: 'financeiro', url: '/financeiro' },
-        )
+        dispararNotificacao({
+          modulo: 'financeiro',
+          categoria: 'relatorio',
+          tone: 'info',
+          subtitulo: 'Fechamento mensal',
+          titulo: 'Fechamento mensal disponível',
+          mensagem: `O relatório financeiro de ${mesPassado.toUpperCase()} já está pronto para consulta.`,
+          url: '/financeiro',
+        })
           .then(() => localStorage.setItem(flagRelatorio, 'true'))
           .catch((err) => console.error('Erro ao enviar fechamento mensal:', err))
       }
@@ -430,14 +433,19 @@ export default function Financeiro() {
 
       const saldoRestante = Math.max(0, devedorPagamentoModal.saldoDevido - valorNum)
       const quitada = saldoRestante <= 0.009
-      await dispararNotificacao(
-        quitada ? 'Ficha Quitada' : 'Pagamento em Ficha Recebido',
-        quitada
+      void dispararNotificacao({
+        modulo: 'financeiro',
+        categoria: 'venda',
+        tone: 'venda',
+        subtitulo: quitada ? 'Ficha quitada' : 'Recebimento de ficha',
+        titulo: quitada
+          ? `Ficha quitada — ${devedorPagamentoModal.nome}`
+          : `Pagamento recebido — ${formatBRL(valorNum)}`,
+        mensagem: quitada
           ? `${devedorPagamentoModal.nome} quitou o saldo de ${formatBRL(valorNum)}.`
           : `${devedorPagamentoModal.nome} abateu ${formatBRL(valorNum)}. Saldo restante: ${formatBRL(saldoRestante)}.`,
-        profile.loja_id,
-        { modulo: 'fiado', url: '/fiado' },
-      ).catch(() => {})
+        url: '/fiado',
+      })
 
       setDevedorPagamentoModal(null)
       setPagamentoFiadoForm({ valor: '', metodo: 'pix', observacao: '' })
@@ -463,7 +471,17 @@ export default function Financeiro() {
     })
     if (!ok) {
       alert('Permita janelas pop-up no navegador para abrir e baixar o Relatório em PDF.')
+      return
     }
+    void dispararNotificacao({
+      modulo: 'financeiro',
+      categoria: 'relatorio',
+      tone: 'info',
+      subtitulo: 'Relatório exportado',
+      titulo: `Relatório PDF gerado — ${periodo.label}`,
+      mensagem: `${profile?.nome?.split(' ')[0] || 'Gestor'} gerou o relatório gerencial de ${periodo.label} (${nomeLoja || 'loja'}).`,
+      url: '/financeiro',
+    })
   }
 
   const rankingsFiltrados = useMemo(() => {

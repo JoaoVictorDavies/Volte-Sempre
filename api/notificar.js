@@ -115,7 +115,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true })
     }
 
-    // 3. TESTAR NOTIFICAÇÃO APENAS NO APARELHO DO USUÁRIO ATUAL
+    // 3. TESTAR NOTIFICAÇÃO EM TODOS OS APARELHOS DO USUÁRIO ATUAL
     if (action === 'testar') {
       const result = await sendModularNotification({
         supabaseAdmin,
@@ -123,8 +123,11 @@ export default async function handler(req, res) {
         lojaId: profile.loja_id,
         modulo: 'sistema',
         onlyUserId: authData.user.id,
-        titulo: 'Volte!Sempre — Notificações ativas',
-        mensagem: `Olá, ${profile.nome?.split(' ')[0] || 'equipe'}! Este aparelho já está pronto para receber alertas da loja.`,
+        categoria: 'venda',
+        tone: 'venda',
+        subtitulo: 'Teste multi-aparelho',
+        titulo: 'Volte!Sempre — Alertas ativos e sincronizados',
+        mensagem: `Olá, ${profile.nome?.split(' ')[0] || 'equipe'}! Visual, som e vibração ativos no celular e no computador.`,
         url: '/inicio',
       })
 
@@ -134,7 +137,7 @@ export default async function handler(req, res) {
           skippedReason: result.skippedReason,
         })
       }
-      if (result.skippedReason === 'NO_ACTIVE_SUBSCRIPTIONS') {
+      if (result.skippedReason === 'NO_ACTIVE_RECIPIENTS' || result.skippedReason === 'NO_ACTIVE_SUBSCRIPTIONS') {
         return res.status(400).json({
           error: 'Nenhum dispositivo ativo encontrado para sua conta. Clique em "Ativar notificações" e permita os alertas no navegador.',
           skippedReason: result.skippedReason,
@@ -158,6 +161,12 @@ export default async function handler(req, res) {
     const modulo = typeof req.body?.modulo === 'string' ? req.body.modulo.trim() : 'pdv'
     const url = typeof req.body?.url === 'string' ? req.body.url.trim() : null
     const onlyOwner = Boolean(req.body?.only_owner || modulo === 'planos')
+    const broadcastAll = Boolean(req.body?.broadcast_all)
+    const onlyUserId = typeof req.body?.only_user_id === 'string' ? req.body.only_user_id.trim() || null : null
+    const excludeUserId = typeof req.body?.exclude_user_id === 'string' ? req.body.exclude_user_id.trim() || null : null
+    const categoria = typeof req.body?.categoria === 'string' ? req.body.categoria.trim() || null : null
+    const tone = typeof req.body?.tone === 'string' ? req.body.tone.trim() || null : null
+    const subtitulo = typeof req.body?.subtitulo === 'string' ? req.body.subtitulo.trim() || null : null
 
     if (!titulo || !mensagem || titulo.length > 120 || mensagem.length > 1000) {
       return res.status(400).json({ error: 'Título ou mensagem inválidos.' })
@@ -172,6 +181,12 @@ export default async function handler(req, res) {
       mensagem,
       url,
       onlyOwner,
+      broadcastAll,
+      onlyUserId,
+      excludeUserId,
+      categoria,
+      tone,
+      subtitulo,
     })
 
     if (result.skippedReason === 'ONESIGNAL_NOT_CONFIGURED') {

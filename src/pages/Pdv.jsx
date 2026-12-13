@@ -703,27 +703,19 @@ export default function Pdv() {
 
       const nomesMetodos = vendaCadastrada.metodo_pagamento
       const vendaItens = vendaCadastrada.vendas_itens || []
-      const itensEsgotados = new Set(
-        carrinho
-          .filter((item) => {
-            const produtoAtual = estoqueCompleto.find((produto) => produto.id === item.id)
-            return produtoAtual
-              && produtoAtual.estoqueTotal > 0
-              && produtoAtual.estoqueTotal <= item.qtd
-          })
-          .map((item) => item.nome),
-      )
-      const itensEstoqueBaixo = carrinho
-        .map((item) => {
-          const produtoAtual = estoqueCompleto.find((produto) => produto.id === item.id)
-          if (!produtoAtual || produtoAtual.estoqueTotal <= item.qtd) return null
-          const restante = Number(produtoAtual.estoqueTotal) - Number(item.qtd)
-          if (restante >= 1 && restante <= 3) {
-            return { nome: item.nome, restante }
-          }
-          return null
-        })
-        .filter(Boolean)
+      const itensEsgotados = new Map()
+      const itensEstoqueBaixo = []
+      for (const item of carrinho) {
+        const produtoAtual = estoqueCompleto.find((produto) => produto.id === item.id)
+        if (!produtoAtual) continue
+        const saldoAnterior = Number(produtoAtual.estoqueTotal || 0)
+        const restante = saldoAnterior - Number(item.qtd || 0)
+        if (restante <= 0) {
+          itensEsgotados.set(item.nome, saldoAnterior > 0 ? 'zerou_agora' : 'ja_zerado')
+        } else if (restante >= 1 && restante <= 3) {
+          itensEstoqueBaixo.push({ nome: item.nome, restante })
+        }
+      }
       const totalVenda = Number(vendaCadastrada.total)
       const descontoVenda = Number(vendaCadastrada.desconto || 0)
       const subtotalVenda = Number(vendaCadastrada.subtotal || 0) > 0
@@ -749,28 +741,40 @@ export default function Pdv() {
         ...previous.filter((venda) => venda.id !== novaVendaRegistrada.id),
       ])
 
-      for (const nome of itensEsgotados) {
-        await dispararNotificacao(
-          'Estoque Zerado',
-          `O produto "${nome}" atingiu estoque zerado após venda no caixa. Providencie reposição.`,
-          sessaoAtiva.loja_id,
-          { modulo: 'estoque', url: '/estoque' },
-        ).catch((error) => console.error('Erro na notificação de estoque:', error))
+      for (const [nome, motivo] of itensEsgotados.entries()) {
+        void dispararNotificacao({
+          modulo: 'estoque',
+          broadcastAll: true,
+          categoria: 'estoque_esgotado',
+          tone: 'alerta',
+          subtitulo: 'Produto esgotado na loja',
+          titulo: `Estoque zerado: ${nome}`,
+          mensagem: motivo === 'zerou_agora'
+            ? `O produto "${nome}" acabou de esgotar após venda no caixa. Avise para reposição.`
+            : `Venda registrada para "${nome}", que segue com estoque zerado na loja.`,
+          url: '/estoque',
+        })
       }
       for (const itemBaixo of itensEstoqueBaixo) {
-        await dispararNotificacao(
-          'Estoque Mínimo Atingido',
-          `O produto "${itemBaixo.nome}" ficou com apenas ${itemBaixo.restante} un. em estoque.`,
-          sessaoAtiva.loja_id,
-          { modulo: 'estoque', url: '/estoque' },
-        ).catch((error) => console.error('Erro na notificação de estoque mínimo:', error))
+        void dispararNotificacao({
+          modulo: 'estoque',
+          categoria: 'cadastro',
+          tone: 'alerta',
+          subtitulo: 'Estoque baixo',
+          titulo: `Atenção no estoque: ${itemBaixo.nome}`,
+          mensagem: `O produto "${itemBaixo.nome}" ficou com apenas ${itemBaixo.restante} un. em estoque.`,
+          url: '/estoque',
+        })
       }
-      await dispararNotificacao(
-        'Venda Concluída',
-        `Venda de ${formatBRL(totalVenda)}${descontoVenda > 0 ? ` (Desc: ${formatBRL(descontoVenda)})` : ''} registrada por ${sessaoAtiva.operador} (${nomesMetodos}).`,
-        sessaoAtiva.loja_id,
-        { modulo: 'pdv', url: '/financeiro' },
-      ).catch((error) => console.error('Erro na notificação:', error))
+      void dispararNotificacao({
+        modulo: 'pdv',
+        categoria: 'venda',
+        tone: 'venda',
+        subtitulo: 'Venda no caixa',
+        titulo: `Venda concluída — ${formatBRL(totalVenda)}`,
+        mensagem: `${sessaoAtiva.operador} finalizou ${vendaItens.length} item(ns) no ${nomesMetodos}${descontoVenda > 0 ? ` (desc. ${formatBRL(descontoVenda)})` : ''}.`,
+        url: '/financeiro',
+      })
 
       setCarrinho([])
       setUltimoProduto(null)

@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js'
 import { GoogleGenerativeAI } from '@google/generative-ai'
+import { sendModularNotification } from '../lib/onesignalServer.js'
 
 const WEEKDAYS_PT = [
   'Domingo',
@@ -568,6 +569,29 @@ export default async function handler(req, res) {
       usageData = usageRes.data || null
     } catch (usageErr) {
       console.warn('Falha ao registrar tokens do Bento Financeiro:', usageErr)
+    }
+
+    const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY
+    if (serviceRoleKey) {
+      try {
+        const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
+          auth: { persistSession: false, autoRefreshToken: false },
+        })
+        await sendModularNotification({
+          supabaseAdmin,
+          env,
+          lojaId: profile.loja_id,
+          modulo: 'financeiro',
+          categoria: 'bento',
+          tone: 'bento',
+          subtitulo: 'Bento Financeiro',
+          titulo: 'Bento respondeu sua análise financeira',
+          mensagem: replyText.replace(/\s+/g, ' ').slice(0, 140),
+          url: '/financeiro',
+        })
+      } catch (notifErr) {
+        console.warn('Falha ao notificar resposta do Bento Financeiro:', notifErr)
+      }
     }
 
     return res.status(200).json({

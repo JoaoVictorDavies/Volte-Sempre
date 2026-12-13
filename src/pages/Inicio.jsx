@@ -5,6 +5,7 @@ import { useAuth } from '../context/useAuth'
 import { supabase } from '../services/supabase'
 import { hasAnyAdminPermission, hasPermission } from '../constants/permissions'
 import { getDailyVerse, millisecondsUntilLocalMidnight } from '../utils/dailyVerse'
+import { dispararAlertaDiarioUnico } from '../services/notificacoes'
 
 function formatMinutesRemaining(totalMinutes) {
   const mins = Math.max(0, Number(totalMinutes || 0))
@@ -27,6 +28,30 @@ export default function Inicio() {
   const podeFiado = hasPermission(profile, 'fiado')
   const temModulosAdmin = hasAnyAdminPermission(profile)
   const versiculo = getDailyVerse(user?.id)
+
+  useEffect(() => {
+    if (!isOwner || !profile?.loja_id || !subscriptionStatus) return
+    if (
+      subscriptionStatus.aviso_tipo === 'carencia_inadimplencia'
+      || subscriptionStatus.status === 'inadimplente'
+      || subscriptionStatus.status === 'suspensa'
+      || subscriptionStatus.bloqueada
+    ) {
+      const foiCartao = subscriptionStatus.metodo_pagamento === 'CREDIT_CARD'
+      void dispararAlertaDiarioUnico('inicio_planos_inadimplencia', {
+        modulo: 'planos',
+        onlyOwner: true,
+        categoria: 'assinatura_alerta',
+        tone: 'alerta',
+        subtitulo: 'Assinatura pendente',
+        titulo: 'Regularize sua assinatura Volte!Sempre',
+        mensagem: foiCartao
+          ? 'Falha na cobrança do cartão de crédito. Acesse Planos para trocar o cartão ou mudar para Pix Automático.'
+          : 'Há uma pendência na assinatura da loja. Acesse Planos para regularizar ou escolher outra forma de pagamento.',
+        url: '/planos',
+      })
+    }
+  }, [isOwner, profile?.loja_id, subscriptionStatus])
 
   useEffect(() => {
     const timer = window.setTimeout(() => {

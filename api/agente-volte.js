@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js'
 import { GoogleGenerativeAI } from '@google/generative-ai'
+import { sendModularNotification } from '../lib/onesignalServer.js'
 
 const ALLOWED_ACTION_TYPES = new Set([
   'criar_setor',
@@ -601,6 +602,31 @@ export default async function handler(req, res) {
       p_tokens: tokenCount,
       p_somente_verificar: false,
     })
+
+    const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY
+    if (serviceRoleKey && reply) {
+      try {
+        const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
+          auth: { persistSession: false, autoRefreshToken: false },
+        })
+        await sendModularNotification({
+          supabaseAdmin,
+          env,
+          lojaId: profile.loja_id,
+          modulo: 'agente_ia',
+          categoria: 'bento',
+          tone: 'bento',
+          subtitulo: 'Bento IA',
+          titulo: sanitizedAction
+            ? 'Bento preparou uma ação para revisão'
+            : 'Bento respondeu sua mensagem',
+          mensagem: reply.replace(/\s+/g, ' ').slice(0, 140),
+          url: '/registro-ia',
+        })
+      } catch (notifErr) {
+        console.warn('Falha ao notificar resposta do Bento:', notifErr)
+      }
+    }
 
     return res.status(200).json({
       reply,

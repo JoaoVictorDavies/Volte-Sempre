@@ -70,13 +70,15 @@ export default function Fiado() {
         && new Date(conta.criado_em).getTime() <= limiteAtraso,
     )
     if (contasEmAtraso.length > 0) {
-      void dispararAlertaDiarioUnico(
-        'fiado_atrasadas',
-        'Fichas em Acompanhamento',
-        `${contasEmAtraso.length} ficha(s) a prazo estão em aberto há mais de 30 dias.`,
-        profile.loja_id,
-        { modulo: 'fiado', url: '/fiado' },
-      )
+      void dispararAlertaDiarioUnico('fiado_atrasadas', {
+        modulo: 'fiado',
+        categoria: 'fiado',
+        tone: 'alerta',
+        subtitulo: 'Fichas em atraso',
+        titulo: 'Fichas em acompanhamento',
+        mensagem: `${contasEmAtraso.length} ficha(s) a prazo estão em aberto há mais de 30 dias.`,
+        url: '/fiado',
+      })
     }
 
     return (listaClientes || []).map((cliente) => {
@@ -292,12 +294,15 @@ export default function Fiado() {
       })
 
       // Dispara a notificação de nova dívida
-      await dispararNotificacao(
-        'Nova Ficha Vinculada',
-        `Uma compra do caixa (R$ ${valorFicha.toFixed(2)}) foi vinculada à ficha de ${clienteSelecionado.nome}.`,
-        profile.loja_id,
-        { modulo: 'fiado', url: '/fiado' },
-      ).catch(err => console.error('Erro notificação:', err))
+      void dispararNotificacao({
+        modulo: 'fiado',
+        categoria: 'fiado',
+        tone: 'info',
+        subtitulo: 'Nova ficha vinculada',
+        titulo: `Ficha vinculada — R$ ${valorFicha.toFixed(2)}`,
+        mensagem: `Compra do caixa vinculada à ficha de ${clienteSelecionado.nome}.`,
+        url: '/fiado',
+      })
 
       alert("Compra vinculada com sucesso!")
       setModalVincularVenda(false)
@@ -334,12 +339,15 @@ export default function Fiado() {
       })
 
       // Dispara a notificação
-      await dispararNotificacao(
-        'Nova Venda a Prazo',
-        `Lançamento de R$ ${valor.toFixed(2)} adicionado à ficha de ${clienteSelecionado.nome}.`,
-        profile.loja_id,
-        { modulo: 'fiado', url: '/fiado' },
-      ).catch(err => console.error('Erro notificação:', err))
+      void dispararNotificacao({
+        modulo: 'fiado',
+        categoria: 'fiado',
+        tone: 'info',
+        subtitulo: 'Venda a prazo',
+        titulo: `Lançamento em ficha — R$ ${valor.toFixed(2)}`,
+        mensagem: `Lançamento adicionado à ficha de ${clienteSelecionado.nome}.`,
+        url: '/fiado',
+      })
 
       alert("Débito manual lançado!")
       setModalNovoDebito(false)
@@ -379,14 +387,17 @@ export default function Fiado() {
 
       const saldoRestante = Math.max(0, Number(clienteSelecionado.saldoDevido || 0) - valorAbater)
       const quitada = saldoRestante <= 0.009
-      await dispararNotificacao(
-        quitada ? 'Ficha Quitada' : 'Pagamento em Ficha Recebido',
-        quitada
+      void dispararNotificacao({
+        modulo: 'fiado',
+        categoria: 'venda',
+        tone: 'venda',
+        subtitulo: quitada ? 'Ficha quitada' : 'Pagamento em ficha',
+        titulo: quitada ? `Ficha quitada — ${clienteSelecionado.nome}` : `Pagamento recebido — R$ ${valorAbater.toFixed(2)}`,
+        mensagem: quitada
           ? `${clienteSelecionado.nome} quitou integralmente o saldo com R$ ${valorAbater.toFixed(2)}.`
           : `${clienteSelecionado.nome} abateu R$ ${valorAbater.toFixed(2)}. Saldo restante: R$ ${saldoRestante.toFixed(2)}.`,
-        profile.loja_id,
-        { modulo: 'fiado', url: '/fiado' },
-      ).catch(err => console.error('Erro notificação:', err))
+        url: '/fiado',
+      })
 
       alert("Pagamento registrado com sucesso!")
       setModalPagamento(false)

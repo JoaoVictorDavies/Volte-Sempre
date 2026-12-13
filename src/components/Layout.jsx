@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, Outlet, useLocation } from 'react-router-dom'
-import { Bell, CheckCircle2, ChevronDown, Link2, LogOut, Send, User } from 'lucide-react'
+import { Bell, CheckCircle2, ChevronDown, Link2, LogOut, Send, User, Volume2, VolumeX } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
 import BrandLogo from './BrandLogo'
 import BrandWordmark from './BrandWordmark'
@@ -8,6 +8,12 @@ import AppByVolte from './AppByVolte'
 import { getDefaultHomeRoute } from '../constants/permissions'
 import { ativarNotificacoesNoAparelho, obterEstadoNotificacoes } from '../services/onesignal'
 import { testarNotificacaoAparelho } from '../services/notificacoes'
+import {
+  isSoundEnabled,
+  playNotificationChime,
+  setSoundEnabled,
+  triggerNotificationVibration,
+} from '../utils/notificationFeedback'
 
 export default function Layout() {
   const location = useLocation()
@@ -18,6 +24,7 @@ export default function Layout() {
   const [notifEstado, setNotifEstado] = useState(() => obterEstadoNotificacoes())
   const [notifCarregando, setNotifCarregando] = useState(false)
   const [notifFeedback, setNotifFeedback] = useState('')
+  const [somAtivo, setSomAtivo] = useState(() => isSoundEnabled())
   const menuRef = useRef(null)
 
   const isViewportLocked = location.pathname === '/registro-ia'
@@ -77,15 +84,29 @@ export default function Layout() {
     }
   }
 
+  const handleAlternarSom = () => {
+    const proximo = !somAtivo
+    setSomAtivo(proximo)
+    setSoundEnabled(proximo)
+    if (proximo) {
+      triggerNotificationVibration('info')
+      void playNotificationChime('info')
+    }
+  }
+
   const handleTestarNotificacao = async () => {
     setNotifFeedback('')
     setNotifCarregando(true)
     try {
+      if (somAtivo) {
+        triggerNotificationVibration('venda')
+        void playNotificationChime('venda')
+      }
       const resultado = await testarNotificacaoAparelho()
       setNotifFeedback(
         resultado?.sent > 0
-          ? 'Notificação de teste enviada para este aparelho.'
-          : 'Solicitação concluída. Confira se os alertas do navegador estão permitidos.',
+          ? 'Notificação de teste enviada para todos os seus aparelhos conectados.'
+          : 'Solicitação concluída. Confira se os alertas do navegador estão permitidos neste aparelho.',
       )
     } catch (error) {
       setNotifFeedback(error?.message || 'Não foi possível enviar a notificação de teste.')
@@ -190,9 +211,23 @@ export default function Layout() {
                         }`}
                       >
                         <Send size={12} />
-                        Testar notificação
+                        Testar em todos meus aparelhos
                       </button>
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={handleAlternarSom}
+                      className="w-full flex items-center justify-between gap-2 rounded-xl border border-black/[0.07] bg-[#F5F5F7]/70 hover:bg-[#F5F5F7] px-2.5 py-1.5 text-[11px] font-medium text-[#1D1D1F] transition-colors"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        {somAtivo ? <Volume2 size={13} className="text-emerald-700" /> : <VolumeX size={13} className="text-[#6E6E73]" />}
+                        Som e vibração nos alertas
+                      </span>
+                      <span className={`font-bold ${somAtivo ? 'text-emerald-700' : 'text-[#6E6E73]'}`}>
+                        {somAtivo ? 'Ligado' : 'Mudo'}
+                      </span>
+                    </button>
 
                     {notifFeedback && (
                       <p className="rounded-lg bg-[#F5F5F7] px-2.5 py-1.5 text-[11px] leading-relaxed text-[#6E6E73]">

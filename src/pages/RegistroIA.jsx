@@ -13,6 +13,7 @@ import { BentoAvatar, BentoBadge } from '../components/BentoIdentity'
 import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
 import { getDefaultHomeRoute } from '../constants/permissions'
+import { dispararNotificacao } from '../services/notificacoes'
 
 const QUICK_PROMPTS = [
   'Cadastrar marca Volte Essências no setor Perfumaria',
@@ -312,6 +313,22 @@ export default function RegistroIA() {
         proposedAction: editedAction,
         actionStatus: 'aplicado',
         actionError: null,
+      })
+
+      const acaoTituloMap = {
+        criar_setor: `Setor cadastrado pelo Bento: ${data.nome || ''}`,
+        criar_marca: `Marca cadastrada pelo Bento: ${data.nome || ''}`,
+        cadastrar_produto: `Produto cadastrado pelo Bento: ${data.nome || ''}`,
+        atualizar_produto: `Produto atualizado pelo Bento: ${data.nome || ''}`,
+      }
+      void dispararNotificacao({
+        modulo: 'agente_ia',
+        categoria: 'bento',
+        tone: 'bento',
+        subtitulo: 'Bento IA • Alteração aplicada',
+        titulo: (acaoTituloMap[type] || 'Ação concluída pelo Bento').slice(0, 110),
+        mensagem: `${profile?.nome?.split(' ')[0] || 'Operador'} confirmou a alteração assistida pelo Bento.`,
+        url: type === 'cadastrar_produto' || type === 'atualizar_produto' ? '/estoque' : '/registro-ia',
       })
     } catch (error) {
       updateCardState({

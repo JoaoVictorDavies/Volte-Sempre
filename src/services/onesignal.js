@@ -1,8 +1,59 @@
 import OneSignal from 'react-onesignal'
 import { supabase } from './supabase'
+import { triggerSensoryFeedback } from '../utils/notificationFeedback'
+
+export const VOLTE_NOTIF_TOAST_EVENT = 'volte:notif-toast'
 
 let initPromise = null
 let activeSubscriptionListener = null
+let activeForegroundListener = null
+let recentFeedbackFingerprints = new Map()
+
+function emitSensoryAndToast({ titulo, mensagem, categoria, tone, subtitulo, path, icon }) {
+  const key = `${titulo || ''}|${mensagem || ''}|${categoria || ''}`
+  const now = Date.now()
+  const prev = recentFeedbackFingerprints.get(key)
+  if (prev && now - prev < 3500) return
+  recentFeedbackFingerprints.set(key, now)
+  if (recentFeedbackFingerprints.size > 30) {
+    const oldest = recentFeedbackFingerprints.keys().next().value
+    if (oldest) recentFeedbackFingerprints.delete(oldest)
+  }
+
+  void triggerSensoryFeedback(tone || 'info')
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(VOLTE_NOTIF_TOAST_EVENT, {
+        detail: { titulo, mensagem, categoria, tone, subtitulo, path, icon },
+      }),
+    )
+  }
+}
+
+export function registrarOuvinteDePushEmSegundoPlano() {
+  if (typeof window === 'undefined' || typeof BroadcastChannel !== 'function') {
+    return () => {}
+  }
+  const channel = new BroadcastChannel('volte_push_events')
+  const onMessage = (event) => {
+    const data = event?.data
+    if (!data || data.type !== 'PUSH_RECEIVED') return
+    emitSensoryAndToast({
+      titulo: data.titulo,
+      mensagem: data.mensagem,
+      categoria: data.categoria,
+      tone: data.tone || 'info',
+      subtitulo: data.subtitulo,
+      path: data.path,
+      icon: data.icon,
+    })
+  }
+  channel.addEventListener('message', onMessage)
+  return () => {
+    channel.removeEventListener('message', onMessage)
+    channel.close()
+  }
+}
 
 function getDeviceLabel() {
   if (typeof navigator === 'undefined') return 'Navegador'
@@ -66,6 +117,28 @@ export async function ensureOneSignalInitialized() {
   }
 
   await initPromise
+
+  if (!activeForegroundListener && OneSignal.Notifications?.addEventListener) {
+    activeForegroundListener = (event) => {
+      const notif = event?.notification || {}
+      const extra = notif.additionalData || {}
+      emitSensoryAndToast({
+        titulo: notif.title || 'Volte!Sempre',
+        mensagem: notif.body || '',
+        categoria: extra.categoria || 'cadastro',
+        tone: extra.tone || 'info',
+        subtitulo: extra.subtitulo || '',
+        path: extra.path || '',
+        icon: extra.icon || notif.icon || '',
+      })
+    }
+    try {
+      OneSignal.Notifications.addEventListener('foregroundWillDisplay', activeForegroundListener)
+    } catch {
+      activeForegroundListener = null
+    }
+  }
+
   return true
 }
 
@@ -264,6 +337,10 @@ export async function desconectarOneSignal() {
     if (activeSubscriptionListener) {
       OneSignal.User.PushSubscription.removeEventListener('change', activeSubscriptionListener)
       activeSubscriptionListener = null
+    }
+    if (activeForegroundListener && OneSignal.Notifications?.removeEventListener) {
+      OneSignal.Notifications.removeEventListener('foregroundWillDisplay', activeForegroundListener)
+      activeForegroundListener = null
     }
     await OneSignal.logout()
   } catch (err) {

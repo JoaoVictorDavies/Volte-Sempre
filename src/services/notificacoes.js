@@ -1,79 +1,90 @@
 import { supabase } from './supabase'
 
-export const dispararNotificacao = async (titulo, mensagem, lojaId, options = {}) => {
-  const { data, error } = await supabase.auth.getSession()
-  if (error) throw error
-  if (!data.session?.access_token) {
-    throw new Error('É necessário estar autenticado para enviar notificações.')
+export async function dispararNotificacao({
+  modulo,
+  titulo,
+  mensagem,
+  url,
+  onlyOwner = false,
+  onlyUserId = null,
+  excludeUserId = null,
+  broadcastAll = false,
+  categoria = null,
+  tone = null,
+  subtitulo = null,
+}) {
+  try {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession()
+    const token = session?.access_token
+    if (!token) return null
+
+    const resp = await fetch('/api/notificar', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        action: 'enviar',
+        modulo,
+        titulo,
+        mensagem,
+        url,
+        only_owner: onlyOwner,
+        only_user_id: onlyUserId,
+        exclude_user_id: excludeUserId,
+        broadcast_all: broadcastAll,
+        categoria,
+        tone,
+        subtitulo,
+      }),
+    })
+
+    if (!resp.ok) return null
+    return await resp.json()
+  } catch {
+    return null
   }
-
-  const resposta = await fetch('/api/notificar', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      Authorization: `Bearer ${data.session.access_token}`,
-    },
-    body: JSON.stringify({
-      action: 'enviar',
-      titulo,
-      mensagem,
-      loja_id: lojaId,
-      modulo: options.modulo || 'pdv',
-      url: options.url || null,
-      only_owner: Boolean(options.onlyOwner),
-    }),
-  })
-
-  const resultado = await resposta.json().catch(() => ({}))
-  if (!resposta.ok) {
-    throw new Error(resultado.error || 'Não foi possível enviar a notificação.')
-  }
-
-  return resultado
 }
 
-export const testarNotificacaoAparelho = async () => {
-  const { data, error } = await supabase.auth.getSession()
-  if (error) throw error
-  if (!data.session?.access_token) {
-    throw new Error('É necessário estar autenticado para testar notificações.')
+export async function testarNotificacaoAparelho() {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession()
+  const token = session?.access_token
+  if (!token) {
+    throw new Error('Sessão expirada. Faça login novamente.')
   }
 
-  const resposta = await fetch('/api/notificar', {
+  const resp = await fetch('/api/notificar', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Accept: 'application/json',
-      Authorization: `Bearer ${data.session.access_token}`,
+      Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({ action: 'testar' }),
   })
 
-  const resultado = await resposta.json().catch(() => ({}))
-  if (!resposta.ok) {
-    throw new Error(resultado.error || 'Não foi possível enviar a notificação de teste.')
+  const payload = await resp.json().catch(() => ({}))
+  if (!resp.ok) {
+    throw new Error(payload?.error || 'Não foi possível enviar a notificação de teste.')
   }
-
-  return resultado
+  return payload
 }
 
-export const dispararAlertaDiarioUnico = async (chave, titulo, mensagem, lojaId, options = {}) => {
-  if (!lojaId || !chave) return { skipped: true }
-  const hojeIso = new Date().toISOString().slice(0, 10)
-  const storageKey = `volte_notif_${chave}_${lojaId}_${hojeIso}`
-
+export function dispararAlertaDiarioUnico(chave, configuracao) {
+  if (typeof window === 'undefined' || !chave) return Promise.resolve(null)
+  const hoje = new Date().toISOString().slice(0, 10)
+  const storageKey = `volte_notif_diaria:${chave}:${hoje}`
   try {
-    if (localStorage.getItem(storageKey)) {
-      return { skipped: true }
+    if (window.localStorage.getItem(storageKey)) {
+      return Promise.resolve(null)
     }
-    const result = await dispararNotificacao(titulo, mensagem, lojaId, options)
-    if (result?.success || result?.skippedReason === 'NO_ACTIVE_SUBSCRIPTIONS') {
-      localStorage.setItem(storageKey, '1')
-    }
-    return result
-  } catch (err) {
-    console.warn(`Falha ao enviar alerta diário (${chave}):`, err)
-    return { error: err?.message }
+    window.localStorage.setItem(storageKey, '1')
+  } catch {
+    // ignore storage limits
   }
+  return dispararNotificacao(configuracao)
 }

@@ -4,6 +4,7 @@ import { supabase } from '../services/supabase'
 import { motion, AnimatePresence } from 'framer-motion'
 import { ArrowLeft, Layers, Tags, Plus, Trash2, Info, ChevronRight, ChevronDown, Package, Edit2, Check, X } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
+import { dispararNotificacao } from '../services/notificacoes'
 
 async function buscarSetores(lojaId) {
   const { data, error } = await supabase.from('setores')
@@ -92,6 +93,15 @@ export default function OrganizacaoCatalogo() {
       setSetores([...setores, data].sort((a, b) => a.nome.localeCompare(b.nome)))
       setSetorSelecionado(data)
       setMarcas([])
+      void dispararNotificacao({
+        modulo: 'organizacao_catalogo',
+        categoria: 'cadastro',
+        tone: 'info',
+        subtitulo: 'Catálogo atualizado',
+        titulo: `Novo setor: ${data.nome}`,
+        mensagem: `${profile.nome?.split(' ')[0] || 'Equipe'} adicionou o setor "${data.nome}" ao catálogo.`,
+        url: '/organizacao-catalogo',
+      })
     } catch (error) {
       alert("Erro ao adicionar setor: " + error.message)
     }
@@ -158,6 +168,15 @@ export default function OrganizacaoCatalogo() {
       if (error) throw error
       setNovaMarca('')
       setMarcas([...marcas, data].sort((a, b) => a.nome.localeCompare(b.nome)))
+      void dispararNotificacao({
+        modulo: 'organizacao_catalogo',
+        categoria: 'cadastro',
+        tone: 'info',
+        subtitulo: 'Catálogo atualizado',
+        titulo: `Nova marca: ${data.nome}`,
+        mensagem: `${profile.nome?.split(' ')[0] || 'Equipe'} vinculou a marca "${data.nome}" ao setor ${setorSelecionado.nome}.`,
+        url: '/organizacao-catalogo',
+      })
     } catch (error) {
       alert("Erro ao adicionar marca: " + error.message)
     }

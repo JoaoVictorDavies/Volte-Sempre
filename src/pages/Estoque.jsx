@@ -5,7 +5,7 @@ import { ChevronDown, ChevronUp, Calendar, DollarSign, Package, Edit2, Check, X,
 import LeitorCamera from '../components/LeitorCamera'
 import UploadFotoProduto from '../components/UploadFotoProduto' // ← Nosso novo componente!
 import { useAuth } from '../context/useAuth'
-import { dispararAlertaDiarioUnico } from '../services/notificacoes'
+import { dispararAlertaDiarioUnico, dispararNotificacao } from '../services/notificacoes'
 
 // Mini-componente para gerenciar a "gaveta" de lotes e a exibição de cada produto
 function ProdutoItem({ produto, onAtualizar, produtoDestacadoId }) {
@@ -152,6 +152,22 @@ function ProdutoItem({ produto, onAtualizar, produtoDestacadoId }) {
         .eq('loja_id', profile.loja_id)
 
       if (error) throw error
+
+      const saldoOutrosLotes = (produto.lotes || [])
+        .filter((item) => item.id !== lote.id && item.status !== 'esgotado')
+        .reduce((acc, item) => acc + Number(item.quantidade_atual || 0), 0)
+      if (qtdParsed === 0 && saldoOutrosLotes <= 0 && Number(lote.quantidade_atual || 0) > 0) {
+        void dispararNotificacao({
+          modulo: 'estoque',
+          broadcastAll: true,
+          categoria: 'estoque_esgotado',
+          tone: 'alerta',
+          subtitulo: 'Produto esgotado na loja',
+          titulo: `Estoque zerado: ${produto.nome}`,
+          mensagem: `O ajuste de lote zerou o saldo de "${produto.nome}" no estoque da loja.`,
+          url: '/estoque',
+        })
+      }
 
       setLoteEmEdicao(null)
       onAtualizar() // Recarrega os dados do estoque para atualizar o total e a lista
@@ -489,13 +505,16 @@ export default function Estoque() {
         const partes = []
         if (zeradosCount > 0) partes.push(`${zeradosCount} produto(s) zerado(s)`)
         if (baixosCount > 0) partes.push(`${baixosCount} com estoque baixo (até 3 un.)`)
-        void dispararAlertaDiarioUnico(
-          'estoque_critico',
-          'Alerta de Estoque',
-          `Resumo do estoque: ${partes.join(' e ')}.`,
-          profile.loja_id,
-          { modulo: 'estoque', url: '/estoque' },
-        )
+        void dispararAlertaDiarioUnico('estoque_critico', {
+          modulo: 'estoque',
+          broadcastAll: zeradosCount > 0,
+          categoria: zeradosCount > 0 ? 'estoque_esgotado' : 'cadastro',
+          tone: 'alerta',
+          subtitulo: zeradosCount > 0 ? 'Itens esgotados na loja' : 'Nível de estoque',
+          titulo: zeradosCount > 0 ? 'Produtos esgotados no estoque' : 'Alerta de estoque baixo',
+          mensagem: `Resumo do estoque: ${partes.join(' e ')}.`,
+          url: '/estoque',
+        })
       }
     } catch (error) {
       console.error("Erro ao carregar dados:", error)

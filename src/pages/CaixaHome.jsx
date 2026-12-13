@@ -82,12 +82,15 @@ export default function CaixaHome() {
       setSessaoAtiva(data)
       localStorage.setItem('volte_sessao_caixa', JSON.stringify(data))
       const horaAbertura = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-      await dispararNotificacao(
-        'Caixa Aberto',
-        `${profile.nome} iniciou a sessão do caixa às ${horaAbertura}.`,
-        profile.loja_id,
-        { modulo: 'pdv', url: '/caixa' },
-      ).catch((error) => console.error('Erro ao notificar abertura do caixa:', error))
+      await dispararNotificacao({
+        modulo: 'pdv',
+        categoria: 'caixa',
+        tone: 'info',
+        subtitulo: 'Abertura de caixa',
+        titulo: `Caixa aberto — ${profile.nome?.split(' ')[0] || 'Operador'}`,
+        mensagem: `${profile.nome} iniciou o turno do caixa às ${horaAbertura}.`,
+        url: '/caixa',
+      })
 
       navigate('/pdv')
     } catch (error) {
@@ -119,12 +122,15 @@ export default function CaixaHome() {
       const horaFechamento = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
       const totalGeral = Number(resumo?.geral || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
       const qtdVendasResumo = Number(resumo?.qtd_vendas || 0)
-      await dispararNotificacao(
-        'Caixa Fechado — Resumo',
-        `${sessaoParaFechar.operador} encerrou às ${horaFechamento} • ${qtdVendasResumo} venda(s) • Total: ${totalGeral}.`,
-        profile.loja_id,
-        { modulo: 'pdv', url: '/financeiro' },
-      ).catch((error) => console.error('Erro ao notificar fechamento do caixa:', error))
+      await dispararNotificacao({
+        modulo: 'pdv',
+        categoria: 'caixa',
+        tone: 'venda',
+        subtitulo: 'Fechamento de caixa',
+        titulo: `Caixa encerrado — ${totalGeral}`,
+        mensagem: `${sessaoParaFechar.operador} fechou o caixa às ${horaFechamento} • ${qtdVendasResumo} venda(s) no turno.`,
+        url: '/financeiro',
+      })
 
       // Exibe resumo apenas para o funcionário que fechou o próprio caixa
       const sessaoPropria = sessaoParaFechar.usuario_id === user.id

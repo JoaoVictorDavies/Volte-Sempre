@@ -289,19 +289,53 @@ export default async function handler(req, res) {
             lojaId: assinatura.loja_id,
             modulo: 'planos',
             onlyOwner: true,
-            titulo: 'Assinatura Confirmada',
-            mensagem: `Pagamento confirmado! O plano ${planoCodigo === 'escala' ? 'Escala' : 'Essencial'} está ativo na sua loja.`,
+            categoria: 'venda',
+            tone: 'venda',
+            subtitulo: 'Assinatura ativa',
+            titulo: 'Assinatura confirmada',
+            mensagem: `Pagamento aprovado! O plano ${planoCodigo === 'escala' ? 'Escala' : 'Essencial'} está ativo na sua loja.`,
             url: '/planos',
           })
-        } else if (event === 'PAYMENT_OVERDUE') {
+        } else if (
+          event === 'PAYMENT_OVERDUE'
+          || event === 'PAYMENT_CREDIT_CARD_CAPTURE_REFUSED'
+          || event === 'PAYMENT_REPROVED_BY_RISK_ANALYSIS'
+        ) {
+          const isCardIssue =
+            event === 'PAYMENT_CREDIT_CARD_CAPTURE_REFUSED'
+            || event === 'PAYMENT_REPROVED_BY_RISK_ANALYSIS'
+            || metodoPagamento === 'CREDIT_CARD'
           await sendModularNotification({
             supabaseAdmin,
             env,
             lojaId: assinatura.loja_id,
             modulo: 'planos',
             onlyOwner: true,
-            titulo: 'Pendência de Pagamento',
-            mensagem: 'Uma cobrança recorrente está vencida. Regularize em até 3 dias de carência para manter o acesso liberado.',
+            categoria: 'assinatura_alerta',
+            tone: 'alerta',
+            subtitulo: 'Atenção à assinatura',
+            titulo: isCardIssue ? 'Falha na cobrança do cartão' : 'Assinatura em atraso — regularize',
+            mensagem: isCardIssue
+              ? 'Não conseguimos cobrar seu cartão de crédito. Acesse Planos para trocar o cartão ou mudar para Pix Automático.'
+              : 'Sua assinatura está pendente de pagamento. Regularize em até 3 dias de carência para manter a loja liberada.',
+            url: '/planos',
+          })
+        } else if (
+          event === 'SUBSCRIPTION_INACTIVATED'
+          || event === 'SUBSCRIPTION_DELETED'
+          || event === 'PAYMENT_REFUNDED'
+        ) {
+          await sendModularNotification({
+            supabaseAdmin,
+            env,
+            lojaId: assinatura.loja_id,
+            modulo: 'planos',
+            onlyOwner: true,
+            categoria: 'assinatura_alerta',
+            tone: 'alerta',
+            subtitulo: 'Plano interrompido',
+            titulo: 'Assinatura precisa de atenção',
+            mensagem: 'Sua assinatura foi pausada ou estornada. Acesse Planos para escolher uma forma de pagamento e reativar.',
             url: '/planos',
           })
         }

@@ -3,7 +3,9 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 
 import { AuthProvider } from './context/AuthProvider'
 import { useAuth } from './context/useAuth'
-import { desconectarOneSignal, syncOneSignalForUser } from './services/onesignal'
+import { desconectarOneSignal, registrarOuvinteDePushEmSegundoPlano, syncOneSignalForUser } from './services/onesignal'
+import { unlockNotificationAudio } from './utils/notificationFeedback'
+import NotificationToastHost from './components/NotificationToastHost'
 import Layout from './components/Layout'
 import RequireAuth from './components/RequireAuth'
 import RequireLegalAcceptance from './components/RequireLegalAcceptance'
@@ -38,6 +40,11 @@ function AppRoutes() {
   const { user, profile, isLoading } = useAuth()
 
   useEffect(() => {
+    unlockNotificationAudio()
+    return registrarOuvinteDePushEmSegundoPlano()
+  }, [])
+
+  useEffect(() => {
     if (isLoading) return undefined
     if (!user || !profile?.ativo) {
       if (!user) {
@@ -63,6 +70,7 @@ function AppRoutes() {
 
   return (
     <>
+      <NotificationToastHost />
       <AppUpdateBanner />
       {profile && <InstalacaoBanner />}
       <Routes>

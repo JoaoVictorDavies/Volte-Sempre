@@ -7,6 +7,7 @@ import { FileText, Trash2, CheckCircle, PackagePlus, Loader2, Sparkles, DollarSi
 import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
 import { BentoAvatar, BentoBadge } from './BentoIdentity'
+import { dispararNotificacao } from '../services/notificacoes'
 
 const apiKey = import.meta.env.VITE_GEMINI_API_KEY 
 const genAI = apiKey ? new GoogleGenerativeAI(apiKey) : null
@@ -290,7 +291,18 @@ export default function RegistroIALote({ onVoltar }) {
         concluidos += 1
       }
 
-      setEtapa(3) 
+      setEtapa(3)
+      if (concluidos > 0) {
+        void dispararNotificacao({
+          modulo: 'agente_ia',
+          categoria: 'bento',
+          tone: 'bento',
+          subtitulo: 'Bento IA • Importação em lote',
+          titulo: `Lote cadastrado: ${concluidos} produto(s)`,
+          mensagem: `${profile?.nome?.split(' ')[0] || 'Operador'} concluiu o cadastro em lote via nota/PDF com o Bento.`,
+          url: '/estoque',
+        })
+      }
     } catch (error) {
       alert(
         `${concluidos} de ${totalInicial} produtos foram confirmados. Os itens restantes permanecem na lista; tente novamente para repetir a operação pendente sem duplicar registros. ${error.message}`,

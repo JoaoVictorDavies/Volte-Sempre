@@ -298,13 +298,15 @@ export default function Validades() {
         const partes = []
         if (lotesVencidos > 0) partes.push(`${lotesVencidos} lote(s) vencido(s)`)
         if (lotesProximos7d > 0) partes.push(`${lotesProximos7d} lote(s) vencendo em até 7 dias`)
-        void dispararAlertaDiarioUnico(
-          'validades_criticas',
-          'Alerta de Validades',
-          `Atenção: há ${partes.join(' e ')} no controle de validades.`,
-          profile.loja_id,
-          { modulo: 'validades', url: '/validades' },
-        )
+        void dispararAlertaDiarioUnico('validades_criticas', {
+          modulo: 'validades',
+          categoria: 'validade',
+          tone: 'alerta',
+          subtitulo: 'Controle de validades',
+          titulo: 'Atenção às validades do estoque',
+          mensagem: `Há ${partes.join(' e ')} aguardando conferência no controle de validades.`,
+          url: '/validades',
+        })
       }
     } catch (error) {
       console.error('Erro ao carregar validades:', error)

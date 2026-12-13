@@ -451,8 +451,11 @@ export default async function handler(req, res) {
             env: globalThis.process?.env || {},
             lojaId: convite.loja_id,
             modulo: 'equipe',
+            categoria: 'equipe',
+            tone: 'info',
+            subtitulo: 'Equipe conectada',
             excludeUserId: targetUserId,
-            titulo: 'Acesso de Equipe Ativado',
+            titulo: 'Acesso de equipe ativado',
             mensagem: `${nomeFuncionario} ativou o acesso à loja por QR Code / link.`,
             url: '/equipe',
           })

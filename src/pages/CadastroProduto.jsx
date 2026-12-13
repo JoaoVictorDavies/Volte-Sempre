@@ -6,6 +6,7 @@ import { ArrowLeft, ArrowRight, CheckCircle, Tag, FileText, Barcode, DollarSign,
 import LeitorCamera from '../components/LeitorCamera'
 import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
+import { dispararNotificacao } from '../services/notificacoes'
 
 const stepVariants = {
   initial: (dir) => ({ x: dir * 50, opacity: 0 }),
@@ -340,6 +341,18 @@ export default function CadastroProduto() {
       })
 
       setSucesso(true)
+
+      const nomeItem = isLoteMode ? (produtoExistente?.nome || 'Produto existente') : dados.nome.trim()
+      const qtdEntrada = parseInt(dados.estoque, 10) || 0
+      void dispararNotificacao({
+        modulo: 'cadastro_produto',
+        categoria: 'cadastro',
+        tone: 'info',
+        subtitulo: isLoteMode ? 'Novo lote registrado' : 'Novo produto cadastrado',
+        titulo: isLoteMode ? `Lote adicionado: ${nomeItem}` : `Produto cadastrado: ${nomeItem}`,
+        mensagem: `${profile?.nome?.split(' ')[0] || 'Equipe'} registrou ${qtdEntrada} un. no estoque.`,
+        url: '/estoque',
+      })
     } catch (error) {
       alert('Erro ao cadastrar: ' + error.message)
     } finally {

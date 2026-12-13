@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js'
+import { sendModularNotification } from '../lib/onesignalServer.js'
 
 const PLAN_CATALOG = {
   essencial: { codigo: 'essencial', nome: 'Plano Essencial', valor: 197.9 },
@@ -916,13 +917,37 @@ export default async function handler(req, res) {
         ...(remoteIp ? { remoteIp } : {}),
       }
 
-      const subscription = await asaasRequest({
-        baseUrl,
-        apiKey: asaasApiKey,
-        path: '/subscriptions',
-        method: 'POST',
-        body: subscriptionBody,
-      })
+      let subscription
+      try {
+        subscription = await asaasRequest({
+          baseUrl,
+          apiKey: asaasApiKey,
+          path: '/subscriptions',
+          method: 'POST',
+          body: subscriptionBody,
+        })
+      } catch (subErr) {
+        if (metodoPagamento === 'CREDIT_CARD') {
+          try {
+            await sendModularNotification({
+              supabaseAdmin,
+              env,
+              lojaId: profile.loja_id,
+              modulo: 'planos',
+              onlyOwner: true,
+              categoria: 'assinatura_alerta',
+              tone: 'alerta',
+              subtitulo: 'Falha no cartão de crédito',
+              titulo: 'Não foi possível aprovar seu cartão',
+              mensagem: 'Verifique os dados do cartão, troque por outro cartão ou escolha Pix Automático em Planos.',
+              url: '/planos',
+            })
+          } catch (notifErr) {
+            console.warn('Falha ao notificar recusa de cartão:', notifErr)
+          }
+        }
+        throw subErr
+      }
 
       // 6. Consulta a primeira cobrança gerada pela assinatura recorrente
       const paymentsList = await fetchSubscriptionPayments({
@@ -949,6 +974,23 @@ export default async function handler(req, res) {
           metodoFallback: metodoPagamento,
           eventTag: 'CHECKOUT_CONFIRMED',
         })
+        try {
+          await sendModularNotification({
+            supabaseAdmin,
+            env,
+            lojaId: profile.loja_id,
+            modulo: 'planos',
+            onlyOwner: true,
+            categoria: 'venda',
+            tone: 'venda',
+            subtitulo: 'Assinatura ativa',
+            titulo: 'Assinatura confirmada',
+            mensagem: `Pagamento aprovado! O ${plano.nome} já está liberado na sua loja.`,
+            url: '/planos',
+          })
+        } catch (notifErr) {
+          console.warn('Falha ao notificar ativação instantânea:', notifErr)
+        }
       } else {
         if (metodoPagamento === 'PIX_AUTOMATICO' && firstPayment?.id) {
           pixData = await fetchPixQrCode({

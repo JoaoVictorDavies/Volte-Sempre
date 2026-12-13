@@ -170,34 +170,53 @@ export default function Planos() {
 
         const lojaIdAlvo = st?.loja_id || profile?.loja_id
         if (lojaIdAlvo && st) {
-          if (st.aviso_tipo === 'carencia_inadimplencia') {
-            void dispararAlertaDiarioUnico(
-              'planos_carencia',
-              'Pendência de Assinatura',
-              `Sua assinatura está em carência (${st.dias_restantes_carencia} dia(s) restante(s)). Regularize para evitar pausa operacional.`,
-              lojaIdAlvo,
-              { modulo: 'planos', onlyOwner: true, url: '/planos' },
-            )
+          if (
+            st.aviso_tipo === 'carencia_inadimplencia'
+            || st.status === 'inadimplente'
+            || st.status === 'suspensa'
+            || st.bloqueada
+          ) {
+            const foiCartao = st.metodo_pagamento === 'CREDIT_CARD'
+            void dispararAlertaDiarioUnico('planos_carencia', {
+              modulo: 'planos',
+              onlyOwner: true,
+              categoria: 'assinatura_alerta',
+              tone: 'alerta',
+              subtitulo: 'Regularize sua assinatura',
+              titulo: st.bloqueada
+                ? 'Assinatura pendente — operação pausada'
+                : 'Falha ou atraso na assinatura',
+              mensagem: foiCartao
+                ? 'Houve pendência no cartão de crédito. Troque o cartão ou escolha Pix Automático em Planos para manter a loja ativa.'
+                : `Sua assinatura está pendente (${st.dias_restantes_carencia ?? 0} dia(s) de carência). Regularize o pagamento para liberar a operação.`,
+              url: '/planos',
+            })
           } else if (st.aviso_tipo === 'upgrade_estoque') {
-            void dispararAlertaDiarioUnico(
-              'planos_upgrade_estoque',
-              'Limite de Estoque do Plano Atingido',
-              `Seu estoque ativo ultrapassou R$ 200.000,00. Restam ${st.dias_restantes_upgrade} dia(s) para migrar ao Plano Escala.`,
-              lojaIdAlvo,
-              { modulo: 'planos', onlyOwner: true, url: '/planos' },
-            )
+            void dispararAlertaDiarioUnico('planos_upgrade_estoque', {
+              modulo: 'planos',
+              onlyOwner: true,
+              categoria: 'assinatura_alerta',
+              tone: 'alerta',
+              subtitulo: 'Limite de estoque atingido',
+              titulo: 'Limite do Plano Essencial atingido',
+              mensagem: `Seu estoque ativo ultrapassou R$ 200.000,00. Restam ${st.dias_restantes_upgrade} dia(s) para migrar ao Plano Escala.`,
+              url: '/planos',
+            })
           } else if (
             st.plano_codigo === 'essencial'
             && Number(st.tokens_ia_limite || 0) > 0
             && (Number(st.tokens_ia_consumidos || 0) / Number(st.tokens_ia_limite)) >= 0.8
           ) {
-            void dispararAlertaDiarioUnico(
-              'planos_tokens_ia',
-              'Cota Mensal do Volte AI Próxima do Limite',
-              'Você já utilizou mais de 80% dos tokens mensais do Plano Essencial.',
-              lojaIdAlvo,
-              { modulo: 'planos', onlyOwner: true, url: '/planos' },
-            )
+            void dispararAlertaDiarioUnico('planos_tokens_ia', {
+              modulo: 'planos',
+              onlyOwner: true,
+              categoria: 'bento',
+              tone: 'alerta',
+              subtitulo: 'Cota do Bento IA',
+              titulo: 'Cota mensal do Bento próxima do limite',
+              mensagem: 'Você já utilizou mais de 80% dos tokens mensais de IA do Plano Essencial.',
+              url: '/planos',
+            })
           }
         }
 

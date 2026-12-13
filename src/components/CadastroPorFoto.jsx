@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { supabase } from '../services/supabase'
 import { useAuth } from '../context/useAuth'
+import { dispararNotificacao } from '../services/notificacoes'
 import { callIdempotentRpc } from '../services/idempotentRpc'
 import LeitorCamera from './LeitorCamera'
 import { BentoAvatar, BentoBadge } from './BentoIdentity'
@@ -50,7 +51,7 @@ export default function CadastroPorFoto({
   onProdutoCadastrado,
 }) {
   const navigate = useNavigate()
-  const { user } = useAuth()
+  const { user, profile } = useAuth()
 
   // 'escolha' | 'scanner' | 'captura' | 'analisando' | 'revisao' | 'sucesso'
   const [etapa, setEtapa] = useState('escolha')
@@ -423,6 +424,15 @@ export default function CadastroPorFoto({
       })
 
       setUltimoSalvoNome(nomeLimpo)
+      void dispararNotificacao({
+        modulo: 'agente_ia',
+        categoria: 'bento',
+        tone: 'bento',
+        subtitulo: 'Bento IA • Cadastro por foto',
+        titulo: `Produto cadastrado: ${nomeLimpo}`,
+        mensagem: `${profile?.nome?.split(' ')[0] || 'Operador'} salvou ${qtdNum} un. via leitura visual do Bento.`,
+        url: '/estoque',
+      })
       if (onProdutoCadastrado) await onProdutoCadastrado()
       setEtapa('sucesso')
     } catch (error) {
