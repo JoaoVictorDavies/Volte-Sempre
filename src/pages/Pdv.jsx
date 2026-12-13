@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   CreditCard,
   FileText,
+  Lock,
   Minus,
   MinusCircle,
   NotepadText,
@@ -16,6 +17,7 @@ import {
   Plus,
   QrCode,
   Receipt,
+  RotateCcw,
   Search,
   ShoppingBag,
   Tag,
@@ -27,6 +29,7 @@ import { supabase } from '../services/supabase'
 import { dispararNotificacao } from '../services/notificacoes'
 import LeitorInterativo from '../components/LeitorInterativo'
 import BrandWordmark from '../components/BrandWordmark'
+import ProductThumbnail from '../components/ProductThumbnail'
 import { useAuth } from '../context/useAuth'
 
 const normalizarBusca = (str) => {
@@ -34,7 +37,20 @@ const normalizarBusca = (str) => {
   return str.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
 }
 
-const roundCurrency = (value) => Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100
+const toCents = (value) => Math.round((Number(value || 0) + Number.EPSILON) * 100)
+const fromCents = (cents) => Math.round(cents) / 100
+const roundCurrency = (value) => fromCents(toCents(value))
+
+function calcularCotasDivisao(totalReais, numPessoas) {
+  if (!Number.isFinite(numPessoas) || numPessoas < 2 || totalReais <= 0) return []
+  const totalCentavos = toCents(totalReais)
+  if (totalCentavos < numPessoas) return []
+  const baseCentavos = Math.floor(totalCentavos / numPessoas)
+  const restoCentavos = totalCentavos - (baseCentavos * numPessoas)
+  return Array.from({ length: numPessoas }, (_, idx) =>
+    fromCents(idx === numPessoas - 1 ? baseCentavos + restoCentavos : baseCentavos),
+  )
+}
 
 const formatBRL = (value) =>
   Number(value || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
@@ -71,6 +87,7 @@ export default function Pdv() {
   const [valorDescontoInput, setValorDescontoInput] = useState('')
   const [divisaoPessoas, setDivisaoPessoas] = useState('')
   const [usarCotaDivisao, setUsarCotaDivisao] = useState(false)
+  const [alertaDescontoBloqueado, setAlertaDescontoBloqueado] = useState('')
   const [erroPagamentoModal, setErroPagamentoModal] = useState('')
   const [processandoVenda, setProcessandoVenda] = useState(false)
   const [tentativaPendente, setTentativaPendente] = useState(null)
@@ -153,32 +170,39 @@ export default function Pdv() {
     [carrinho],
   )
 
-  // Separação de valores recebidos para bloquear troco em meios digitais/ficha
-  const totalDinheiro = roundCurrency(
-    pagamentos
-      .filter((p) => p.metodo === 'dinheiro')
-      .reduce((acc, p) => acc + (parseFloat(p.valor) || 0), 0),
-  )
-  const totalNaoDinheiro = roundCurrency(
-    pagamentos
-      .filter((p) => p.metodo !== 'dinheiro')
-      .reduce((acc, p) => acc + (parseFloat(p.valor) || 0), 0),
-  )
-  const totalRecebido = roundCurrency(totalDinheiro + totalNaoDinheiro)
-  const faltaPagar = roundCurrency(Math.max(0, total - totalRecebido))
-  const troco = roundCurrency(Math.max(0, totalRecebido - total))
+  // Separação de valores recebidos em centavos inteiros para evitar erro residual de R$ 0,01
+  const totalCentavos = toCents(total)
+  const totalDinheiroCentavos = pagamentos
+    .filter((p) => p.metodo === 'dinheiro')
+    .reduce((acc, p) => acc + toCents(parseFloat(p.valor) || 0), 0)
+  const totalNaoDinheiroCentavos = pagamentos
+    .filter((p) => p.metodo !== 'dinheiro')
+    .reduce((acc, p) => acc + toCents(parseFloat(p.valor) || 0), 0)
+  const totalRecebidoCentavos = totalDinheiroCentavos + totalNaoDinheiroCentavos
+  const faltaPagarCentavos = Math.max(0, totalCentavos - totalRecebidoCentavos)
+  const trocoCentavos = Math.max(0, totalRecebidoCentavos - totalCentavos)
 
-  const numeroPessoasDivisao = useMemo(() => {
-    const parsed = Number.parseInt(String(divisaoPessoas || '').trim(), 10)
-    return Number.isFinite(parsed) && parsed >= 2 ? Math.min(parsed, 50) : 0
-  }, [divisaoPessoas])
+  const totalDinheiro = fromCents(totalDinheiroCentavos)
+  const totalRecebido = fromCents(totalRecebidoCentavos)
+  const faltaPagar = fromCents(faltaPagarCentavos)
+  const troco = fromCents(trocoCentavos)
 
-  const valorCotaDivisao = useMemo(() => {
-    if (!numeroPessoasDivisao || total <= 0) return 0
-    return roundCurrency(total / numeroPessoasDivisao)
-  }, [numeroPessoasDivisao, total])
+  const parsedPessoasDivisao = Number.parseInt(String(divisaoPessoas || '').trim(), 10)
+  const numeroPessoasDivisao = Number.isFinite(parsedPessoasDivisao) && parsedPessoasDivisao >= 2
+    ? Math.min(parsedPessoasDivisao, 50)
+    : 0
 
-  const isPagamentoInvalido = totalNaoDinheiro > total
+  const cotasDivisao = calcularCotasDivisao(total, numeroPessoasDivisao)
+  const divisaoAtiva = Boolean(usarCotaDivisao && numeroPessoasDivisao >= 2)
+  const isContaDividida = Boolean(divisaoAtiva || pagamentos.length > 0)
+  const valorProximaCota = (() => {
+    if (!divisaoAtiva || cotasDivisao.length < 2) return 0
+    const idx = pagamentos.length
+    if (idx >= cotasDivisao.length - 1) return faltaPagar
+    return roundCurrency(Math.min(faltaPagar, cotasDivisao[idx]))
+  })()
+
+  const isPagamentoInvalido = totalNaoDinheiroCentavos > totalCentavos
   const hasPagamentoValorInvalido = pagamentos.some((p) => (parseFloat(p.valor) || 0) <= 0)
   const canConfirmarPagamento = !processandoVenda
     && !isDescontoInvalido
@@ -558,13 +582,22 @@ export default function Pdv() {
   const adicionarPagamento = (tipo, valorExplicito = null) => {
     if (faltaPagar <= 0 || isDescontoInvalido) return
     setErroPagamentoModal('')
+    setAlertaDescontoBloqueado('')
+    setDescontoAberto(false)
 
-    let valorBase = valorExplicito !== null
-      ? roundCurrency(valorExplicito)
-      : (usarCotaDivisao && valorCotaDivisao > 0 ? Math.min(faltaPagar, valorCotaDivisao) : faltaPagar)
+    let valorBase
+    if (valorExplicito !== null) {
+      valorBase = roundCurrency(valorExplicito)
+    } else if (divisaoAtiva && cotasDivisao.length >= 2) {
+      valorBase = pagamentos.length >= cotasDivisao.length - 1
+        ? faltaPagar
+        : roundCurrency(Math.min(faltaPagar, cotasDivisao[pagamentos.length]))
+    } else {
+      valorBase = faltaPagar
+    }
 
     if (tipo !== 'dinheiro') {
-      const faltaPermitida = roundCurrency(Math.max(0, total - totalNaoDinheiro))
+      const faltaPermitida = fromCents(Math.max(0, totalCentavos - totalNaoDinheiroCentavos))
       valorBase = roundCurrency(Math.min(valorBase, faltaPermitida))
     }
 
@@ -587,7 +620,7 @@ export default function Pdv() {
     setPagamentos((prev) => prev.map((p) => {
       if (p.id !== id) return p
       const valorAtual = parseFloat(p.valor) || 0
-      const novoValor = roundCurrency(valorAtual + faltaPagar)
+      const novoValor = fromCents(toCents(valorAtual) + faltaPagarCentavos)
       return { ...p, valor: novoValor.toFixed(2) }
     }))
   }
@@ -597,9 +630,38 @@ export default function Pdv() {
     setPagamentos((prev) => prev.filter((p) => p.id !== id))
   }
 
+  const cancelarDivisao = () => {
+    if (tentativaPendente) return
+    setUsarCotaDivisao(false)
+    setDivisaoPessoas('')
+    setPagamentos([])
+    setAlertaDescontoBloqueado('')
+    setErroPagamentoModal('')
+  }
+
+  const handleAcionarDesconto = () => {
+    if (tentativaPendente) return
+    if (isContaDividida) {
+      setDescontoAberto(false)
+      setAlertaDescontoBloqueado(
+        'Não é possível aplicar ou alterar desconto depois de dividir a conta. Cancele a divisão e comece novamente para aplicar desconto.',
+      )
+      return
+    }
+    setAlertaDescontoBloqueado('')
+    setDescontoAberto((prev) => !prev)
+  }
+
   const limparDesconto = () => {
+    if (isContaDividida) {
+      setAlertaDescontoBloqueado(
+        'Para remover ou alterar o desconto, cancele a divisão da conta e comece novamente.',
+      )
+      return
+    }
     setValorDescontoInput('')
     setDescontoAberto(false)
+    setAlertaDescontoBloqueado('')
   }
 
   const abrirModalPagamento = () => {
@@ -609,6 +671,7 @@ export default function Pdv() {
     setDescontoAberto(false)
     setDivisaoPessoas('')
     setUsarCotaDivisao(false)
+    setAlertaDescontoBloqueado('')
     setErroPagamentoModal('')
     setModalAberto(true)
   }
@@ -616,6 +679,9 @@ export default function Pdv() {
   const selecionarDivisaoRapida = (qtdPessoas) => {
     setDivisaoPessoas(String(qtdPessoas))
     setUsarCotaDivisao(true)
+    setDescontoAberto(false)
+    setAlertaDescontoBloqueado('')
+    setErroPagamentoModal('')
   }
 
   // Finalização da venda (com idempotência)
@@ -916,17 +982,25 @@ export default function Pdv() {
                   onClick={() => adicionarAoCarrinho(p)}
                   className="w-full text-left px-4 py-3 hover:bg-[#F5F5F7] flex justify-between items-center gap-3 transition-colors"
                 >
-                  <div className="min-w-0">
-                    <div className="font-semibold text-sm text-[#1D1D1F] truncate">{p.nome}</div>
-                    <div className="text-xs flex flex-wrap items-center gap-2 mt-0.5">
-                      {p.estoqueTotal > 0 ? (
-                        <span className="text-[#6E6E73]">Estoque: {p.estoqueTotal} un.</span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
-                          Sem estoque (0 un.)
-                        </span>
-                      )}
-                      <span className="text-[#86868B] font-mono">Cód: {p.codigo_barras || '—'}</span>
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <ProductThumbnail
+                      src={p.imagem_url}
+                      alt={p.nome}
+                      className="w-10 h-10 rounded-lg"
+                      logoClassName="w-6 h-6"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold text-sm text-[#1D1D1F] truncate">{p.nome}</div>
+                      <div className="text-xs flex flex-wrap items-center gap-2 mt-0.5">
+                        {p.estoqueTotal > 0 ? (
+                          <span className="text-[#6E6E73]">Estoque: {p.estoqueTotal} un.</span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                            Sem estoque (0 un.)
+                          </span>
+                        )}
+                        <span className="text-[#86868B] font-mono">Cód: {p.codigo_barras || '—'}</span>
+                      </div>
                     </div>
                   </div>
                   <div className="font-bold text-sm text-[#1D1D1F] tabular-nums shrink-0">
@@ -966,24 +1040,32 @@ export default function Pdv() {
                 key={item.id}
                 className="bg-white px-4 py-3.5 rounded-2xl border border-black/[0.08] flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3"
               >
-                <div className="flex-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="font-semibold text-sm sm:text-base text-[#1D1D1F] truncate">
-                      {item.nome}
-                    </h3>
-                    {semEstoqueSuficiente && (
-                      <span
-                        className="inline-flex items-center gap-1 rounded-md bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-800"
-                        title="Venda permitida mesmo sem estoque disponível."
-                      >
-                        <AlertTriangle size={11} />
-                        {saldo <= 0 ? 'Sem estoque' : `Acima do estoque (disp.: ${saldo})`}
-                      </span>
-                    )}
+                <div className="flex items-center gap-3 flex-1 min-w-0">
+                  <ProductThumbnail
+                    src={item.imagem_url}
+                    alt={item.nome}
+                    className="w-11 h-11 rounded-xl"
+                    logoClassName="w-6 h-6"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-semibold text-sm sm:text-base text-[#1D1D1F] truncate">
+                        {item.nome}
+                      </h3>
+                      {semEstoqueSuficiente && (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-md bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-800"
+                          title="Venda permitida mesmo sem estoque disponível."
+                        >
+                          <AlertTriangle size={11} />
+                          {saldo <= 0 ? 'Sem estoque' : `Acima do estoque (disp.: ${saldo})`}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-[#6E6E73] mt-0.5 tabular-nums">
+                      {formatBRL(item.preco_venda)} / un.
+                    </p>
                   </div>
-                  <p className="text-xs text-[#6E6E73] mt-0.5 tabular-nums">
-                    {formatBRL(item.preco_venda)} / un.
-                  </p>
                 </div>
 
                 <div className="flex items-center gap-3 self-end sm:self-center">
@@ -1046,17 +1128,12 @@ export default function Pdv() {
           </p>
           {ultimoProdutoVisivel ? (
             <div className="flex items-center gap-4 bg-white p-4 rounded-2xl border border-black/[0.08]">
-              <div className="w-20 h-20 bg-[#F5F5F7] rounded-xl overflow-hidden shrink-0 border border-black/[0.06] flex items-center justify-center">
-                {ultimoProdutoVisivel.imagem_url ? (
-                  <img
-                    src={ultimoProdutoVisivel.imagem_url}
-                    alt={ultimoProdutoVisivel.nome}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <ShoppingBag size={28} className="text-[#86868B]" />
-                )}
-              </div>
+              <ProductThumbnail
+                src={ultimoProdutoVisivel.imagem_url}
+                alt={ultimoProdutoVisivel.nome}
+                className="w-20 h-20 rounded-xl"
+                logoClassName="w-11 h-11"
+              />
               <div className="flex-1 min-w-0">
                 <h4 className="font-bold text-[#1D1D1F] text-base leading-snug line-clamp-2">
                   {ultimoProdutoVisivel.nome}
@@ -1190,28 +1267,33 @@ export default function Pdv() {
                 </div>
               )}
 
-              {/* Controle de Desconto */}
+              {/* Controle de Desconto (bloqueado após divisão da conta) */}
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <button
                     type="button"
                     disabled={Boolean(tentativaPendente)}
-                    onClick={() => setDescontoAberto((prev) => !prev)}
+                    aria-disabled={isContaDividida}
+                    onClick={handleAcionarDesconto}
                     className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl font-semibold text-xs border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                      descontoAplicado > 0 || descontoAberto
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                        : 'bg-white border-black/[0.12] text-[#1D1D1F] hover:bg-[#F5F5F7]'
+                      isContaDividida
+                        ? 'bg-[#F5F5F7] border-black/[0.08] text-[#86868B] cursor-not-allowed'
+                        : descontoAplicado > 0 || descontoAberto
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-white border-black/[0.12] text-[#1D1D1F] hover:bg-[#F5F5F7]'
                     }`}
                   >
-                    <Tag size={14} />
+                    {isContaDividida ? <Lock size={14} /> : <Tag size={14} />}
                     <span>
                       {descontoAplicado > 0
                         ? `Desconto aplicado (-${formatBRL(descontoAplicado)})`
-                        : 'Aplicar Desconto'}
+                        : isContaDividida
+                          ? 'Desconto bloqueado (conta dividida)'
+                          : 'Aplicar Desconto'}
                     </span>
                   </button>
 
-                  {(descontoAplicado > 0 || valorDescontoInput !== '') && !tentativaPendente && (
+                  {(descontoAplicado > 0 || valorDescontoInput !== '') && !tentativaPendente && !isContaDividida && (
                     <button
                       type="button"
                       onClick={limparDesconto}
@@ -1222,7 +1304,26 @@ export default function Pdv() {
                   )}
                 </div>
 
-                {descontoAberto && (
+                {alertaDescontoBloqueado && (
+                  <div className="mt-2.5 p-3 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl space-y-2">
+                    <div className="flex items-start gap-2 text-xs font-semibold leading-relaxed">
+                      <AlertTriangle size={16} className="text-amber-700 shrink-0 mt-0.5" />
+                      <span>{alertaDescontoBloqueado}</span>
+                    </div>
+                    {!tentativaPendente && (
+                      <button
+                        type="button"
+                        onClick={cancelarDivisao}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 hover:bg-amber-100 text-[11px] font-bold transition-colors"
+                      >
+                        <RotateCcw size={12} />
+                        Cancelar divisão e recomeçar
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {descontoAberto && !isContaDividida && (
                   <div className="mt-2.5 p-3.5 bg-[#F5F5F7] border border-black/[0.08] rounded-xl space-y-2.5">
                     <div className="grid grid-cols-2 gap-2">
                       <button
@@ -1359,33 +1460,67 @@ export default function Pdv() {
                           value={divisaoPessoas}
                           disabled={Boolean(tentativaPendente)}
                           onChange={(e) => {
-                            setDivisaoPessoas(e.target.value)
-                            setUsarCotaDivisao(Number(e.target.value) >= 2)
+                            const val = e.target.value
+                            setDivisaoPessoas(val)
+                            const ativa = Number(val) >= 2
+                            setUsarCotaDivisao(ativa)
+                            if (ativa) {
+                              setDescontoAberto(false)
+                              setAlertaDescontoBloqueado('')
+                            }
                           }}
                           placeholder="Nº"
                           aria-label="Número de pessoas para dividir a conta"
                           className="w-14 px-2 py-1 rounded-lg border border-black/[0.12] bg-white text-xs font-semibold text-center text-[#1D1D1F] outline-none focus:border-[#1D1D1F] tabular-nums"
                         />
-                        {usarCotaDivisao && (
+                        {usarCotaDivisao && !tentativaPendente && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setUsarCotaDivisao(false)
-                              setDivisaoPessoas('')
-                            }}
-                            className="text-[11px] font-semibold text-[#6E6E73] hover:text-[#1D1D1F] px-1.5"
+                            onClick={cancelarDivisao}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 hover:text-rose-800 px-2 py-1 rounded-lg hover:bg-rose-50 transition-colors"
                           >
-                            Limpar
+                            <RotateCcw size={11} />
+                            Cancelar divisão
                           </button>
                         )}
                       </div>
                     </div>
 
-                    {numeroPessoasDivisao >= 2 && usarCotaDivisao && (
-                      <p className="text-[11px] text-[#6E6E73]">
-                        Cada clique abaixo adicionará a cota de{' '}
-                        <strong className="text-[#1D1D1F] tabular-nums">{formatBRL(valorCotaDivisao)}</strong>{' '}
-                        (limitada ao saldo restante).
+                    {divisaoAtiva && cotasDivisao.length >= 2 && (
+                      <div className="space-y-1 text-[11px] text-[#6E6E73]">
+                        <p>
+                          {cotasDivisao[0] !== cotasDivisao[cotasDivisao.length - 1] ? (
+                            <>
+                              Divisão exata:{' '}
+                              <strong className="text-[#1D1D1F] tabular-nums">
+                                {cotasDivisao.length - 1}x de {formatBRL(cotasDivisao[0])}
+                              </strong>{' '}
+                              + última de{' '}
+                              <strong className="text-[#1D1D1F] tabular-nums">
+                                {formatBRL(cotasDivisao[cotasDivisao.length - 1])}
+                              </strong>{' '}
+                              (soma exata: {formatBRL(total)}).
+                            </>
+                          ) : (
+                            <>
+                              Divisão exata:{' '}
+                              <strong className="text-[#1D1D1F] tabular-nums">
+                                {cotasDivisao.length}x de {formatBRL(cotasDivisao[0])}
+                              </strong>{' '}
+                              (soma exata: {formatBRL(total)}).
+                            </>
+                          )}
+                        </p>
+                        {faltaPagar > 0 && (
+                          <p className="font-semibold text-[#1D1D1F] tabular-nums">
+                            Próxima cota ({Math.min(pagamentos.length + 1, cotasDivisao.length)}/{cotasDivisao.length}): {formatBRL(valorProximaCota)}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                    {divisaoAtiva && cotasDivisao.length === 0 && total > 0 && (
+                      <p className="text-[11px] font-medium text-amber-700">
+                        O valor total é inferior a {numeroPessoasDivisao} centavos para dividir entre {numeroPessoasDivisao} pessoas.
                       </p>
                     )}
                   </div>
@@ -1418,15 +1553,27 @@ export default function Pdv() {
               {/* Lista de pagamentos inseridos */}
               {pagamentos.length > 0 && (
                 <div>
-                  <div className="flex items-center justify-between mb-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                     <h3 className="text-[11px] font-bold text-[#6E6E73] uppercase tracking-wider">
                       Pagamentos Lançados ({pagamentos.length})
                     </h3>
-                    {faltaPagar > 0 && (
-                      <span className="text-[11px] font-medium text-[#6E6E73]">
-                        Você pode ajustar qualquer valor abaixo
-                      </span>
-                    )}
+                    <div className="flex items-center gap-2">
+                      {faltaPagar > 0 && (
+                        <span className="text-[11px] font-medium text-[#6E6E73]">
+                          Você pode ajustar qualquer valor abaixo
+                        </span>
+                      )}
+                      {isContaDividida && !tentativaPendente && (
+                        <button
+                          type="button"
+                          onClick={cancelarDivisao}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 hover:text-rose-800 px-2 py-1 rounded-lg hover:bg-rose-50 transition-colors"
+                        >
+                          <RotateCcw size={11} />
+                          Cancelar divisão
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="space-y-2">

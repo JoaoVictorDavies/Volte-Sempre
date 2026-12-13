@@ -6,6 +6,7 @@ import {
 } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
 import { dispararAlertaDiarioUnico } from '../services/notificacoes'
+import ProductThumbnail from '../components/ProductThumbnail'
 
 function parseLocalDate(isoDate) {
   if (!isoDate) return null
@@ -147,6 +148,12 @@ function LoteValidadeCard({ lote, onAtualizar }) {
     <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl border shadow-sm transition-all hover:shadow-md ${lote.statusInfo.rowClass}`}>
       <div className="flex items-start gap-3 flex-1 min-w-0">
         <div className={`w-1.5 self-stretch min-h-[40px] rounded-full shrink-0 ${lote.statusInfo.barClass}`} />
+        <ProductThumbnail
+          src={lote.imagemUrl}
+          alt={lote.produtoNome}
+          className="w-10 h-10 rounded-xl"
+          logoClassName="w-6 h-6"
+        />
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <h3 className="font-bold text-base sm:text-lg text-gray-800 leading-snug">
@@ -277,6 +284,7 @@ export default function Validades() {
             loteId: lote.id,
             produtoId: produto.id,
             produtoNome: produto.nome,
+            imagemUrl: produto.imagem_url || null,
             codigoBarras: produto.codigo_barras || '',
             setorNome,
             marcaNome,

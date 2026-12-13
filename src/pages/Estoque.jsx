@@ -4,6 +4,7 @@ import { supabase } from '../services/supabase'
 import { ChevronDown, ChevronUp, Calendar, DollarSign, Package, Edit2, Check, X, Trash2, Camera, AlertCircle, Image as ImageIcon, Copy } from 'lucide-react'
 import LeitorCamera from '../components/LeitorCamera'
 import UploadFotoProduto from '../components/UploadFotoProduto' // ← Nosso novo componente!
+import ProductThumbnail from '../components/ProductThumbnail'
 import { useAuth } from '../context/useAuth'
 import { dispararAlertaDiarioUnico, dispararNotificacao } from '../services/notificacoes'
 
@@ -189,10 +190,16 @@ function ProdutoItem({ produto, onAtualizar, produtoDestacadoId }) {
         className={`flex justify-between items-center p-4 transition-colors ${!isEditing ? 'cursor-pointer hover:bg-gray-50' : ''}`}
       >
         <div className="flex items-start gap-3 flex-1">
-          <div className={`mt-1 ${isDestacado ? 'text-blue-500' : 'text-gray-400'}`}>
+          <div className={`mt-2.5 ${isDestacado ? 'text-blue-500' : 'text-gray-400'}`}>
             {estaExpandido ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
           </div>
-          <div className="flex-1">
+          <ProductThumbnail
+            src={urlImagem}
+            alt={displayNome}
+            className="w-11 h-11 rounded-xl"
+            logoClassName="w-6 h-6"
+          />
+          <div className="flex-1 min-w-0">
 
             {/* MODO EDIÇÃO VS MODO VISUALIZAÇÃO */}
             {isEditing ? (
