@@ -1,9 +1,9 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { supabase } from '../services/supabase'
 import { motion } from 'framer-motion'
 import {
-  ArrowLeft, ArrowUp, Camera, FileSpreadsheet, Loader2, ShieldCheck, Sparkles, RefreshCw,
+  ArrowLeft, ArrowUp, Camera, FileSpreadsheet, Loader2, ShieldCheck, Sparkles, RefreshCw, Square, Trash2,
 } from 'lucide-react'
 import RegistroIALote from '../components/RegistroIALote'
 import CadastroPorFoto from '../components/CadastroPorFoto'
@@ -12,10 +12,10 @@ import { VolteText } from '../components/BrandWordmark'
 import { BentoAvatar, BentoBadge } from '../components/BentoIdentity'
 import BentoWorkingScene from '../components/BentoWorkingScene'
 import { useAuth } from '../context/useAuth'
+import { useBentoJobs } from '../context/useBentoJobs'
 import { callIdempotentRpc } from '../services/idempotentRpc'
 import { getDefaultHomeRoute } from '../constants/permissions'
 import { dispararNotificacao } from '../services/notificacoes'
-import { authorizedFetch } from '../services/apiAuth'
 
 const QUICK_PROMPTS = [
   'Cadastrar marca Volte Essências no setor Perfumaria',
@@ -36,6 +36,17 @@ export default function RegistroIA() {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const { profile, user } = useAuth()
+  const {
+    mensagensPorContexto,
+    carregandoContexto: carregandoChats,
+    carregarConversa,
+    enviarMensagemBento,
+    cancelarTarefa,
+    atualizarStatusAcaoMensagem,
+    limparConversa,
+    getTarefaAtivaPorTipo,
+    setViewActive,
+  } = useBentoJobs()
 
   const abaParam = searchParams.get('aba')
   const origemOnboarding = searchParams.get('origem') === 'onboarding'
@@ -47,13 +58,23 @@ export default function RegistroIA() {
   const [setores, setSetores] = useState([])
   const [marcas, setMarcas] = useState([])
   const [produtosAtivos, setProdutosAtivos] = useState([])
-  const [usoIA, setUsoIA] = useState(null)
   const [carregandoContexto, setCarregandoContexto] = useState(true)
 
-  const [mensagens, setMensagens] = useState([])
   const [entrada, setEntrada] = useState('')
-  const [enviando, setEnviando] = useState(false)
+  const [enviandoLocal, setEnviandoLocal] = useState(false)
+  const [interrompendo, setInterrompendo] = useState(false)
+  const [erroEnvio, setErroEnvio] = useState(null)
+  const [actionApplyingMap, setActionApplyingMap] = useState({})
+  const [actionErrorMap, setActionErrorMap] = useState({})
   const chatEndRef = useRef(null)
+
+  const mensagens = useMemo(
+    () => mensagensPorContexto.agente || [],
+    [mensagensPorContexto.agente],
+  )
+  const tarefaAtiva = getTarefaAtivaPorTipo('agente')
+  const processando = enviandoLocal || Boolean(tarefaAtiva)
+  const carregandoHistorico = Boolean(carregandoChats.agente && mensagens.length === 0)
 
   const carregarContextoLoja = useCallback(async () => {
     if (!profile) return
@@ -90,80 +111,50 @@ export default function RegistroIA() {
   }, [carregarContextoLoja])
 
   useEffect(() => {
+    setViewActive('agente', abaAtiva === 'agente')
+    return () => setViewActive('agente', false)
+  }, [abaAtiva, setViewActive])
+
+  useEffect(() => {
+    if (!user || !profile?.ativo || abaAtiva !== 'agente') return undefined
+    void Promise.resolve().then(() => {
+      void carregarConversa('agente', { force: true })
+    })
+    return undefined
+  }, [abaAtiva, carregarConversa, profile?.ativo, user])
+
+  useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [mensagens, enviando])
+  }, [mensagens, processando])
 
   const enviarMensagem = async (textoOpcional) => {
     const texto = (typeof textoOpcional === 'string' ? textoOpcional : entrada).trim()
-    if (!texto || enviando || !profile || !user) return
+    if (!texto || processando || !profile || !user) return
 
-    const userMsg = {
-      id: crypto.randomUUID(),
-      role: 'user',
-      text: texto,
-    }
-    const proximasMensagens = [...mensagens, userMsg]
-    setMensagens(proximasMensagens)
     if (typeof textoOpcional !== 'string') setEntrada('')
-    setEnviando(true)
+    setErroEnvio(null)
+    setEnviandoLocal(true)
 
     try {
-      const historyPayload = proximasMensagens.map((msg) => ({
-        role: msg.role,
-        text: msg.text,
-      }))
-
-      const response = await authorizedFetch('/api/agente-volte', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ messages: historyPayload }),
-      })
-
-      const data = await response.json()
-      if (!response.ok) {
-        const erro = new Error(data?.error || 'Não foi possível obter resposta do Agente Volte AI.')
-        erro.motivo = data?.motivo || null
-        throw erro
-      }
-
-      if (data.usage) {
-        setUsoIA(data.usage)
-      }
-
-      const acaoProposta = data.proposed_action && typeof data.proposed_action === 'object'
-        ? data.proposed_action
-        : null
-
-      setMensagens((prev) => [
-        ...prev,
-        {
-          id: crypto.randomUUID(),
-          role: 'assistant',
-          text: data.reply,
-          proposedAction: acaoProposta,
-          actionStatus: acaoProposta ? 'pendente' : null,
-          actionError: null,
-        },
-      ])
+      await enviarMensagemBento({ contexto: 'agente', texto })
     } catch (error) {
-      setMensagens((prev) => [
-        ...prev,
-        {
-          id: crypto.randomUUID(),
-          role: 'assistant',
-          text: error.motivo === 'cota_mensal_esgotada' || error.motivo === 'rate_limit' || error.motivo === 'assinatura_bloqueada'
-            ? error.message
-            : `Não consegui processar sua solicitação: ${error.message}`,
-          proposedAction: null,
-          actionStatus: null,
-          actionError: null,
-          showPlanLink: profile.role === 'dono' && (error.motivo === 'cota_mensal_esgotada' || error.motivo === 'assinatura_bloqueada'),
-        },
-      ])
+      setErroEnvio({
+        text: error?.message || 'Não foi possível enviar sua solicitação para o Bento.',
+        showPlanLink: profile.role === 'dono'
+          && (error?.motivo === 'cota_mensal_esgotada' || error?.motivo === 'assinatura_bloqueada'),
+      })
     } finally {
-      setEnviando(false)
+      setEnviandoLocal(false)
+    }
+  }
+
+  const handleInterromper = async () => {
+    if (!tarefaAtiva?.id || interrompendo) return
+    setInterrompendo(true)
+    try {
+      await cancelarTarefa(tarefaAtiva.id)
+    } finally {
+      setInterrompendo(false)
     }
   }
 
@@ -207,11 +198,8 @@ export default function RegistroIA() {
   const executarAcaoAprovada = async (messageId, editedAction) => {
     if (!profile || !user) return
 
-    const updateCardState = (patch) => {
-      setMensagens((prev) => prev.map((m) => (m.id === messageId ? { ...m, ...patch } : m)))
-    }
-
-    updateCardState({ actionStatus: 'aplicando', actionError: null })
+    setActionApplyingMap((prev) => ({ ...prev, [messageId]: true }))
+    setActionErrorMap((prev) => ({ ...prev, [messageId]: null }))
 
     try {
       const { type, data } = editedAction
@@ -313,11 +301,7 @@ export default function RegistroIA() {
       }
 
       await carregarContextoLoja()
-      updateCardState({
-        proposedAction: editedAction,
-        actionStatus: 'aplicado',
-        actionError: null,
-      })
+      await atualizarStatusAcaoMensagem('agente', messageId, 'confirmed')
 
       const acaoTituloMap = {
         criar_setor: `Setor cadastrado pelo Bento: ${data.nome || ''}`,
@@ -335,17 +319,18 @@ export default function RegistroIA() {
         url: type === 'cadastrar_produto' || type === 'atualizar_produto' ? '/estoque' : '/registro-ia',
       })
     } catch (error) {
-      updateCardState({
-        actionStatus: 'pendente',
-        actionError: error.message || 'Não foi possível aplicar a alteração.',
-      })
+      setActionErrorMap((prev) => ({
+        ...prev,
+        [messageId]: error.message || 'Não foi possível aplicar a alteração.',
+      }))
+    } finally {
+      setActionApplyingMap((prev) => ({ ...prev, [messageId]: false }))
     }
   }
 
   const cancelarAcao = (messageId) => {
-    setMensagens((prev) => prev.map((m) => (
-      m.id === messageId ? { ...m, actionStatus: 'cancelado', actionError: null } : m
-    )))
+    setActionErrorMap((prev) => ({ ...prev, [messageId]: null }))
+    void atualizarStatusAcaoMensagem('agente', messageId, 'cancelled')
   }
 
   return (
@@ -441,20 +426,37 @@ export default function RegistroIA() {
                   Operações pontuais assistidas • Nenhuma alteração é gravada sem sua confirmação inline.
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => void carregarContextoLoja()}
-                disabled={carregandoContexto}
-                title="Atualizar setores e marcas"
-                className="text-[#86868B] hover:text-[#1D1D1F] p-1.5 rounded-lg transition-colors shrink-0 disabled:opacity-40"
-              >
-                <RefreshCw size={14} className={carregandoContexto ? 'animate-spin' : ''} />
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                {mensagens.length > 0 && !processando && (
+                  <button
+                    type="button"
+                    onClick={() => void limparConversa('agente')}
+                    title="Limpar histórico da conversa"
+                    className="text-[#86868B] hover:text-red-600 p-1.5 rounded-lg transition-colors"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void carregarContextoLoja()}
+                  disabled={carregandoContexto}
+                  title="Atualizar setores e marcas"
+                  className="text-[#86868B] hover:text-[#1D1D1F] p-1.5 rounded-lg transition-colors disabled:opacity-40"
+                >
+                  <RefreshCw size={14} className={carregandoContexto ? 'animate-spin' : ''} />
+                </button>
+              </div>
             </div>
 
             {/* ÁREA DA CONVERSA */}
             <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5">
-              {mensagens.length === 0 ? (
+              {carregandoHistorico ? (
+                <div className="h-full flex flex-col justify-center items-center py-8 text-center">
+                  <Loader2 size={22} className="animate-spin text-[#9B7413] mb-2" />
+                  <p className="text-xs text-[#6E6E73]">Carregando sua conversa com o Bento...</p>
+                </div>
+              ) : mensagens.length === 0 ? (
                 <motion.div
                   initial={{ opacity: 0, y: 8 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -482,50 +484,83 @@ export default function RegistroIA() {
                   </div>
                 </motion.div>
               ) : (
-                mensagens.map((msg) => (
-                  <div
-                    key={msg.id}
-                    className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
-                  >
+                mensagens.map((msg) => {
+                  const mappedStatus = actionApplyingMap[msg.id]
+                    ? 'aplicando'
+                    : msg.actionStatus === 'confirmed'
+                      ? 'aplicado'
+                      : msg.actionStatus === 'cancelled'
+                        ? 'cancelado'
+                        : 'pendente'
+
+                  if (msg.role === 'system') {
+                    return (
+                      <div key={msg.id} className="flex justify-center">
+                        <span className="inline-flex items-center rounded-full bg-black/[0.05] px-3 py-1 text-[11px] font-medium text-[#6E6E73]">
+                          {msg.text}
+                        </span>
+                      </div>
+                    )
+                  }
+
+                  return (
                     <div
-                      className={`max-w-[92%] sm:max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
-                        msg.role === 'user'
-                          ? 'bg-[#1D1D1F] text-white'
-                          : 'bg-[#F5F5F7] text-[#1D1D1F] border border-black/[0.04]'
-                      }`}
+                      key={msg.id}
+                      className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
                     >
-                      <p className="whitespace-pre-wrap">{msg.text}</p>
+                      <div
+                        className={`max-w-[92%] sm:max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                          msg.role === 'user'
+                            ? 'bg-[#1D1D1F] text-white'
+                            : 'bg-[#F5F5F7] text-[#1D1D1F] border border-black/[0.04]'
+                        }`}
+                      >
+                        <p className="whitespace-pre-wrap">{msg.text}</p>
 
-                      {msg.showPlanLink && (
-                        <button
-                          type="button"
-                          onClick={() => navigate('/planos')}
-                          className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-[#1D1D1F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-black transition-colors"
-                        >
-                          Gerenciar Planos e Assinaturas
-                        </button>
-                      )}
-
-                      {msg.proposedAction && (
-                        <AgenteVolteActionCard
-                          key={`${msg.id}-${msg.proposedAction.type}`}
-                          action={msg.proposedAction}
-                          status={msg.actionStatus}
-                          errorMessage={msg.actionError}
-                          setores={setores}
-                          marcas={marcas}
-                          onConfirm={(editedAction) => void executarAcaoAprovada(msg.id, editedAction)}
-                          onCancel={() => cancelarAcao(msg.id)}
-                        />
-                      )}
+                        {msg.proposedAction && (
+                          <AgenteVolteActionCard
+                            key={`${msg.id}-${msg.proposedAction.type}`}
+                            action={msg.proposedAction}
+                            status={mappedStatus}
+                            errorMessage={actionErrorMap[msg.id] || null}
+                            setores={setores}
+                            marcas={marcas}
+                            onConfirm={(editedAction) => void executarAcaoAprovada(msg.id, editedAction)}
+                            onCancel={() => cancelarAcao(msg.id)}
+                          />
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))
+                  )
+                })
               )}
 
-              {enviando && (
+              {erroEnvio && (
+                <div className="flex flex-col items-start">
+                  <div className="max-w-[92%] sm:max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed bg-red-50 text-red-900 border border-red-200">
+                    <p>{erroEnvio.text}</p>
+                    {erroEnvio.showPlanLink && (
+                      <button
+                        type="button"
+                        onClick={() => navigate('/planos')}
+                        className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-[#1D1D1F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-black transition-colors"
+                      >
+                        Gerenciar Planos e Assinaturas
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {processando && (
                 <div className="flex items-start">
-                  <BentoWorkingScene variant="agente" layout="compact" />
+                  <BentoWorkingScene
+                    variant="agente"
+                    layout="compact"
+                    tentativaAtual={tarefaAtiva?.tentativas || 0}
+                    onStop={tarefaAtiva ? () => void handleInterromper() : null}
+                    stopLoading={interrompendo}
+                  />
                 </div>
               )}
 
@@ -536,7 +571,11 @@ export default function RegistroIA() {
             <form
               onSubmit={(e) => {
                 e.preventDefault()
-                void enviarMensagem()
+                if (processando) {
+                  void handleInterromper()
+                } else {
+                  void enviarMensagem()
+                }
               }}
               className="p-4 border-t border-black/[0.06] bg-white"
             >
@@ -545,22 +584,38 @@ export default function RegistroIA() {
                   type="text"
                   value={entrada}
                   onChange={(e) => setEntrada(e.target.value)}
-                  disabled={enviando}
-                  placeholder="Pede para o Bento: ex. adicione a marca Volte Essências ou cadastre um produto..."
+                  disabled={processando}
+                  placeholder={
+                    processando
+                      ? 'Bento trabalhando em segundo plano...'
+                      : 'Pede para o Bento: ex. adicione a marca Volte Essências ou cadastre um produto...'
+                  }
                   className="flex-1 bg-transparent text-sm text-[#1D1D1F] placeholder-[#86868B] outline-none py-2 disabled:opacity-60"
                 />
-                <button
-                  type="submit"
-                  disabled={enviando || !entrada.trim()}
-                  className="w-10 h-10 rounded-xl bg-[#FFD60A] hover:bg-[#F5CA00] text-[#17140A] flex items-center justify-center transition-colors disabled:bg-gray-200 disabled:text-gray-400 disabled:cursor-not-allowed shrink-0"
-                  aria-label="Enviar mensagem para o Bento"
-                >
-                  {enviando ? <Loader2 size={16} className="animate-spin" /> : <ArrowUp size={18} />}
-                </button>
+                {processando ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleInterromper()}
+                    disabled={!tarefaAtiva || interrompendo}
+                    className="w-10 h-10 rounded-xl bg-[#1D1D1F] hover:bg-black text-[#FFD60A] flex items-center justify-center transition-colors disabled:opacity-60 shrink-0"
+                    aria-label="Interromper solicitação do Bento"
+                    title="Interromper solicitação"
+                  >
+                    <Square size={14} fill="currentColor" />
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={!entrada.trim()}
+                    className="w-10 h-10 rounded-xl bg-[#FFD60A] hover:bg-[#F5CA00] text-[#17140A] flex items-center justify-center transition-colors disabled:bg-gray-200 disabled:text-gray-400 disabled:cursor-not-allowed shrink-0"
+                    aria-label="Enviar mensagem para o Bento"
+                  >
+                    <ArrowUp size={18} />
+                  </button>
+                )}
               </div>
               <p className="text-[11px] text-[#86868B] mt-2 text-center">
                 Para cadastros em lote por foto ou PDF, use a aba <strong>Importar Nota / PDF</strong> acima.
-                {usoIA?.tokens_limite ? ` • Consumo do mês: ${Number(usoIA.tokens_consumidos || 0).toLocaleString('pt-BR')} / ${Number(usoIA.tokens_limite).toLocaleString('pt-BR')} tokens` : ''}
               </p>
             </form>
           </div>

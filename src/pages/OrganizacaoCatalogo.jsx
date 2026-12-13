@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { supabase } from '../services/supabase'
 import { motion, AnimatePresence } from 'framer-motion'
 import { ArrowLeft, Layers, Tags, Plus, Trash2, ChevronRight, Edit2, Check, X } from 'lucide-react'
@@ -24,6 +24,7 @@ async function buscarMarcas(lojaId, setorId) {
 
 export default function OrganizacaoCatalogo() {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   const { profile } = useAuth()
 
   const [setores, setSetores] = useState([])
@@ -42,7 +43,14 @@ export default function OrganizacaoCatalogo() {
   const [textoEdicaoMarca, setTextoEdicaoMarca] = useState('')
 
   // Assistente Bento (Organizar Catálogo)
-  const [bentoAberto, setBentoAberto] = useState(false)
+  const bentoParam = searchParams.get('bento') === '1'
+  const [bentoAberto, setBentoAberto] = useState(() => bentoParam)
+
+  useEffect(() => {
+    if (!bentoParam) return undefined
+    void Promise.resolve().then(() => setBentoAberto(true))
+    return undefined
+  }, [bentoParam])
 
   const recarregarCatalogo = useCallback(async () => {
     if (!profile) return

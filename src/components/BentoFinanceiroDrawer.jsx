@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ArrowUp, Loader2, ShieldCheck, X } from 'lucide-react'
-import { authorizedFetch } from '../services/apiAuth'
+import { ArrowUp, Loader2, ShieldCheck, Square, Trash2, X } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
+import { useBentoJobs } from '../context/useBentoJobs'
 import { BentoAvatar, BentoBadge } from './BentoIdentity'
 import BentoWorkingScene from './BentoWorkingScene'
 
@@ -27,18 +27,42 @@ export default function BentoFinanceiroDrawer({
 }) {
   const navigate = useNavigate()
   const { profile } = useAuth()
-  const [mensagens, setMensagens] = useState([])
+  const {
+    mensagensPorContexto,
+    carregandoContexto,
+    carregarConversa,
+    enviarMensagemBento,
+    cancelarTarefa,
+    limparConversa,
+    getTarefaAtivaPorTipo,
+    setViewActive,
+  } = useBentoJobs()
+
   const [entrada, setEntrada] = useState('')
-  const [enviando, setEnviando] = useState(false)
-  const [usoIA, setUsoIA] = useState(null)
+  const [enviandoLocal, setEnviandoLocal] = useState(false)
+  const [interrompendo, setInterrompendo] = useState(false)
+  const [erroEnvio, setErroEnvio] = useState(null)
   const chatEndRef = useRef(null)
   const enviandoRef = useRef(false)
-  const mensagensRef = useRef([])
   const lastPromptSentRef = useRef('')
 
+  const mensagens = mensagensPorContexto.financeiro || []
+  const tarefaAtiva = getTarefaAtivaPorTipo('financeiro')
+  const processando = enviandoLocal || Boolean(tarefaAtiva)
+  const carregandoHistorico = Boolean(carregandoContexto.financeiro && mensagens.length === 0)
+
   useEffect(() => {
-    mensagensRef.current = mensagens
-  }, [mensagens])
+    setViewActive('financeiro', aberto)
+    return () => setViewActive('financeiro', false)
+  }, [aberto, setViewActive])
+
+  useEffect(() => {
+    if (!aberto) return undefined
+    void Promise.resolve().then(() => {
+      void carregarConversa('financeiro', { force: true })
+    })
+    return undefined
+  }, [aberto, carregarConversa])
 
   useEffect(() => {
     if (!aberto) return undefined
@@ -53,78 +77,62 @@ export default function BentoFinanceiroDrawer({
     if (aberto) {
       chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
     }
-  }, [aberto, enviando, mensagens])
+  }, [aberto, processando, mensagens.length])
 
   const enviarPergunta = useCallback(async (textoOpcional) => {
     const texto = (typeof textoOpcional === 'string' ? textoOpcional : entrada).trim()
-    if (!texto || enviandoRef.current) return
+    if (!texto || enviandoRef.current || processando) return
 
     enviandoRef.current = true
-    const userMsg = { id: crypto.randomUUID(), role: 'user', text: texto }
-    const proximas = [...mensagensRef.current, userMsg]
-    mensagensRef.current = proximas
-    setMensagens(proximas)
     if (typeof textoOpcional !== 'string') setEntrada('')
-    setEnviando(true)
+    setErroEnvio(null)
+    setEnviandoLocal(true)
 
     try {
-      const response = await authorizedFetch('/api/bento-financeiro', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          messages: proximas.map((m) => ({ role: m.role, text: m.text })),
+      await enviarMensagemBento({
+        contexto: 'financeiro',
+        texto,
+        payloadExtra: {
           periodoInicio,
           periodoFim,
           periodoLabel,
           taxasCartao,
-        }),
+        },
       })
-
-      const data = await response.json().catch(() => ({}))
-      if (!response.ok) {
-        const err = new Error(data?.error || 'Não foi possível obter análise do Bento.')
-        err.motivo = data?.motivo || null
-        throw err
-      }
-
-      if (data.usage) setUsoIA(data.usage)
-
-      setMensagens((prev) => [
-        ...prev,
-        {
-          id: crypto.randomUUID(),
-          role: 'assistant',
-          text: data.reply,
-        },
-      ])
     } catch (error) {
-      setMensagens((prev) => [
-        ...prev,
-        {
-          id: crypto.randomUUID(),
-          role: 'assistant',
-          text: error.message || 'Não consegui consultar os dados financeiros agora.',
-          showPlanLink: profile?.role === 'dono'
-            && (error.motivo === 'cota_mensal_esgotada' || error.motivo === 'assinatura_bloqueada'),
-        },
-      ])
+      setErroEnvio({
+        text: error?.message || 'Não consegui consultar os dados financeiros agora.',
+        showPlanLink: profile?.role === 'dono'
+          && (error?.motivo === 'cota_mensal_esgotada' || error?.motivo === 'assinatura_bloqueada'),
+      })
     } finally {
       enviandoRef.current = false
-      setEnviando(false)
+      setEnviandoLocal(false)
     }
-  }, [entrada, periodoFim, periodoInicio, periodoLabel, profile?.role, taxasCartao])
+  }, [entrada, enviarMensagemBento, periodoFim, periodoInicio, periodoLabel, processando, profile?.role, taxasCartao])
+
+  const handleInterromper = useCallback(async () => {
+    if (!tarefaAtiva?.id || interrompendo) return
+    setInterrompendo(true)
+    try {
+      await cancelarTarefa(tarefaAtiva.id)
+    } finally {
+      setInterrompendo(false)
+    }
+  }, [cancelarTarefa, interrompendo, tarefaAtiva?.id])
 
   useEffect(() => {
     if (!aberto || !promptInicial) {
       lastPromptSentRef.current = ''
-      return
+      return undefined
     }
-    if (lastPromptSentRef.current === promptInicial) return
+    if (lastPromptSentRef.current === promptInicial) return undefined
     lastPromptSentRef.current = promptInicial
-    void enviarPergunta(promptInicial)
-    onPromptConsumido?.()
+    void Promise.resolve().then(() => {
+      void enviarPergunta(promptInicial)
+      onPromptConsumido?.()
+    })
+    return undefined
   }, [aberto, enviarPergunta, onPromptConsumido, promptInicial])
 
   if (!aberto) return null
@@ -156,14 +164,27 @@ export default function BentoFinanceiroDrawer({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onFechar}
-            aria-label="Fechar painel do Bento"
-            className="p-2 rounded-xl text-[#6E6E73] hover:text-[#1D1D1F] hover:bg-[#F5F5F7] transition-colors shrink-0"
-          >
-            <X size={18} />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {mensagens.length > 0 && !processando && (
+              <button
+                type="button"
+                onClick={() => void limparConversa('financeiro')}
+                title="Limpar conversa"
+                aria-label="Limpar conversa"
+                className="p-2 rounded-xl text-[#6E6E73] hover:text-rose-600 hover:bg-[#F5F5F7] transition-colors"
+              >
+                <Trash2 size={16} />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onFechar}
+              aria-label="Fechar painel do Bento"
+              className="p-2 rounded-xl text-[#6E6E73] hover:text-[#1D1D1F] hover:bg-[#F5F5F7] transition-colors shrink-0"
+            >
+              <X size={18} />
+            </button>
+          </div>
         </header>
 
         <div className="shrink-0 bg-[#FFFDF2] border-b border-[#F4D03F]/50 px-5 py-2.5 flex items-center gap-2 text-[11px] font-medium text-[#6E6E73]">
@@ -172,7 +193,12 @@ export default function BentoFinanceiroDrawer({
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
-          {mensagens.length === 0 ? (
+          {carregandoHistorico ? (
+            <div className="py-12 flex flex-col items-center justify-center text-center">
+              <Loader2 size={22} className="animate-spin text-[#9B7413] mb-2" />
+              <p className="text-xs text-[#6E6E73]">Carregando sua conversa com o Bento...</p>
+            </div>
+          ) : mensagens.length === 0 ? (
             <div className="py-6 space-y-5">
               <div className="text-center max-w-sm mx-auto space-y-2">
                 <BentoAvatar size="lg" className="mx-auto" />
@@ -201,36 +227,62 @@ export default function BentoFinanceiroDrawer({
               </div>
             </div>
           ) : (
-            mensagens.map((msg) => (
-              <div
-                key={msg.id}
-                className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
-              >
+            mensagens.map((msg) => {
+              if (msg.role === 'system') {
+                return (
+                  <div key={msg.id} className="flex justify-center">
+                    <span className="inline-flex items-center rounded-full bg-black/[0.06] px-3 py-1 text-[11px] font-medium text-[#6E6E73]">
+                      {msg.text}
+                    </span>
+                  </div>
+                )
+              }
+
+              return (
                 <div
-                  className={`max-w-[92%] rounded-2xl px-4 py-3 text-xs sm:text-sm leading-relaxed ${
-                    msg.role === 'user'
-                      ? 'bg-[#1D1D1F] text-white'
-                      : 'bg-[#FFFDF4] text-[#1D1D1F] border border-[#F4D03F]/70'
-                  }`}
+                  key={msg.id}
+                  className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
                 >
-                  <p className="whitespace-pre-wrap">{msg.text}</p>
-                  {msg.showPlanLink && (
-                    <button
-                      type="button"
-                      onClick={() => navigate('/planos')}
-                      className="mt-3 inline-flex items-center rounded-xl bg-[#FFD60A] hover:bg-[#F5CA00] px-3 py-1.5 text-xs font-bold text-[#17140A]"
-                    >
-                      Ver Planos e Assinaturas
-                    </button>
-                  )}
+                  <div
+                    className={`max-w-[92%] rounded-2xl px-4 py-3 text-xs sm:text-sm leading-relaxed ${
+                      msg.role === 'user'
+                        ? 'bg-[#1D1D1F] text-white'
+                        : 'bg-[#FFFDF4] text-[#1D1D1F] border border-[#F4D03F]/70'
+                    }`}
+                  >
+                    <p className="whitespace-pre-wrap">{msg.text}</p>
+                  </div>
                 </div>
-              </div>
-            ))
+              )
+            })
           )}
 
-          {enviando && (
+          {erroEnvio && (
+            <div className="flex flex-col items-start">
+              <div className="max-w-[92%] rounded-2xl px-4 py-3 text-xs sm:text-sm leading-relaxed bg-rose-50 text-rose-900 border border-rose-200">
+                <p>{erroEnvio.text}</p>
+                {erroEnvio.showPlanLink && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('/planos')}
+                    className="mt-3 inline-flex items-center rounded-xl bg-[#FFD60A] hover:bg-[#F5CA00] px-3 py-1.5 text-xs font-bold text-[#17140A]"
+                  >
+                    Ver Planos e Assinaturas
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {processando && (
             <div className="flex items-start">
-              <BentoWorkingScene variant="financeiro" layout="compact" />
+              <BentoWorkingScene
+                variant="financeiro"
+                layout="compact"
+                tentativaAtual={tarefaAtiva?.tentativas || 0}
+                onStop={tarefaAtiva ? () => void handleInterromper() : null}
+                stopLoading={interrompendo}
+              />
             </div>
           )}
 
@@ -240,7 +292,11 @@ export default function BentoFinanceiroDrawer({
         <form
           onSubmit={(e) => {
             e.preventDefault()
-            void enviarPergunta()
+            if (processando) {
+              void handleInterromper()
+            } else {
+              void enviarPergunta()
+            }
           }}
           className="shrink-0 p-4 border-t border-black/[0.08] bg-white"
         >
@@ -249,24 +305,36 @@ export default function BentoFinanceiroDrawer({
               type="text"
               value={entrada}
               onChange={(e) => setEntrada(e.target.value)}
-              disabled={enviando}
-              placeholder="Pergunte ao Bento sobre os números da loja..."
+              disabled={processando}
+              placeholder={
+                processando
+                  ? 'Bento analisando em segundo plano...'
+                  : 'Pergunte ao Bento sobre os números da loja...'
+              }
               className="flex-1 bg-transparent text-xs sm:text-sm text-[#1D1D1F] placeholder-[#86868B] outline-none py-2 disabled:opacity-60"
             />
-            <button
-              type="submit"
-              disabled={enviando || !entrada.trim()}
-              aria-label="Enviar pergunta para o Bento"
-              className="w-9 h-9 rounded-xl bg-[#FFD60A] hover:bg-[#F5CA00] text-[#17140A] flex items-center justify-center transition-colors disabled:bg-gray-200 disabled:text-gray-400 shrink-0"
-            >
-              {enviando ? <Loader2 size={15} className="animate-spin" /> : <ArrowUp size={16} />}
-            </button>
+            {processando ? (
+              <button
+                type="button"
+                onClick={() => void handleInterromper()}
+                disabled={!tarefaAtiva || interrompendo}
+                aria-label="Interromper análise do Bento"
+                title="Interromper solicitação"
+                className="w-9 h-9 rounded-xl bg-[#1D1D1F] hover:bg-black text-[#FFD60A] flex items-center justify-center transition-colors disabled:opacity-50 shrink-0"
+              >
+                <Square size={13} fill="currentColor" />
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!entrada.trim()}
+                aria-label="Enviar pergunta para o Bento"
+                className="w-9 h-9 rounded-xl bg-[#FFD60A] hover:bg-[#F5CA00] text-[#17140A] flex items-center justify-center transition-colors disabled:bg-gray-200 disabled:text-gray-400 shrink-0"
+              >
+                <ArrowUp size={16} />
+              </button>
+            )}
           </div>
-          {usoIA?.tokens_limite && (
-            <p className="text-[10px] text-[#86868B] mt-1.5 text-center">
-              Consumo do mês: {Number(usoIA.tokens_consumidos || 0).toLocaleString('pt-BR')} / {Number(usoIA.tokens_limite).toLocaleString('pt-BR')} tokens
-            </p>
-          )}
         </form>
       </aside>
     </div>

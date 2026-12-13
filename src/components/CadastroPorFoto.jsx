@@ -18,12 +18,38 @@ import {
 } from 'lucide-react'
 import { supabase } from '../services/supabase'
 import { useAuth } from '../context/useAuth'
+import { useBentoJobs } from '../context/useBentoJobs'
 import { dispararNotificacao } from '../services/notificacoes'
-import { authorizedFetch } from '../services/apiAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
 import LeitorCamera from './LeitorCamera'
 import { BentoAvatar, BentoBadge } from './BentoIdentity'
 import BentoWorkingScene from './BentoWorkingScene'
+
+const STORAGE_CONSUMED_FOTO_KEY = 'volte_bento_foto_consumed_v1'
+
+function getConsumedFotoIds() {
+  try {
+    const raw = sessionStorage.getItem(STORAGE_CONSUMED_FOTO_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+function markConsumedFotoId(tarefaId) {
+  if (!tarefaId) return
+  try {
+    const prev = getConsumedFotoIds()
+    if (prev.includes(tarefaId)) return
+    sessionStorage.setItem(
+      STORAGE_CONSUMED_FOTO_KEY,
+      JSON.stringify([tarefaId, ...prev].slice(0, 30)),
+    )
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function normalizeText(value) {
   return String(value || '')
@@ -31,18 +57,6 @@ function normalizeText(value) {
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .trim()
-}
-
-function fileToBase64(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.readAsDataURL(file)
-    reader.onload = () => {
-      const result = String(reader.result || '')
-      resolve(result.includes(',') ? result.split(',')[1] : result)
-    }
-    reader.onerror = () => reject(reader.error || new Error('Não foi possível ler a foto.'))
-  })
 }
 
 export default function CadastroPorFoto({
@@ -54,11 +68,24 @@ export default function CadastroPorFoto({
 }) {
   const navigate = useNavigate()
   const { user, profile } = useAuth()
+  const {
+    iniciarAnaliseFoto,
+    cancelarTarefa,
+    limparArquivosTemporarios,
+    getTarefaAtivaPorTipo,
+    getUltimaTarefaPorTipo,
+    setViewActive,
+  } = useBentoJobs()
 
-  // 'escolha' | 'scanner' | 'captura' | 'analisando' | 'revisao' | 'sucesso'
+  // 'escolha' | 'scanner' | 'captura' | 'analisando' | 'invalida' | 'revisao' | 'sucesso'
   const [etapa, setEtapa] = useState('escolha')
   const [codigoBarras, setCodigoBarras] = useState('')
   const [avisoDuplicado, setAvisoDuplicado] = useState(null)
+  const [interrompendo, setInterrompendo] = useState(false)
+  const [erroFotoInvalida, setErroFotoInvalida] = useState('')
+  const [qualidadeImagemInvalida, setQualidadeImagemInvalida] = useState('')
+  const [tarefaFotoAtual, setTarefaFotoAtual] = useState(null)
+  const hydratedTaskRef = useRef(null)
 
   // Captura ao vivo por câmera
   const videoRef = useRef(null)
@@ -101,8 +128,104 @@ export default function CadastroPorFoto({
   }, [])
 
   useEffect(() => () => {
-    if (fotoPreviewUrl) URL.revokeObjectURL(fotoPreviewUrl)
+    if (fotoPreviewUrl && fotoPreviewUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(fotoPreviewUrl)
+    }
   }, [fotoPreviewUrl])
+
+  useEffect(() => {
+    setViewActive('foto', true)
+    return () => setViewActive('foto', false)
+  }, [setViewActive])
+
+  const tarefaFotoAtiva = getTarefaAtivaPorTipo('foto')
+  const ultimaTarefaFoto = getUltimaTarefaPorTipo('foto')
+
+  useEffect(() => {
+    if (tarefaFotoAtiva) {
+      if (etapa === 'scanner' || etapa === 'captura' || etapa === 'revisao') return undefined
+      void Promise.resolve().then(() => {
+        setTarefaFotoAtual(tarefaFotoAtiva)
+        if (!fotoPreviewUrl && tarefaFotoAtiva.payload?.preview_url) {
+          setFotoPreviewUrl(tarefaFotoAtiva.payload.preview_url)
+        }
+        if (etapa !== 'analisando') setEtapa('analisando')
+      })
+      return undefined
+    }
+
+    if (!ultimaTarefaFoto) return undefined
+    const consumed = getConsumedFotoIds()
+    if (consumed.includes(ultimaTarefaFoto.id)) return undefined
+    if (hydratedTaskRef.current === `${ultimaTarefaFoto.id}:${ultimaTarefaFoto.status}`) return undefined
+
+    if (!['concluida', 'imagem_invalida', 'erro'].includes(ultimaTarefaFoto.status)) {
+      return undefined
+    }
+
+    hydratedTaskRef.current = `${ultimaTarefaFoto.id}:${ultimaTarefaFoto.status}`
+
+    void Promise.resolve().then(() => {
+      setTarefaFotoAtual(ultimaTarefaFoto)
+      if (ultimaTarefaFoto.payload?.codigoBarras) {
+        setCodigoBarras(String(ultimaTarefaFoto.payload.codigoBarras))
+      }
+      if (!fotoPreviewUrl && ultimaTarefaFoto.payload?.preview_url) {
+        setFotoPreviewUrl(ultimaTarefaFoto.payload.preview_url)
+      }
+
+      if (ultimaTarefaFoto.status === 'imagem_invalida') {
+        setErroFotoInvalida(
+          ultimaTarefaFoto.erro_mensagem
+            || 'A foto enviada não parece mostrar um produto legível ou ficou muito borrada.',
+        )
+        setQualidadeImagemInvalida(ultimaTarefaFoto.resultado?.qualidade_imagem || '')
+        setEtapa('invalida')
+        return
+      }
+
+      if (ultimaTarefaFoto.status === 'erro') {
+        setAvisoIA(
+          `${ultimaTarefaFoto.erro_mensagem || 'Não foi possível ler a embalagem automaticamente.'} Preencha os campos manualmente para concluir o cadastro.`,
+        )
+        setEtapa('revisao')
+        return
+      }
+
+      const dados = ultimaTarefaFoto.resultado?.dados || {}
+      setVolumePesoIA(String(dados.volume_peso || '').trim())
+      setCaracteristicasIA(String(dados.caracteristicas || '').trim())
+      setNome(String(dados.nome || '').trim())
+      setDataValidade(String(dados.data_validade || '').trim())
+      setAvisoIA('')
+
+      if (dados.setor_id_sugerido) {
+        setSetorId(dados.setor_id_sugerido)
+        setNovoSetorNome('')
+      } else if (dados.setor) {
+        setSetorId('__novo__')
+        setNovoSetorNome(dados.setor)
+      } else {
+        setSetorId('')
+        setNovoSetorNome('')
+      }
+
+      if (dados.marca_id_sugerida) {
+        setMarcaId(dados.marca_id_sugerida)
+        setNovaMarcaNome('')
+      } else if (dados.marca) {
+        setMarcaId('__nova__')
+        setNovaMarcaNome(dados.marca)
+      } else {
+        setMarcaId('')
+        setNovaMarcaNome('')
+      }
+
+      setEtapa('revisao')
+    })
+
+    return undefined
+  }, [etapa, fotoPreviewUrl, tarefaFotoAtiva, ultimaTarefaFoto])
 
   // Inicia getUserMedia automaticamente ao entrar na etapa 'captura'
   useEffect(() => {
@@ -155,11 +278,21 @@ export default function CadastroPorFoto({
 
   const resetarFluxo = (proximaEtapa = 'escolha') => {
     pararStreamCamera()
-    if (fotoPreviewUrl) URL.revokeObjectURL(fotoPreviewUrl)
+    if (tarefaFotoAtual?.id) {
+      markConsumedFotoId(tarefaFotoAtual.id)
+      void limparArquivosTemporarios(tarefaFotoAtual.id)
+    }
+    if (fotoPreviewUrl && fotoPreviewUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(fotoPreviewUrl)
+    }
+    setTarefaFotoAtual(null)
+    hydratedTaskRef.current = null
     setFotoArquivo(null)
     setFotoPreviewUrl('')
     setCodigoBarras('')
     setAvisoDuplicado(null)
+    setErroFotoInvalida('')
+    setQualidadeImagemInvalida('')
     setAvisoIA('')
     setVolumePesoIA('')
     setCaracteristicasIA('')
@@ -219,72 +352,45 @@ export default function CadastroPorFoto({
         fileType: 'image/jpeg',
       })
 
-      if (fotoPreviewUrl) URL.revokeObjectURL(fotoPreviewUrl)
+      if (fotoPreviewUrl && fotoPreviewUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(fotoPreviewUrl)
+      }
       const preview = URL.createObjectURL(comprimida)
       setFotoArquivo(comprimida)
       setFotoPreviewUrl(preview)
       setOperacaoKey(crypto.randomUUID())
       setEtapa('analisando')
       setAvisoIA('')
+      setErroFotoInvalida('')
+      setQualidadeImagemInvalida('')
       setErroSalvar('')
 
-      const imageBase64 = await fileToBase64(comprimida)
-      const response = await authorizedFetch('/api/analisar-produto', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          imageBase64,
-          mimeType: 'image/jpeg',
-          codigoBarras,
-        }),
+      const tarefaCriada = await iniciarAnaliseFoto({
+        file: comprimida,
+        codigoBarras,
       })
-
-      const dados = await response.json()
-      if (!response.ok) {
-        throw new Error(dados?.error || 'Não foi possível extrair os dados automaticamente.')
+      if (tarefaCriada) {
+        setTarefaFotoAtual(tarefaCriada)
       }
-
-      const nomeIA = String(dados.nome || '').trim()
-      const volumeIA = String(dados.volume_peso || '').trim()
-      const caracIA = String(dados.caracteristicas || '').trim()
-      const validadeIA = String(dados.data_validade || '').trim()
-
-      setVolumePesoIA(volumeIA)
-      setCaracteristicasIA(caracIA)
-      setNome(nomeIA)
-      setDataValidade(validadeIA)
-
-      if (dados.setor_id_sugerido) {
-        setSetorId(dados.setor_id_sugerido)
-        setNovoSetorNome('')
-      } else if (dados.setor) {
-        setSetorId('__novo__')
-        setNovoSetorNome(dados.setor)
-      } else {
-        setSetorId('')
-        setNovoSetorNome('')
-      }
-
-      if (dados.marca_id_sugerida) {
-        setMarcaId(dados.marca_id_sugerida)
-        setNovaMarcaNome('')
-      } else if (dados.marca) {
-        setMarcaId('__nova__')
-        setNovaMarcaNome(dados.marca)
-      } else {
-        setMarcaId('')
-        setNovaMarcaNome('')
-      }
-
-      setEtapa('revisao')
     } catch (error) {
-      console.error('Erro ao analisar imagem do produto:', error)
+      console.error('Erro ao enviar imagem para análise em segundo plano:', error)
       setAvisoIA(
-        `${error?.message || 'Não foi possível ler a embalagem automaticamente.'} Preencha os campos manualmente para concluir o cadastro.`,
+        `${error?.message || 'Não foi possível enviar a embalagem para análise automática.'} Preencha os campos manualmente para concluir o cadastro.`,
       )
       setEtapa('revisao')
+    }
+  }
+
+  const handleInterromperAnalise = async () => {
+    const alvoId = tarefaFotoAtiva?.id || tarefaFotoAtual?.id
+    if (!alvoId || interrompendo) return
+    setInterrompendo(true)
+    try {
+      markConsumedFotoId(alvoId)
+      await cancelarTarefa(alvoId)
+      resetarFluxo('escolha')
+    } finally {
+      setInterrompendo(false)
     }
   }
 
@@ -388,11 +494,25 @@ export default function CadastroPorFoto({
       const resolvedMarcaId = await ensureMarca(resolvedSetorId)
 
       let imagemUrl = null
-      if (fotoArquivo) {
+      let arquivoParaUpload = fotoArquivo
+      if (!arquivoParaUpload && tarefaFotoAtual?.storage_path) {
+        try {
+          const { data: downloaded } = await supabase.storage
+            .from(tarefaFotoAtual.storage_bucket || 'produtos')
+            .download(tarefaFotoAtual.storage_path)
+          if (downloaded) {
+            arquivoParaUpload = downloaded
+          }
+        } catch {
+          // fallback sem foto caso arquivo temporário já tenha expirado
+        }
+      }
+
+      if (arquivoParaUpload) {
         const fileName = `foto_ia_${user.id}_${opId}.jpg`
         const { error: uploadError } = await supabase.storage
           .from('produtos')
-          .upload(fileName, fotoArquivo, { upsert: true })
+          .upload(fileName, arquivoParaUpload, { upsert: true })
         if (!uploadError) {
           const { data: publicData } = supabase.storage.from('produtos').getPublicUrl(fileName)
           imagemUrl = publicData?.publicUrl || null
@@ -420,6 +540,10 @@ export default function CadastroPorFoto({
       })
 
       setUltimoSalvoNome(nomeLimpo)
+      if (tarefaFotoAtual?.id) {
+        markConsumedFotoId(tarefaFotoAtual.id)
+        void limparArquivosTemporarios(tarefaFotoAtual.id)
+      }
       void dispararNotificacao({
         modulo: 'agente_ia',
         categoria: 'bento',
@@ -656,9 +780,53 @@ export default function CadastroPorFoto({
           <BentoWorkingScene
             variant="foto"
             layout="card"
-            previewUrl={fotoPreviewUrl}
+            previewUrl={fotoPreviewUrl || tarefaFotoAtual?.payload?.preview_url || ''}
             subtitle="Extraindo apenas as informações visíveis do rótulo sem inventar dados."
+            tentativaAtual={tarefaFotoAtiva?.tentativas || 0}
+            onStop={() => void handleInterromperAnalise()}
+            stopLoading={interrompendo}
           />
+        </div>
+      )}
+
+      {/* ETAPA 3B: IMAGEM INVÁLIDA / BORRADA (SEM RETENTATIVA) */}
+      {etapa === 'invalida' && (
+        <div className="bg-white rounded-3xl border border-amber-200 shadow-sm p-7 sm:p-8 max-w-lg mx-auto text-center space-y-5">
+          <div className="w-14 h-14 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center mx-auto text-amber-700">
+            <AlertTriangle size={26} />
+          </div>
+          <div className="space-y-1.5">
+            <span className="inline-flex items-center rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-900">
+              {qualidadeImagemInvalida === 'nao_eh_produto' ? 'Imagem fora de foco' : 'Foto ilegível'}
+            </span>
+            <h3 className="text-lg font-bold text-[#1D1D1F]">Não foi possível identificar um produto</h3>
+            <p className="text-xs sm:text-sm text-[#6E6E73] leading-relaxed">
+              {erroFotoInvalida}
+            </p>
+            <p className="text-[11px] text-[#86868B] pt-1">
+              O arquivo temporário foi descartado automaticamente. Enquadre o rótulo em local iluminado e tente novamente.
+            </p>
+          </div>
+          <div className="flex flex-wrap justify-center gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                const codigoAtual = codigoBarras
+                resetarFluxo('captura')
+                if (codigoAtual) setCodigoBarras(codigoAtual)
+              }}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#1D1D1F] hover:bg-black text-white text-xs font-bold transition-colors"
+            >
+              <Camera size={15} /> Tirar outra foto
+            </button>
+            <button
+              type="button"
+              onClick={() => resetarFluxo('escolha')}
+              className="px-4 py-2.5 rounded-xl bg-[#F5F5F7] hover:bg-[#EBEBED] border border-black/[0.08] text-xs font-semibold text-[#1D1D1F]"
+            >
+              Voltar
+            </button>
+          </div>
         </div>
       )}
 

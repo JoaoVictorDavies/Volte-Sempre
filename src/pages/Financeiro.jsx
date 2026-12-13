@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle,
   ArrowLeft,
@@ -105,6 +105,7 @@ function computePeriodBounds(preset, mesSelecionado) {
 
 export default function Financeiro() {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   const { user, profile } = useAuth()
 
   // Preferência de privacidade (ocultar/mostrar valores R$)
@@ -127,9 +128,16 @@ export default function Financeiro() {
   // Abas internas organizadas
   // 'geral' | 'rankings' | 'estoque' | 'devedores' | 'taxas' | 'extratos'
   const [abaAtiva, setAbaAtiva] = useState('geral')
-  const [bentoAberto, setBentoAberto] = useState(false)
+  const bentoParam = searchParams.get('bento') === '1'
+  const [bentoAberto, setBentoAberto] = useState(() => bentoParam)
   const [bentoPromptInicial, setBentoPromptInicial] = useState('')
   const [melhoresDiasAberto, setMelhoresDiasAberto] = useState(false)
+
+  useEffect(() => {
+    if (!bentoParam) return undefined
+    void Promise.resolve().then(() => setBentoAberto(true))
+    return undefined
+  }, [bentoParam])
 
   // Dados carregados
   const [carregando, setCarregando] = useState(true)

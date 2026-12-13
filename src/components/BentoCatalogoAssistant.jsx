@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUp, Check, Layers, Loader2, ShieldCheck, Tags, Trash2, X } from 'lucide-react'
-import { authorizedFetch } from '../services/apiAuth'
+import { ArrowUp, Check, Layers, Loader2, ShieldCheck, Square, Tags, Trash2, X } from 'lucide-react'
 import { supabase } from '../services/supabase'
 import { dispararNotificacao } from '../services/notificacoes'
 import { useAuth } from '../context/useAuth'
+import { useBentoJobs } from '../context/useBentoJobs'
 import { BentoAvatar, BentoBadge } from './BentoIdentity'
 import BentoWorkingScene from './BentoWorkingScene'
 
@@ -198,12 +198,44 @@ export default function BentoCatalogoAssistant({
   onCatalogoAtualizado,
 }) {
   const { profile } = useAuth()
-  const [mensagens, setMensagens] = useState([MENSAGEM_INICIAL_BENTO])
+  const {
+    mensagensPorContexto,
+    carregandoContexto,
+    carregarConversa,
+    enviarMensagemBento,
+    cancelarTarefa,
+    atualizarStatusAcaoMensagem,
+    limparConversa,
+    getTarefaAtivaPorTipo,
+    setViewActive,
+  } = useBentoJobs()
+
   const [entrada, setEntrada] = useState('')
-  const [enviando, setEnviando] = useState(false)
-  const [cardStatus, setCardStatus] = useState({})
+  const [enviandoLocal, setEnviandoLocal] = useState(false)
+  const [interrompendo, setInterrompendo] = useState(false)
+  const [erroEnvio, setErroEnvio] = useState('')
+  const [cardConfirming, setCardConfirming] = useState({})
   const [cardErrors, setCardErrors] = useState({})
   const chatEndRef = useRef(null)
+
+  const mensagensPersistidas = mensagensPorContexto.catalogo || []
+  const mensagens = [MENSAGEM_INICIAL_BENTO, ...mensagensPersistidas]
+  const tarefaAtiva = getTarefaAtivaPorTipo('catalogo')
+  const processando = enviandoLocal || Boolean(tarefaAtiva)
+  const carregandoHistorico = Boolean(carregandoContexto.catalogo && mensagensPersistidas.length === 0)
+
+  useEffect(() => {
+    setViewActive('catalogo', aberto)
+    return () => setViewActive('catalogo', false)
+  }, [aberto, setViewActive])
+
+  useEffect(() => {
+    if (!aberto) return undefined
+    void Promise.resolve().then(() => {
+      void carregarConversa('catalogo', { force: true })
+    })
+    return undefined
+  }, [aberto, carregarConversa])
 
   useEffect(() => {
     if (!aberto) return undefined
@@ -218,67 +250,41 @@ export default function BentoCatalogoAssistant({
     if (aberto) {
       chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
     }
-  }, [aberto, enviando, mensagens])
+  }, [aberto, processando, mensagensPersistidas.length])
 
   if (!aberto) return null
 
   const enviarMensagem = async (textoOpcional) => {
     const texto = (typeof textoOpcional === 'string' ? textoOpcional : entrada).trim()
-    if (!texto || enviando) return
+    if (!texto || processando) return
 
-    const userMsg = { id: crypto.randomUUID(), role: 'user', text: texto }
-    const historicoAtualizado = [...mensagens, userMsg]
-    setMensagens(historicoAtualizado)
     if (typeof textoOpcional !== 'string') setEntrada('')
-    setEnviando(true)
+    setErroEnvio('')
+    setEnviandoLocal(true)
 
     try {
-      const response = await authorizedFetch('/api/agente-volte', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          modo: 'organizar_catalogo',
-          messages: historicoAtualizado
-            .filter((m) => m.id !== MENSAGEM_INICIAL_BENTO.id)
-            .map((m) => ({ role: m.role, text: m.text })),
-        }),
-      })
-
-      const data = await response.json().catch(() => ({}))
-      if (!response.ok) {
-        throw new Error(data?.error || 'Não foi possível conversar com o Bento agora.')
-      }
-
-      const msgId = crypto.randomUUID()
-      setMensagens((prev) => [
-        ...prev,
-        {
-          id: msgId,
-          role: 'assistant',
-          text: data.reply,
-          action: data.proposed_action || null,
-        },
-      ])
+      await enviarMensagemBento({ contexto: 'catalogo', texto })
     } catch (error) {
-      setMensagens((prev) => [
-        ...prev,
-        {
-          id: crypto.randomUUID(),
-          role: 'assistant',
-          text: error?.message || 'Ocorreu uma instabilidade ao falar com o Bento. Tente novamente.',
-        },
-      ])
+      setErroEnvio(error?.message || 'Ocorreu uma instabilidade ao falar com o Bento. Tente novamente.')
     } finally {
-      setEnviando(false)
+      setEnviandoLocal(false)
+    }
+  }
+
+  const handleInterromper = async () => {
+    if (!tarefaAtiva?.id || interrompendo) return
+    setInterrompendo(true)
+    try {
+      await cancelarTarefa(tarefaAtiva.id)
+    } finally {
+      setInterrompendo(false)
     }
   }
 
   const aplicarLoteCatalogo = async (msgId, itens) => {
     if (!profile?.loja_id || !Array.isArray(itens) || itens.length === 0) return
 
-    setCardStatus((prev) => ({ ...prev, [msgId]: 'confirming' }))
+    setCardConfirming((prev) => ({ ...prev, [msgId]: true }))
     setCardErrors((prev) => ({ ...prev, [msgId]: '' }))
 
     try {
@@ -301,7 +307,6 @@ export default function BentoCatalogoAssistant({
         (marcasAtuaisDb || []).map((m) => normalizeKey(m.nome)),
       )
 
-      let setoresCriados = 0
       let marcasCriadas = 0
       const marcasResumo = []
 
@@ -325,7 +330,6 @@ export default function BentoCatalogoAssistant({
             if (errInsSetor) throw errInsSetor
             setorIdFinal = novoSetorRow.id
             setorIdPorNome.set(normSetor, novoSetorRow.id)
-            setoresCriados += 1
           }
         }
 
@@ -355,22 +359,15 @@ export default function BentoCatalogoAssistant({
         })
       }
 
-      setCardStatus((prev) => ({ ...prev, [msgId]: 'confirmed' }))
-      setMensagens((prev) => [
-        ...prev,
-        {
-          id: crypto.randomUUID(),
-          role: 'assistant',
-          text: `Pronto! Cadastrei ${marcasCriadas} marca(s)${setoresCriados > 0 ? ` e criei ${setoresCriados} setor(es) novo(s)` : ''} no seu catálogo. Se quiser mandar mais marcas ou ajustar outro setor, estou aqui.`,
-        },
-      ])
+      await atualizarStatusAcaoMensagem('catalogo', msgId, 'confirmed')
       await onCatalogoAtualizado?.()
     } catch (error) {
-      setCardStatus((prev) => ({ ...prev, [msgId]: 'pending' }))
       setCardErrors((prev) => ({
         ...prev,
         [msgId]: error?.message || 'Não foi possível concluir o cadastro agora.',
       }))
+    } finally {
+      setCardConfirming((prev) => ({ ...prev, [msgId]: false }))
     }
   }
 
@@ -401,14 +398,27 @@ export default function BentoCatalogoAssistant({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onFechar}
-            aria-label="Fechar assistente Bento"
-            className="rounded-xl border border-black/[0.08] bg-white p-2 text-[#6E6E73] hover:text-[#1D1D1F] cursor-pointer"
-          >
-            <X size={18} />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {mensagensPersistidas.length > 0 && !processando && (
+              <button
+                type="button"
+                onClick={() => void limparConversa('catalogo')}
+                title="Limpar conversa"
+                aria-label="Limpar conversa"
+                className="rounded-xl border border-black/[0.08] bg-white p-2 text-[#6E6E73] hover:text-rose-600 cursor-pointer"
+              >
+                <Trash2 size={16} />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onFechar}
+              aria-label="Fechar assistente Bento"
+              className="rounded-xl border border-black/[0.08] bg-white p-2 text-[#6E6E73] hover:text-[#1D1D1F] cursor-pointer"
+            >
+              <X size={18} />
+            </button>
+          </div>
         </header>
 
         {/* Faixa resumo do catálogo atual */}
@@ -425,39 +435,76 @@ export default function BentoCatalogoAssistant({
 
         {/* Conversa */}
         <div className="flex-1 overflow-y-auto bg-[#F5F5F7] px-4 py-4 sm:px-5 space-y-3.5">
-          {mensagens.map((msg) => (
-            <div
-              key={msg.id}
-              className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-            >
-              <div className={`max-w-[92%] sm:max-w-[85%] ${msg.role === 'user' ? '' : 'space-y-1'}`}>
-                <div
-                  className={`rounded-2xl px-4 py-3 text-xs sm:text-sm leading-relaxed whitespace-pre-line ${
-                    msg.role === 'user'
-                      ? 'bg-[#1D1D1F] text-white'
-                      : 'bg-white border border-black/[0.08] text-[#1D1D1F] shadow-2xs'
-                  }`}
-                >
-                  {msg.text}
-                </div>
+          {carregandoHistorico && (
+            <div className="flex items-center gap-2 text-xs text-[#6E6E73] py-1">
+              <Loader2 size={14} className="animate-spin text-[#9B7413]" />
+              <span>Carregando histórico com o Bento...</span>
+            </div>
+          )}
 
-                {msg.action?.type === 'organizar_catalogo_marcas' && (
-                  <CatalogoBatchReviewCard
-                    action={msg.action}
-                    setoresExistentes={setores}
-                    status={cardStatus[msg.id] || 'pending'}
-                    erroMsg={cardErrors[msg.id] || ''}
-                    onConfirm={(itensEditados) => void aplicarLoteCatalogo(msg.id, itensEditados)}
-                    onCancel={() => setCardStatus((prev) => ({ ...prev, [msg.id]: 'cancelled' }))}
-                  />
-                )}
+          {mensagens.map((msg) => {
+            if (msg.role === 'system') {
+              return (
+                <div key={msg.id} className="flex justify-center">
+                  <span className="inline-flex items-center rounded-full bg-black/[0.06] px-3 py-1 text-[11px] font-medium text-[#6E6E73]">
+                    {msg.text}
+                  </span>
+                </div>
+              )
+            }
+
+            const statusAtual = cardConfirming[msg.id]
+              ? 'confirming'
+              : msg.actionStatus || 'pending'
+
+            return (
+              <div
+                key={msg.id}
+                className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+              >
+                <div className={`max-w-[92%] sm:max-w-[85%] ${msg.role === 'user' ? '' : 'space-y-1'}`}>
+                  <div
+                    className={`rounded-2xl px-4 py-3 text-xs sm:text-sm leading-relaxed whitespace-pre-line ${
+                      msg.role === 'user'
+                        ? 'bg-[#1D1D1F] text-white'
+                        : 'bg-white border border-black/[0.08] text-[#1D1D1F] shadow-2xs'
+                    }`}
+                  >
+                    {msg.text}
+                  </div>
+
+                  {msg.proposedAction?.type === 'organizar_catalogo_marcas' && (
+                    <CatalogoBatchReviewCard
+                      action={msg.proposedAction}
+                      setoresExistentes={setores}
+                      status={statusAtual}
+                      erroMsg={cardErrors[msg.id] || ''}
+                      onConfirm={(itensEditados) => void aplicarLoteCatalogo(msg.id, itensEditados)}
+                      onCancel={() => void atualizarStatusAcaoMensagem('catalogo', msg.id, 'cancelled')}
+                    />
+                  )}
+                </div>
+              </div>
+            )
+          })}
+
+          {erroEnvio && (
+            <div className="flex justify-start">
+              <div className="max-w-[92%] sm:max-w-[85%] rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900">
+                {erroEnvio}
               </div>
             </div>
-          ))}
+          )}
 
-          {enviando && (
+          {processando && (
             <div className="flex justify-start">
-              <BentoWorkingScene variant="catalogo" layout="compact" />
+              <BentoWorkingScene
+                variant="catalogo"
+                layout="compact"
+                tentativaAtual={tarefaAtiva?.tentativas || 0}
+                onStop={tarefaAtiva ? () => void handleInterromper() : null}
+                stopLoading={interrompendo}
+              />
             </div>
           )}
 
@@ -465,13 +512,13 @@ export default function BentoCatalogoAssistant({
         </div>
 
         {/* Chips rápidos */}
-        {mensagens.length <= 2 && (
+        {mensagensPersistidas.length === 0 && !processando && (
           <div className="flex flex-wrap gap-1.5 border-t border-black/[0.06] bg-white px-4 py-2.5 shrink-0">
             {CHIPS_RAPIDOS.map((chip) => (
               <button
                 key={chip}
                 type="button"
-                disabled={enviando}
+                disabled={processando}
                 onClick={() => void enviarMensagem(chip)}
                 className="rounded-full border border-[#F4D03F] bg-[#FFFDF2] hover:bg-[#FFF8D6] px-3 py-1 text-[11px] font-semibold text-[#7A5D00] transition-colors cursor-pointer"
               >
@@ -485,7 +532,11 @@ export default function BentoCatalogoAssistant({
         <form
           onSubmit={(e) => {
             e.preventDefault()
-            void enviarMensagem()
+            if (processando) {
+              void handleInterromper()
+            } else {
+              void enviarMensagem()
+            }
           }}
           className="flex items-center gap-2 border-t border-black/[0.08] bg-white p-3.5 sm:px-5 shrink-0"
         >
@@ -493,17 +544,35 @@ export default function BentoCatalogoAssistant({
             type="text"
             value={entrada}
             onChange={(e) => setEntrada(e.target.value)}
-            placeholder="Digite as marcas da sua loja (ex: Marca A, Marca B, Marca C)..."
-            className="flex-1 rounded-xl border border-black/[0.1] bg-[#F5F5F7] px-3.5 py-2.5 text-xs sm:text-sm text-[#1D1D1F] outline-none focus:bg-white focus:border-[#1D1D1F] transition-colors"
+            disabled={processando}
+            placeholder={
+              processando
+                ? 'Bento organizando em segundo plano...'
+                : 'Digite as marcas da sua loja (ex: Marca A, Marca B, Marca C)...'
+            }
+            className="flex-1 rounded-xl border border-black/[0.1] bg-[#F5F5F7] px-3.5 py-2.5 text-xs sm:text-sm text-[#1D1D1F] outline-none focus:bg-white focus:border-[#1D1D1F] transition-colors disabled:opacity-60"
           />
-          <button
-            type="submit"
-            disabled={!entrada.trim() || enviando}
-            aria-label="Enviar mensagem para o Bento"
-            className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[#FFD60A] hover:bg-[#F5CA00] border border-[#E6B800] text-[#17140A] disabled:opacity-45 cursor-pointer transition-colors shrink-0"
-          >
-            <ArrowUp size={17} />
-          </button>
+          {processando ? (
+            <button
+              type="button"
+              onClick={() => void handleInterromper()}
+              disabled={!tarefaAtiva || interrompendo}
+              aria-label="Interromper solicitação"
+              title="Interromper solicitação"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[#1D1D1F] hover:bg-black text-[#FFD60A] disabled:opacity-50 cursor-pointer transition-colors shrink-0"
+            >
+              <Square size={14} fill="currentColor" />
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!entrada.trim()}
+              aria-label="Enviar mensagem para o Bento"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[#FFD60A] hover:bg-[#F5CA00] border border-[#E6B800] text-[#17140A] disabled:opacity-45 cursor-pointer transition-colors shrink-0"
+            >
+              <ArrowUp size={17} />
+            </button>
+          )}
         </form>
       </section>
     </div>

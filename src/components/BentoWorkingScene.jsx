@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Check, ClipboardList, FileText, Package, Search, Tags } from 'lucide-react'
+import { Check, ClipboardList, FileText, Package, Search, Square, Tags } from 'lucide-react'
 import { BentoCharacterSvg } from './BentoIdentity'
 
 const SCENE_CONFIG = {
@@ -187,12 +187,19 @@ function ContextualProps({ variant, previewUrl }) {
   return <PropsAgente />
 }
 
+const DEFAULT_BACKGROUND_NOTICE =
+  'O Bento já está trabalhando nisso — caso demorar, você pode usar o app normalmente ou voltar depois.'
+
 export default function BentoWorkingScene({
   variant = 'agente',
   layout = 'compact',
   previewUrl = '',
   statusText = '',
   subtitle = '',
+  backgroundNotice = DEFAULT_BACKGROUND_NOTICE,
+  tentativaAtual = 0,
+  onStop = null,
+  stopLoading = false,
 }) {
   const cfg = SCENE_CONFIG[variant] || SCENE_CONFIG.agente
   const [fraseIdx, setFraseIdx] = useState(0)
@@ -258,6 +265,31 @@ export default function BentoWorkingScene({
             transition={{ duration: 1.5, repeat: Infinity, ease: 'easeInOut' }}
           />
         </div>
+
+        {(backgroundNotice || tentativaAtual > 1) && (
+          <div className="rounded-2xl border border-[#E6B800]/35 bg-[#FFF9DC]/80 px-3.5 py-2.5 text-[11px] text-[#5C4609] leading-relaxed space-y-1">
+            {backgroundNotice && <p className="font-medium">{backgroundNotice}</p>}
+            {tentativaAtual > 1 && (
+              <p className="text-[10px] font-bold uppercase tracking-wider text-[#9B7413]">
+                Retentativa automática em segundo plano ({tentativaAtual})
+              </p>
+            )}
+          </div>
+        )}
+
+        {onStop && (
+          <div className="pt-1 flex justify-center">
+            <button
+              type="button"
+              onClick={onStop}
+              disabled={stopLoading}
+              className="inline-flex items-center gap-2 rounded-full border border-[#1D1D1F]/20 bg-white px-4 py-2 text-xs font-bold text-[#1D1D1F] hover:bg-[#1D1D1F] hover:text-white transition disabled:opacity-50"
+            >
+              <Square size={11} fill="currentColor" />
+              <span>{stopLoading ? 'Interrompendo...' : 'Interromper'}</span>
+            </button>
+          </div>
+        )}
       </motion.div>
     )
   }
@@ -267,7 +299,7 @@ export default function BentoWorkingScene({
     <motion.div
       initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
-      className="flex items-center gap-3 rounded-2xl border border-[#F4D03F] bg-[#FFFDF2] px-3.5 py-2.5 shadow-2xs max-w-[92%] sm:max-w-[85%]"
+      className="flex items-center gap-3 rounded-2xl border border-[#F4D03F] bg-[#FFFDF2] px-3.5 py-2.5 shadow-2xs max-w-[95%] sm:max-w-[88%]"
     >
       <motion.div
         className="h-10 w-10 rounded-xl overflow-hidden border border-[#E6B800] bg-[#FFD60A] shrink-0"
@@ -278,11 +310,16 @@ export default function BentoWorkingScene({
       </motion.div>
 
       <div className="min-w-0 flex-1 space-y-1">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <span className="h-1.5 w-1.5 rounded-full bg-[#D9A700] animate-ping shrink-0" />
           <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#9B7413]">
             {cfg.badge}
           </span>
+          {tentativaAtual > 1 && (
+            <span className="rounded-full bg-[#FFF0B3] px-1.5 py-0.5 text-[9px] font-bold text-[#7A5908]">
+              Tentativa {tentativaAtual}
+            </span>
+          )}
         </div>
         <AnimatePresence mode="wait">
           <motion.p
@@ -296,9 +333,27 @@ export default function BentoWorkingScene({
             {mensagemAtual}
           </motion.p>
         </AnimatePresence>
+        {backgroundNotice && (
+          <p className="text-[11px] text-[#6E6E73] leading-snug">
+            {backgroundNotice}
+          </p>
+        )}
       </div>
 
-      <ContextualProps variant={variant} previewUrl={previewUrl} />
+      {onStop ? (
+        <button
+          type="button"
+          onClick={onStop}
+          disabled={stopLoading}
+          title="Interromper solicitação"
+          className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-[#1D1D1F] px-2.5 py-1.5 text-[11px] font-bold text-[#FFD60A] hover:bg-black transition disabled:opacity-50"
+        >
+          <Square size={10} fill="currentColor" />
+          <span className="hidden sm:inline">{stopLoading ? 'Parando' : 'Parar'}</span>
+        </button>
+      ) : (
+        <ContextualProps variant={variant} previewUrl={previewUrl} />
+      )}
     </motion.div>
   )
 }

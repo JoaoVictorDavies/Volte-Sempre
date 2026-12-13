@@ -2,13 +2,39 @@ import { useState, useRef, useEffect } from 'react'
 import { supabase } from '../services/supabase'
 import imageCompression from 'browser-image-compression'
 import { motion } from 'framer-motion'
-import { FileText, Trash2, CheckCircle, PackagePlus, Sparkles, DollarSign, Hash, Layers, Barcode, Calendar } from 'lucide-react'
+import { AlertTriangle, FileText, Trash2, CheckCircle, PackagePlus, Sparkles, DollarSign, Hash, Layers, Barcode, Calendar } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
+import { useBentoJobs } from '../context/useBentoJobs'
 import { callIdempotentRpc } from '../services/idempotentRpc'
-import { authorizedFetch } from '../services/apiAuth'
 import { BentoBadge } from './BentoIdentity'
 import BentoWorkingScene from './BentoWorkingScene'
 import { dispararNotificacao } from '../services/notificacoes'
+
+const STORAGE_CONSUMED_NOTA_KEY = 'volte_bento_nota_consumed_v1'
+
+function getConsumedNotaIds() {
+  try {
+    const raw = sessionStorage.getItem(STORAGE_CONSUMED_NOTA_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+function markConsumedNotaId(tarefaId) {
+  if (!tarefaId) return
+  try {
+    const prev = getConsumedNotaIds()
+    if (prev.includes(tarefaId)) return
+    sessionStorage.setItem(
+      STORAGE_CONSUMED_NOTA_KEY,
+      JSON.stringify([tarefaId, ...prev].slice(0, 30)),
+    )
+  } catch {
+    // ignore storage errors
+  }
+}
 
 const parseNumber = (value) => {
   if (!value) return 0
@@ -56,19 +82,42 @@ function normalizeDateInput(raw) {
 
 export default function RegistroIALote({ onVoltar }) {
   const { profile, user } = useAuth()
+  const {
+    iniciarImportacaoLote,
+    cancelarTarefa,
+    getTarefaAtivaPorTipo,
+    getUltimaTarefaPorTipo,
+    setViewActive,
+  } = useBentoJobs()
+
   const [setoresDoBanco, setSetoresDoBanco] = useState([])
   const [marcasDoBanco, setMarcasDoBanco] = useState([])
 
-  const [etapa, setEtapa] = useState(1) 
+  const [etapa, setEtapa] = useState(1)
   const [carregando, setCarregando] = useState(false)
-  const [statusIA, setStatusIA] = useState('') 
+  const [statusIA, setStatusIA] = useState('')
+  const [enviandoLote, setEnviandoLote] = useState(false)
+  const [interrompendo, setInterrompendo] = useState(false)
+  const [erroLoteAviso, setErroLoteAviso] = useState('')
+  const [totalSalvos, setTotalSalvos] = useState(0)
+  const [tarefaNotaAtualId, setTarefaNotaAtualId] = useState(null)
 
   // Referências
   const galeriaFotoRef = useRef(null)
+  const localFilesRef = useRef(new Map())
+  const hydratedNotaRef = useRef(null)
 
   // Fila e Revisão
-  const [filaFotos, setFilaFotos] = useState([]) 
-  const [produtosLote, setProdutosLote] = useState([]) 
+  const [filaFotos, setFilaFotos] = useState([])
+  const [produtosLote, setProdutosLote] = useState([])
+
+  useEffect(() => {
+    setViewActive('nota', true)
+    return () => setViewActive('nota', false)
+  }, [setViewActive])
+
+  const tarefaNotaAtiva = getTarefaAtivaPorTipo('nota')
+  const ultimaTarefaNota = getUltimaTarefaPorTipo('nota') 
 
   useEffect(() => {
     if (!profile) return
@@ -86,6 +135,97 @@ export default function RegistroIALote({ onVoltar }) {
     }
     carregarEstrutura()
   }, [profile])
+
+  useEffect(() => {
+    if (tarefaNotaAtiva) return undefined
+    if (!ultimaTarefaNota) return undefined
+    if (getConsumedNotaIds().includes(ultimaTarefaNota.id)) return undefined
+    if (hydratedNotaRef.current === `${ultimaTarefaNota.id}:${ultimaTarefaNota.status}`) return undefined
+
+    if (!['concluida', 'imagem_invalida', 'erro'].includes(ultimaTarefaNota.status)) {
+      return undefined
+    }
+
+    hydratedNotaRef.current = `${ultimaTarefaNota.id}:${ultimaTarefaNota.status}`
+
+    void Promise.resolve().then(() => {
+      setTarefaNotaAtualId(ultimaTarefaNota.id)
+
+      if (ultimaTarefaNota.status === 'imagem_invalida') {
+        setErroLoteAviso(
+          ultimaTarefaNota.erro_mensagem
+            || 'Os arquivos enviados estão borrados ou não mostram produtos identificáveis.',
+        )
+        markConsumedNotaId(ultimaTarefaNota.id)
+        setEtapa(1)
+        return
+      }
+
+      if (ultimaTarefaNota.status === 'erro') {
+        setErroLoteAviso(
+          ultimaTarefaNota.erro_mensagem || 'Não foi possível concluir a leitura do lote agora.',
+        )
+        markConsumedNotaId(ultimaTarefaNota.id)
+        setEtapa(1)
+        return
+      }
+
+      const itens = Array.isArray(ultimaTarefaNota.resultado?.itens)
+        ? ultimaTarefaNota.resultado.itens
+        : []
+
+      const mapeados = itens.map((item) => {
+        const jsonIA = item.dados || {}
+        let matchedSetorId = jsonIA.setor_id_sugerido || ''
+        let matchedMarcaId = jsonIA.marca_id_sugerida || ''
+
+        if (!matchedSetorId && jsonIA.setor) {
+          const iaSetor = normalize(jsonIA.setor)
+          const iaMarca = normalize(jsonIA.marca)
+          const setorEncontrado = setoresDoBanco.find(
+            (s) => normalize(s.nome).includes(iaSetor) || iaSetor.includes(normalize(s.nome)),
+          )
+          if (setorEncontrado) {
+            matchedSetorId = setorEncontrado.id
+            if (!matchedMarcaId && iaMarca) {
+              const marcaEncontrada = marcasDoBanco.find(
+                (m) => m.setor_id === matchedSetorId
+                  && (normalize(m.nome).includes(iaMarca) || iaMarca.includes(normalize(m.nome))),
+              )
+              if (marcaEncontrada) matchedMarcaId = marcaEncontrada.id
+            }
+          }
+        }
+
+        const localMeta = localFilesRef.current.get(item.id)
+        const dataValidadeDetectada = normalizeDateInput(jsonIA.data_validade || '')
+
+        return {
+          idUnico: item.id || crypto.randomUUID(),
+          arquivoOriginal: localMeta?.file || null,
+          isPdf: Boolean(item.isPdf),
+          fileName: item.fileName || localMeta?.file?.name || 'Documento',
+          previewUrl: localMeta?.previewUrl || null,
+          codigoBarras: item.codigoBarras || null,
+          imagemInvalida: Boolean(item.imagem_invalida),
+          motivoInvalida: item.motivo_invalida || '',
+          nome: jsonIA.nome || '',
+          setorId: matchedSetorId,
+          marcaId: matchedMarcaId,
+          estoque: '',
+          precoCusto: '',
+          precoVenda: '',
+          dataValidade: dataValidadeDetectada,
+          dataValidadeIA: Boolean(dataValidadeDetectada),
+        }
+      })
+
+      setProdutosLote(mapeados)
+      setEtapa(2)
+    })
+
+    return undefined
+  }, [marcasDoBanco, setoresDoBanco, tarefaNotaAtiva, ultimaTarefaNota])
 
   // === PASSO 1: ADICIONAR PDF OU FOTOS DE DOCUMENTOS ===
   const handleAdicionarFotos = async (event) => {
@@ -114,16 +254,20 @@ export default function RegistroIALote({ onVoltar }) {
             fileType: 'image/jpeg',
           })
 
-        novasFotos.push({
+        const itemObj = {
           id: crypto.randomUUID(),
           file: processedFile,
+          fileName: file.name,
           isPdf,
           mimeType: isPdf ? 'application/pdf' : 'image/jpeg',
           previewUrl: isPdf ? null : URL.createObjectURL(processedFile),
           codigoBarras: null,
-        })
+        }
+        localFilesRef.current.set(itemObj.id, itemObj)
+        novasFotos.push(itemObj)
       }
 
+      setErroLoteAviso('')
       setFilaFotos((prev) => [...prev, ...novasFotos])
     } catch (error) {
       alert('Erro ao preparar o arquivo: ' + error.message)
@@ -138,112 +282,39 @@ export default function RegistroIALote({ onVoltar }) {
     setFilaFotos(prev => prev.filter(foto => foto.id !== idParaRemover))
   }
 
-  // === PASSO 2: PROCESSAR LOTE NA I.A. (Backend Seguro + Fallback Multi-Modelo) ===
+  // === PASSO 2: PROCESSAR LOTE EM SEGUNDO PLANO COM O BENTO ===
   const processarLoteIA = async () => {
-    if (filaFotos.length === 0) return
+    if (filaFotos.length === 0 || enviandoLote || tarefaNotaAtiva) return
 
-    setCarregando(true)
-    const resultadosOrdenados = new Array(filaFotos.length)
-    let processadosCount = 0
-
-    const analisarArquivo = async (fotoAtual, index) => {
-      setStatusIA(`Bento analisando arquivo ${Math.min(filaFotos.length, processadosCount + 1)} de ${filaFotos.length}...`)
-
-      const base64Data = await new Promise((resolve, reject) => {
-        const reader = new FileReader()
-        reader.readAsDataURL(fotoAtual.file)
-        reader.onload = () => {
-          const resultStr = String(reader.result || '')
-          resolve(resultStr.includes(',') ? resultStr.split(',')[1] : resultStr)
-        }
-        reader.onerror = () => reject(reader.error || new Error('Não foi possível ler o arquivo selecionado.'))
-      })
-
-      let jsonIA = {
-        nome: '',
-        marca: '',
-        setor: '',
-        data_validade: '',
-        setor_id_sugerido: null,
-        marca_id_sugerida: null,
-      }
-
-      try {
-        const response = await authorizedFetch('/api/analisar-produto', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            imageBase64: base64Data,
-            mimeType: fotoAtual.mimeType,
-            codigoBarras: fotoAtual.codigoBarras || '',
-          }),
-        })
-
-        const dados = await response.json().catch(() => ({}))
-        if (response.ok && dados) {
-          jsonIA = dados
-        } else {
-          console.warn(`Aviso na leitura do arquivo ${index + 1}:`, dados?.error || response.status)
-        }
-      } catch (iaError) {
-        console.error(`Erro na leitura do arquivo ${index + 1}:`, iaError)
-      }
-
-      let matchedSetorId = jsonIA.setor_id_sugerido || ''
-      let matchedMarcaId = jsonIA.marca_id_sugerida || ''
-
-      if (!matchedSetorId && jsonIA.setor) {
-        const iaSetor = normalize(jsonIA.setor)
-        const iaMarca = normalize(jsonIA.marca)
-        const setorEncontrado = setoresDoBanco.find((s) => normalize(s.nome).includes(iaSetor) || iaSetor.includes(normalize(s.nome)))
-        if (setorEncontrado) {
-          matchedSetorId = setorEncontrado.id
-          if (!matchedMarcaId && iaMarca) {
-            const marcaEncontrada = marcasDoBanco.find((m) => m.setor_id === matchedSetorId && (normalize(m.nome).includes(iaMarca) || iaMarca.includes(normalize(m.nome))))
-            if (marcaEncontrada) matchedMarcaId = marcaEncontrada.id
-          }
-        }
-      }
-
-      const dataValidadeDetectada = normalizeDateInput(jsonIA.data_validade)
-      processadosCount += 1
-      setStatusIA(`Concluído ${processadosCount} de ${filaFotos.length} arquivo(s)...`)
-
-      resultadosOrdenados[index] = {
-        idUnico: fotoAtual.id,
-        arquivoOriginal: fotoAtual.file,
-        isPdf: fotoAtual.isPdf,
-        fileName: fotoAtual.file.name,
-        previewUrl: fotoAtual.previewUrl,
-        codigoBarras: fotoAtual.codigoBarras,
-        nome: jsonIA.nome || '',
-        setorId: matchedSetorId,
-        marcaId: matchedMarcaId,
-        estoque: '',
-        precoCusto: '',
-        precoVenda: '',
-        dataValidade: dataValidadeDetectada,
-        dataValidadeIA: Boolean(dataValidadeDetectada),
-      }
-    }
+    setErroLoteAviso('')
+    setEnviandoLote(true)
+    setStatusIA('Enviando arquivos para o Bento trabalhar em segundo plano...')
 
     try {
-      // Processa em blocos de 2 arquivos por vez para agilizar lotes sem sobrecarregar
-      const CONCURRENCY = 2
-      for (let i = 0; i < filaFotos.length; i += CONCURRENCY) {
-        const slice = filaFotos.slice(i, i + CONCURRENCY)
-        await Promise.all(slice.map((foto, offset) => analisarArquivo(foto, i + offset)))
+      const tarefaCriada = await iniciarImportacaoLote({ arquivos: filaFotos })
+      if (tarefaCriada?.id) {
+        setTarefaNotaAtualId(tarefaCriada.id)
       }
-
-      setProdutosLote(resultadosOrdenados.filter(Boolean))
-      setEtapa(2)
+      setFilaFotos([])
     } catch (error) {
-      alert('Houve um erro no processamento: ' + error.message)
+      setErroLoteAviso(error?.message || 'Não foi possível iniciar o processamento do lote.')
     } finally {
-      setCarregando(false)
+      setEnviandoLote(false)
       setStatusIA('')
+    }
+  }
+
+  const handleInterromperLote = async () => {
+    const alvoId = tarefaNotaAtiva?.id || tarefaNotaAtualId
+    if (!alvoId || interrompendo) return
+    setInterrompendo(true)
+    try {
+      markConsumedNotaId(alvoId)
+      await cancelarTarefa(alvoId)
+      setErroLoteAviso('Importação interrompida por você.')
+      setEtapa(1)
+    } finally {
+      setInterrompendo(false)
     }
   }
 
@@ -264,7 +335,12 @@ export default function RegistroIALote({ onVoltar }) {
 
   // === PASSO 4: SALVAMENTO EM MASSA NO BANCO ===
   const salvarLoteFinal = async () => {
-    for (const prod of produtosLote) {
+    const itensValidos = produtosLote.filter((p) => !p.imagemInvalida)
+    if (itensValidos.length === 0) {
+      alert('Remova os itens marcados como ilegíveis ou volte para enviar novas fotos.')
+      return
+    }
+    for (const prod of itensValidos) {
       if (!prod.nome || prod.estoque === '' || prod.precoVenda === '' || !prod.setorId || !prod.marcaId) {
         alert(`Atenção! Verifique se todos os campos do produto "${prod.nome || 'Sem Nome'}" estão preenchidos.`)
         return
@@ -272,13 +348,13 @@ export default function RegistroIALote({ onVoltar }) {
     }
 
     setCarregando(true)
-    const totalInicial = produtosLote.length
+    const totalInicial = itensValidos.length
     let concluidos = 0
-    
+
     try {
-      for (let i = 0; i < produtosLote.length; i++) {
-        const prod = produtosLote[i]
-        setStatusIA(`Salvando item ${i + 1} de ${produtosLote.length}...`)
+      for (let i = 0; i < itensValidos.length; i++) {
+        const prod = itensValidos[i]
+        setStatusIA(`Salvando item ${i + 1} de ${itensValidos.length}...`)
         
         let imageUrlFinal = null
         if (prod.arquivoOriginal && !prod.isPdf) {
@@ -309,6 +385,8 @@ export default function RegistroIALote({ onVoltar }) {
         concluidos += 1
       }
 
+      setTotalSalvos(concluidos)
+      if (tarefaNotaAtualId) markConsumedNotaId(tarefaNotaAtualId)
       setEtapa(3)
       if (concluidos > 0) {
         void dispararNotificacao({
@@ -334,7 +412,7 @@ export default function RegistroIALote({ onVoltar }) {
 
   // ================= RENDERIZAÇÕES CONDICIONAIS =================
 
-  if (carregando) {
+  if (carregando || enviandoLote || tarefaNotaAtiva) {
     return (
       <div className="flex flex-col items-center justify-center py-10 px-4">
         <BentoWorkingScene
@@ -342,6 +420,9 @@ export default function RegistroIALote({ onVoltar }) {
           layout="card"
           statusText={statusIA}
           subtitle="Conferindo nomes, marcas e validades de cada item do lote."
+          tentativaAtual={tarefaNotaAtiva?.tentativas || 0}
+          onStop={tarefaNotaAtiva ? () => void handleInterromperLote() : null}
+          stopLoading={interrompendo}
         />
       </div>
     )
@@ -357,7 +438,7 @@ export default function RegistroIALote({ onVoltar }) {
             </div>
           </div>
           <h2 className="font-bold text-[#1D1D1F] text-2xl mb-2">Lote Registrado!</h2>
-          <p className="text-[#86868B] text-sm mb-10">Os {produtosLote.length} produtos foram cadastrados no sistema com sucesso.</p>
+          <p className="text-[#86868B] text-sm mb-10">Os {totalSalvos || 1} produto(s) foram cadastrados no sistema com sucesso.</p>
           <div className="flex flex-col gap-3">
             <button onClick={onVoltar} className="w-full py-4 bg-[#1D1D1F] text-white font-bold rounded-2xl shadow-lg hover:bg-black transition-colors">
               Voltar ao Menu
@@ -382,6 +463,13 @@ export default function RegistroIALote({ onVoltar }) {
           <p className="text-gray-500 text-sm mb-6">
             Selecione arquivos PDF de notas ou imagens de catálogo para cadastrar múltiplos itens em lote.
           </p>
+
+          {erroLoteAviso && (
+            <div className="mb-5 rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-left text-xs text-amber-900 flex items-start gap-2.5">
+              <AlertTriangle size={16} className="text-amber-700 shrink-0 mt-0.5" />
+              <span>{erroLoteAviso}</span>
+            </div>
+          )}
 
           <input
             type="file"
@@ -480,25 +568,30 @@ export default function RegistroIALote({ onVoltar }) {
                 <div className="flex gap-4 mb-5 mt-2">
                   <div className="w-20 h-20 shrink-0">
                     {produto.isPdf ? (
-                      <div className="flex h-full min-h-32 flex-col items-center justify-center gap-2 rounded-xl border border-rose-100 bg-rose-50 p-3 text-center text-rose-600">
-                        <FileText size={28} />
-                        <span className="max-w-full break-all text-[10px] font-semibold">{produto.fileName}</span>
+                      <div className="flex h-full min-h-20 flex-col items-center justify-center gap-1 rounded-xl border border-rose-100 bg-rose-50 p-2 text-center text-rose-600">
+                        <FileText size={24} />
+                        <span className="max-w-full truncate text-[9px] font-semibold">{produto.fileName}</span>
                       </div>
-                    ) : (
+                    ) : produto.previewUrl ? (
                       <img src={produto.previewUrl} alt="Prévia do produto" className="w-full h-full rounded-xl border border-gray-100 object-cover shadow-sm" />
+                    ) : (
+                      <div className="flex h-full flex-col items-center justify-center gap-1 rounded-xl border border-gray-200 bg-gray-50 p-2 text-center text-gray-500">
+                        <Layers size={22} />
+                        <span className="max-w-full truncate text-[9px] font-medium">{produto.fileName}</span>
+                      </div>
                     )}
                   </div>
-                  
+
                   <div className="flex-1 min-w-0 flex flex-col justify-center relative pr-8">
                     <p className="text-[10px] font-bold text-blue-500 uppercase tracking-widest mb-0.5">Produto {index + 1}</p>
-                    <input 
-                      type="text" 
+                    <input
+                      type="text"
                       placeholder="Nome do Produto"
-                      value={produto.nome} 
+                      value={produto.nome}
                       onChange={e => atualizarProduto(produto.idUnico, 'nome', e.target.value)}
                       className="w-full font-bold text-gray-800 text-sm bg-transparent border-b-2 border-gray-100 focus:border-blue-400 outline-none pb-1"
                     />
-                    <button 
+                    <button
                       onClick={() => removerProdutoDaRevisao(produto.idUnico)}
                       className="absolute right-0 top-1/2 -translate-y-1/2 text-gray-300 hover:text-red-500 transition-colors p-2"
                       title="Remover deste lote"
@@ -507,6 +600,15 @@ export default function RegistroIALote({ onVoltar }) {
                     </button>
                   </div>
                 </div>
+
+                {produto.imagemInvalida && (
+                  <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 flex items-start gap-2">
+                    <AlertTriangle size={15} className="text-amber-700 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Imagem não reconhecida:</strong> {produto.motivoInvalida || 'Arquivo borrado ou sem produto identificável.'} Remova este item na lixeira acima.
+                    </span>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-3 mb-4">
                   <select 
@@ -582,11 +684,17 @@ export default function RegistroIALote({ onVoltar }) {
 
         <div className="fixed bottom-0 left-0 right-0 p-4 bg-white/80 backdrop-blur-md border-t border-gray-200 z-50">
           <div className="max-w-lg mx-auto flex gap-3">
-            <button onClick={() => setEtapa(1)} className="px-5 py-4 bg-gray-100 text-gray-600 font-bold rounded-2xl hover:bg-gray-200 transition-colors">
+            <button
+              onClick={() => {
+                if (tarefaNotaAtualId) markConsumedNotaId(tarefaNotaAtualId)
+                setEtapa(1)
+              }}
+              className="px-5 py-4 bg-gray-100 text-gray-600 font-bold rounded-2xl hover:bg-gray-200 transition-colors"
+            >
               Adicionar Mais
             </button>
             <button onClick={salvarLoteFinal} className="flex-1 py-4 font-bold text-white bg-[#1D1D1F] rounded-2xl shadow-xl hover:bg-black transition-transform active:scale-95 flex items-center justify-center gap-2">
-              <PackagePlus size={20} /> Salvar Tudo ({produtosLote.length})
+              <PackagePlus size={20} /> Salvar Tudo ({produtosLote.filter((p) => !p.imagemInvalida).length})
             </button>
           </div>
         </div>

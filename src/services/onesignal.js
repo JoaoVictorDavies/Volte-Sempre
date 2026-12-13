@@ -318,6 +318,34 @@ export function obterEstadoNotificacoes() {
   }
 }
 
+export function getCurrentOneSignalSubscriptionId() {
+  if (typeof window === 'undefined' || !initPromise) return null
+  try {
+    return OneSignal.User?.PushSubscription?.id || null
+  } catch {
+    return null
+  }
+}
+
+export function emitInAppBentoToast({
+  titulo,
+  mensagem,
+  subtitulo = 'Bento IA',
+  path = '',
+  tone = 'bento',
+  categoria = 'bento',
+}) {
+  emitSensoryAndToast({
+    titulo,
+    mensagem,
+    categoria,
+    tone,
+    subtitulo,
+    path,
+    icon: '/icons/notif-bento.png',
+  })
+}
+
 export async function desconectarOneSignal() {
   if (!initPromise) return
   try {

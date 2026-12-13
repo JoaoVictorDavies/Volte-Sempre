@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 
 import { AuthProvider } from './context/AuthProvider'
 import { useAuth } from './context/useAuth'
+import { BentoJobsProvider } from './context/BentoJobsContext'
 import { DemoPresentationProvider } from './context/DemoPresentationContext'
 import DemoPresenterBar from './components/DemoPresenterBar'
 import DemoMerchantSignupModal from './components/DemoMerchantSignupModal'
@@ -151,9 +152,11 @@ export default function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
-        <DemoPresentationProvider>
-          <AppRoutes />
-        </DemoPresentationProvider>
+        <BentoJobsProvider>
+          <DemoPresentationProvider>
+            <AppRoutes />
+          </DemoPresentationProvider>
+        </BentoJobsProvider>
       </AuthProvider>
     </BrowserRouter>
   )
