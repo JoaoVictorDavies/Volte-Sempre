@@ -12,7 +12,7 @@ import { getDailyVerse, millisecondsUntilLocalMidnight } from '../utils/dailyVer
 
 export default function BoasVindas() {
   const navigate = useNavigate()
-  const { user, profile } = useAuth()
+  const { user, profile, isRepDemoAccount } = useAuth()
   const [nomeLoja, setNomeLoja] = useState('')
   const [aceiteNecessario, setAceiteNecessario] = useState(false)
   const [aceitouTermos, setAceitouTermos] = useState(false)
@@ -65,6 +65,12 @@ export default function BoasVindas() {
       setCarregando(false)
     }
   }, [profile, user])
+
+  useEffect(() => {
+    if (isRepDemoAccount) {
+      navigate('/apresentacao', { replace: true })
+    }
+  }, [isRepDemoAccount, navigate])
 
   useEffect(() => {
     void Promise.resolve().then(carregarDados)

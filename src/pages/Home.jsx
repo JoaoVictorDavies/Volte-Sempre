@@ -37,7 +37,7 @@ function getOAuthErrorMessage(errorCode) {
 
 export default function Home() {
   const navigate = useNavigate()
-  const { user, profile, isLoading, profileError, signInWithGoogle } = useAuth()
+  const { user, profile, isLoading, profileError, isRepDemoAccount, signInWithGoogle } = useAuth()
   const pwa = usePwaInstall()
   const isDesktop = useSyncExternalStore(
     subscribeDesktopViewport,
@@ -58,12 +58,16 @@ export default function Home() {
 
   useEffect(() => {
     if (isLoading || !user || profileError) return
+    if (isRepDemoAccount) {
+      navigate('/apresentacao', { replace: true })
+      return
+    }
     if (!profile || !profile.ativo) {
       navigate('/onboarding', { replace: true })
       return
     }
     navigate('/boas-vindas', { replace: true })
-  }, [isLoading, navigate, profile, profileError, user])
+  }, [isLoading, isRepDemoAccount, navigate, profile, profileError, user])
 
   useEffect(() => {
     const url = new URL(window.location.href)

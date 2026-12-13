@@ -4,10 +4,11 @@ import { useAuth } from '../context/useAuth'
 import { supabase } from '../services/supabase'
 import { LEGAL_VERSION } from '../constants/legal'
 import { getDefaultHomeRoute } from '../constants/permissions'
+import { isVolteRepEmail } from '../constants/demoMode'
 
 export default function AuthCallback() {
   const navigate = useNavigate()
-  const { user, profile, isLoading, profileError, retryProfile } = useAuth()
+  const { user, profile, isLoading, profileError, isRepDemoAccount, retryProfile } = useAuth()
   const [callbackSession, setCallbackSession] = useState(null)
   const [sessionChecked, setSessionChecked] = useState(false)
   const [sessionError, setSessionError] = useState(null)
@@ -109,6 +110,12 @@ export default function AuthCallback() {
       return
     }
 
+    if (isRepDemoAccount || isVolteRepEmail(callbackSession.user?.email)) {
+      window.sessionStorage.removeItem('volte_convite_pendente')
+      navigate('/apresentacao', { replace: true })
+      return
+    }
+
     if (profile?.ativo) {
       window.sessionStorage.removeItem('volte_convite_pendente')
       if (isLinkingGoogle) {
@@ -167,6 +174,7 @@ export default function AuthCallback() {
     inviteToken,
     isLinkingGoogle,
     isLoading,
+    isRepDemoAccount,
     legalConsentSaved,
     legalError,
     navigate,

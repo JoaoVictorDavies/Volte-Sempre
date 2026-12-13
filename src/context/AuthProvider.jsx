@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AuthContext } from './AuthContext'
 import { supabase } from '../services/supabase'
+import { isVolteRepEmail } from '../constants/demoMode'
 
 function isMissingColumnError(error, columnName) {
   if (!error) return false
@@ -195,20 +196,23 @@ export function AuthProvider({ children }) {
     }
   }, [loadProfile])
 
-  const signInWithGoogle = useCallback(async () => {
+  const signInWithGoogle = useCallback(async ({ forceAccountSelect = false } = {}) => {
     const currentUrl = new URL(window.location.href)
     const invitation = currentUrl.searchParams.get('convite')
       || window.sessionStorage.getItem('volte_convite_pendente')
-    if (invitation) {
+    if (invitation && !forceAccountSelect) {
       window.sessionStorage.setItem('volte_convite_pendente', invitation)
     }
 
     const callbackUrl = new URL('/auth/callback', window.location.origin)
-    if (invitation) callbackUrl.searchParams.set('convite', invitation)
+    if (invitation && !forceAccountSelect) callbackUrl.searchParams.set('convite', invitation)
 
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
-      options: { redirectTo: callbackUrl.toString() },
+      options: {
+        redirectTo: callbackUrl.toString(),
+        ...(forceAccountSelect ? { queryParams: { prompt: 'select_account' } } : {}),
+      },
     })
     if (error) throw error
   }, [])
@@ -240,6 +244,7 @@ export function AuthProvider({ children }) {
   }, [loadProfile, session])
 
   const currentUser = session?.user ?? null
+  const isRepDemoAccount = isVolteRepEmail(currentUser?.email || profile?.email)
   const hasGoogleLinked = Boolean(
     currentUser?.identities?.some((item) => item?.provider === 'google')
     || currentUser?.app_metadata?.provider === 'google'
@@ -253,6 +258,7 @@ export function AuthProvider({ children }) {
         session,
         user: currentUser,
         profile,
+        isRepDemoAccount,
         hasGoogleLinked,
         subscriptionStatus,
         isSubscriptionLoading,

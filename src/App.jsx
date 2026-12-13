@@ -3,6 +3,10 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 
 import { AuthProvider } from './context/AuthProvider'
 import { useAuth } from './context/useAuth'
+import { DemoPresentationProvider } from './context/DemoPresentationContext'
+import DemoPresenterBar from './components/DemoPresenterBar'
+import ApresentacaoPreparo from './pages/ApresentacaoPreparo'
+import ApresentacaoPlanos from './pages/ApresentacaoPlanos'
 import { desconectarOneSignal, registrarOuvinteDePushEmSegundoPlano, syncOneSignalForUser } from './services/onesignal'
 import { unlockNotificationAudio } from './utils/notificationFeedback'
 import NotificationToastHost from './components/NotificationToastHost'
@@ -72,6 +76,7 @@ function AppRoutes() {
     <>
       <NotificationToastHost />
       <AppUpdateBanner />
+      <DemoPresenterBar />
       {profile && <InstalacaoBanner />}
       <Routes>
         <Route path="/" element={<Home />} />
@@ -81,12 +86,17 @@ function AppRoutes() {
         <Route path="/onboarding" element={<Onboarding />} />
         <Route path="/politicas" element={<Politicas />} />
 
+        <Route element={<RequireAuth allowRepDemoBootstrap />}>
+          <Route path="/apresentacao" element={<ApresentacaoPreparo />} />
+        </Route>
+
         <Route element={<RequireAuth />}>
           <Route path="/boas-vindas" element={<BoasVindas />} />
           <Route element={<RequireLegalAcceptance />}>
             <Route element={<RequireRole role="dono" />}>
               <Route element={<Layout />}>
                 <Route path="/planos" element={<Planos />} />
+                <Route path="/apresentacao/planos" element={<ApresentacaoPlanos />} />
               </Route>
             </Route>
             <Route element={<RequireSubscriptionAccess />}>
@@ -139,7 +149,9 @@ export default function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
-        <AppRoutes />
+        <DemoPresentationProvider>
+          <AppRoutes />
+        </DemoPresentationProvider>
       </AuthProvider>
     </BrowserRouter>
   )

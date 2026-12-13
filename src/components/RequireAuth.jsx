@@ -1,9 +1,9 @@
 import { Navigate, Outlet, useLocation } from 'react-router-dom'
 import { useAuth } from '../context/useAuth'
 
-export default function RequireAuth() {
+export default function RequireAuth({ allowRepDemoBootstrap = false }) {
   const location = useLocation()
-  const { user, profile, isLoading, profileError, retryProfile, signOut } = useAuth()
+  const { user, profile, isLoading, profileError, isRepDemoAccount, retryProfile, signOut } = useAuth()
 
   const sair = async () => {
     try {
@@ -41,7 +41,12 @@ export default function RequireAuth() {
     )
   }
 
-  if (!profile) return <Navigate to="/onboarding" replace />
+  if (!profile) {
+    if (isRepDemoAccount) {
+      return allowRepDemoBootstrap ? <Outlet /> : <Navigate to="/apresentacao" replace />
+    }
+    return <Navigate to="/onboarding" replace />
+  }
 
   if (!profile.ativo) {
     return (

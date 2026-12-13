@@ -69,7 +69,7 @@ function normalizeText(value) {
 
 export default function Onboarding() {
   const navigate = useNavigate()
-  const { user, profile, isLoading, profileError, retryProfile, signOut } = useAuth()
+  const { user, profile, isLoading, profileError, isRepDemoAccount, retryProfile, signOut } = useAuth()
 
   // 'stories' | 'preparando' | 'pronta'
   const [fase, setFase] = useState('stories')
@@ -90,12 +90,16 @@ export default function Onboarding() {
 
   const touchStartX = useRef(null)
 
-  // Redireciona usuários que já possuem loja ativa (a menos que tenham acabado de concluir este onboarding)
+  // Redireciona representantes (@usevolte.com.br) para o Modo Apresentação e lojistas já ativos para o painel
   useEffect(() => {
+    if (isRepDemoAccount) {
+      navigate('/apresentacao', { replace: true })
+      return
+    }
     if (profile?.ativo && !lojaRecemCriada) {
       navigate(getDefaultHomeRoute(profile), { replace: true })
     }
-  }, [lojaRecemCriada, navigate, profile])
+  }, [isRepDemoAccount, lojaRecemCriada, navigate, profile])
 
   // Verifica se o aceite legal já foi registrado no login anterior
   useEffect(() => {

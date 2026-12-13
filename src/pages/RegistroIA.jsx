@@ -77,6 +77,14 @@ export default function RegistroIA() {
   }, [profile])
 
   useEffect(() => {
+    void Promise.resolve().then(() => {
+      if (abaParam === 'foto') setAbaAtiva('foto')
+      else if (abaParam === 'lote' || abaParam === 'importar') setAbaAtiva('lote')
+      else if (abaParam === 'agente') setAbaAtiva('agente')
+    })
+  }, [abaParam])
+
+  useEffect(() => {
     void carregarContextoLoja()
   }, [carregarContextoLoja])
 

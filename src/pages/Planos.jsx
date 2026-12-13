@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   AlertTriangle, ArrowLeft, Check, CheckCircle2, Copy, CreditCard, ExternalLink,
-  FileText, Loader2, Lock, QrCode, RefreshCw, ShieldCheck, Sparkles, TrendingUp,
+  FileText, Loader2, Lock, QrCode, RefreshCw, ShieldCheck, Sparkles, TrendingUp, UserPlus,
 } from 'lucide-react'
 import { authorizedFetch } from '../services/apiAuth'
 import { useAuth } from '../context/useAuth'
+import { useDemoPresentation } from '../context/useDemoPresentation'
 import { PLANS, RECURRING_METHODS, SERVICE_POLICIES } from '../constants/plans'
 import { dispararAlertaDiarioUnico } from '../services/notificacoes'
 
@@ -102,7 +103,8 @@ async function postSyncAssinatura() {
 
 export default function Planos() {
   const navigate = useNavigate()
-  const { profile, refreshSubscriptionStatus } = useAuth()
+  const { profile, isRepDemoAccount, refreshSubscriptionStatus } = useAuth()
+  const { exitToCreateMerchantAccount } = useDemoPresentation()
   const pagamentoSectionRef = useRef(null)
   const pixSectionRef = useRef(null)
   const submittingRef = useRef(false)
@@ -605,6 +607,15 @@ export default function Planos() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            {isRepDemoAccount && (
+              <button
+                type="button"
+                onClick={() => void exitToCreateMerchantAccount()}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#FFD60A] hover:bg-[#f5ca00] border border-[#E6B800] text-[#17140A] px-4 py-2.5 text-xs font-extrabold transition-colors shadow-2xs cursor-pointer"
+              >
+                <UserPlus size={14} /> Criar conta da loja na hora
+              </button>
+            )}
             {temPendenciaPagamento && asaasConfigurado && (
               <button
                 type="button"
@@ -634,6 +645,22 @@ export default function Planos() {
             </button>
           </div>
         </header>
+
+        {isRepDemoAccount && (
+          <div className="rounded-2xl border border-[#F4D03F] bg-[#FFFDF2] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs text-[#1D1D1F] leading-relaxed">
+              <strong className="uppercase tracking-wider text-[#9B7413] block mb-0.5">Modo Apresentação Comercial</strong>
+              Deixe transparente ao lojista que <strong>não trabalhamos com teste grátis</strong> e que o prazo para criação e liberação completa da loja é de até <strong>5 horas</strong>.
+            </div>
+            <button
+              type="button"
+              onClick={() => void exitToCreateMerchantAccount()}
+              className="shrink-0 inline-flex items-center justify-center gap-2 rounded-xl bg-[#1D1D1F] hover:bg-black text-[#FFD60A] px-4 py-2.5 text-xs font-bold transition-colors cursor-pointer"
+            >
+              <UserPlus size={14} /> Criar conta da loja na hora
+            </button>
+          </div>
+        )}
 
         {erro && (
           <div role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800 flex items-start gap-2.5">
