@@ -1,67 +1,45 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { Download, X } from 'lucide-react'
+import { usePwaInstall } from '../utils/pwaInstall'
 
 export default function InstalacaoBanner() {
-  const [deferredPrompt, setDeferredPrompt] = useState(null)
-  const [visivel, setVisivel] = useState(false)
+  const { canPromptNative, isStandalone, triggerNativeInstall } = usePwaInstall()
+  const [dispensado, setDispensado] = useState(false)
 
-  useEffect(() => {
-    const handleBeforeInstallPrompt = (e) => {
-      // Previne o banner padrão automático do Chrome (se houver)
-      e.preventDefault()
-      // Guarda o evento para disparar quando o usuário clicar no nosso botão
-      setDeferredPrompt(e)
-      setVisivel(true)
-    }
-
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt)
-
-    return () => {
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt)
-    }
-  }, [])
+  if (isStandalone || !canPromptNative || dispensado) return null
 
   const handleInstallClick = async () => {
-    if (!deferredPrompt) return
-
-    // Força a abertura da janela nativa de instalação do Android/PWA
-    deferredPrompt.prompt()
-
-    // Aguarda a escolha do usuário
-    const { outcome } = await deferredPrompt.userChoice
-    if (outcome === 'accepted') {
-      console.log('Usuário aceitou a instalação do PWA')
+    const result = await triggerNativeInstall()
+    if (result.outcome === 'accepted' || !result.triggered) {
+      setDispensado(true)
     }
-    
-    // Limpa o prompt para não reutilizar
-    setDeferredPrompt(null)
-    setVisivel(false)
   }
 
-  if (!visivel) return null
-
   return (
-    <div className="fixed bottom-6 left-4 right-4 z-[999] max-w-md mx-auto bg-[#1D1D1F] text-white p-5 rounded-3xl shadow-2xl border border-white/10 flex items-center justify-between animate-in slide-in-from-bottom-5 duration-300">
-      <div className="flex items-center gap-3">
-        <div className="w-12 h-12 rounded-2xl bg-blue-600 flex items-center justify-center text-white shrink-0 shadow-md">
-          <Download size={22} />
+    <div className="fixed bottom-6 left-4 right-4 z-[999] max-w-md mx-auto bg-[#1D1D1F] text-white p-5 rounded-3xl shadow-2xl border border-white/10 flex items-center justify-between gap-3">
+      <div className="flex items-center gap-3 min-w-0">
+        <div className="w-11 h-11 rounded-2xl bg-[#FFD60A] flex items-center justify-center text-[#17140A] shrink-0 shadow-md">
+          <Download size={20} />
         </div>
-        <div>
-          <h4 className="font-bold text-base leading-tight">Instalar Volte!Sempre</h4>
-          <p className="text-xs text-gray-400 mt-0.5">Acesse em tela cheia sem barras de navegação.</p>
+        <div className="min-w-0">
+          <h4 className="font-bold text-sm leading-tight">Instalar Volte!Sempre</h4>
+          <p className="text-xs text-white/60 mt-0.5 truncate">Acesse em tela cheia como aplicativo.</p>
         </div>
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1.5 shrink-0">
         <button
-          onClick={handleInstallClick}
-          className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-3 rounded-xl font-bold text-sm shadow-lg transition-transform active:scale-95 shrink-0"
+          type="button"
+          onClick={() => void handleInstallClick()}
+          className="bg-[#FFD60A] hover:bg-[#ffe45c] text-[#17140A] px-3.5 py-2.5 rounded-xl font-bold text-xs shadow-sm transition-transform active:scale-95"
         >
           Instalar
         </button>
         <button
-          onClick={() => setVisivel(false)}
-          className="text-gray-400 hover:text-white p-2 rounded-xl"
+          type="button"
+          onClick={() => setDispensado(true)}
+          aria-label="Fechar aviso de instalação"
+          className="text-white/50 hover:text-white p-2 rounded-xl"
         >
           <X size={18} />
         </button>
