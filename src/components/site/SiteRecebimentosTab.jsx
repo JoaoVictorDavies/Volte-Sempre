@@ -27,8 +27,10 @@ export default function SiteRecebimentosTab({
   lojaNome = '',
   ownerEmail = '',
   splitPercentual = 5,
+  contexto = 'site',
   onAtualizado,
 }) {
+  const isLinkContext = contexto === 'cobranca_link'
   const [modo, setModo] = useState('subconta') // 'subconta' | 'wallet'
   const [enviando, setEnviando] = useState(false)
   const [atualizandoStatus, setAtualizandoStatus] = useState(false)
@@ -152,7 +154,9 @@ export default function SiteRecebimentosTab({
                 </span>
               </div>
               <p className="text-xs text-[#6E6E73] mt-1 leading-relaxed">
-                As vendas via Pix e Cartão de Crédito do seu site caem diretamente na sua conta Asaas, com repasse automático da taxa única Volte de <strong>{splitPercentual}%</strong>.
+                {isLinkContext
+                  ? <>As cobranças por link (PDV e Fiado) e vendas online via Pix e Cartão de Crédito caem diretamente na sua conta Asaas, com taxa única Volte de <strong>{splitPercentual}%</strong> (que você pode absorver ou repassar ao cliente).</>
+                  : <>As vendas via Pix e Cartão de Crédito do seu site caem diretamente na sua conta Asaas, com repasse automático da taxa única Volte de <strong>{splitPercentual}%</strong>.</>}
               </p>
             </div>
           </div>
@@ -196,29 +200,33 @@ export default function SiteRecebimentosTab({
       </div>
 
       {asaasConta?.recebimento_pronto && (
-        <AsaasPosCriacaoCard statusAprovacao={asaasConta.status_aprovacao} />
+        <AsaasPosCriacaoCard statusAprovacao={asaasConta.status_aprovacao} contexto={contexto} />
       )}
 
       {/* Transparência comercial clara antes da ativação (taxa única 5%, zero mensalidade extra) */}
       <div className="rounded-3xl border border-[#F4D03F] bg-[#FFFDF2] p-5 sm:p-6 shadow-2xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-[#1D1D1F] px-3 py-1 text-[10px] font-extrabold uppercase tracking-wider text-[#FFD60A]">
-            <ShieldCheck size={12} /> Condição transparente do Site Próprio
+            <ShieldCheck size={12} /> {isLinkContext ? 'Condição transparente da Cobrança por Link' : 'Condição transparente do Site Próprio'}
           </span>
           <span className="text-xs font-bold text-[#1D1D1F]">Sem mensalidade adicional</span>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           <div className="rounded-2xl bg-white border border-black/[0.06] p-3.5">
-            <p className="font-bold text-[#1D1D1F]">Zero mensalidade pelo site</p>
+            <p className="font-bold text-[#1D1D1F]">{isLinkContext ? 'Zero mensalidade pela função' : 'Zero mensalidade pelo site'}</p>
             <p className="text-[#6E6E73] mt-1 leading-relaxed">
-              Criar, manter e publicar a vitrine da loja não gera nenhuma cobrança mensal extra além do seu plano atual.
+              {isLinkContext
+                ? 'Ativar e gerar links de cobrança no PDV e no Fiado não gera nenhuma mensalidade extra além do seu plano atual.'
+                : 'Criar, manter e publicar a vitrine da loja não gera nenhuma cobrança mensal extra além do seu plano atual.'}
             </p>
           </div>
           <div className="rounded-2xl bg-white border border-black/[0.06] p-3.5">
             <p className="font-bold text-[#1D1D1F]">Taxa única de {splitPercentual}% por venda paga</p>
             <p className="text-[#6E6E73] mt-1 leading-relaxed">
-              É cobrada apenas uma taxa única de {splitPercentual}% sobre cada pedido efetivamente pago no site (descontada direto no split).
+              {isLinkContext
+                ? `Cobra-se apenas ${splitPercentual}% sobre cada link pago — e na hora de gerar você escolhe se absorve ou repassa ao cliente.`
+                : `É cobrada apenas uma taxa única de ${splitPercentual}% sobre cada pedido efetivamente pago no site (descontada direto no split).`}
             </p>
           </div>
           <div className="rounded-2xl bg-white border border-black/[0.06] p-3.5">

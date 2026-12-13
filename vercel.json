@@ -8,6 +8,9 @@
     },
     "api/site-publico.js": {
       "maxDuration": 30
+    },
+    "api/cobranca-link.js": {
+      "maxDuration": 30
     }
   },
   "rewrites": [

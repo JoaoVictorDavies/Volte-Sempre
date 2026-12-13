@@ -6,10 +6,16 @@ import {
   ArrowLeft,
   Banknote,
   Camera,
+  Check,
   CheckCircle2,
+  Copy,
   CreditCard,
+  ExternalLink,
   FileText,
+  Link2,
+  Loader2,
   Lock,
+  MessageCircle,
   Minus,
   MinusCircle,
   NotepadText,
@@ -17,6 +23,7 @@ import {
   Plus,
   QrCode,
   Receipt,
+  RefreshCw,
   RotateCcw,
   Search,
   ShoppingBag,
@@ -26,10 +33,17 @@ import {
   X,
 } from 'lucide-react'
 import { supabase } from '../services/supabase'
+import { authorizedFetch } from '../services/apiAuth'
 import { dispararNotificacao } from '../services/notificacoes'
 import LeitorInterativo from '../components/LeitorInterativo'
 import BrandWordmark from '../components/BrandWordmark'
 import ProductThumbnail from '../components/ProductThumbnail'
+import QrCodeBox from '../components/QrCodeBox'
+import {
+  MIN_COBRANCA_LINK_VALOR,
+  buildWhatsappChargeUrl,
+  calculateLinkPricing,
+} from '../../lib/cobrancaLinkEngine'
 import { useAuth } from '../context/useAuth'
 
 const normalizarBusca = (str) => {
@@ -97,6 +111,25 @@ export default function Pdv() {
   // Estados do Extrato (Comprovante)
   const [vendasDaSessao, setVendasDaSessao] = useState([])
   const [modalExtratoAberto, setModalExtratoAberto] = useState(false)
+
+  // Estados de Cobrança por Link (PDV)
+  const [cobrancaLinkAtiva, setCobrancaLinkAtiva] = useState(false)
+  const [splitPercentualLink, setSplitPercentualLink] = useState(5)
+  const [modoLinkPdv, setModoLinkPdv] = useState(false)
+  const [repassarTaxaLinkPdv, setRepassarTaxaLinkPdv] = useState(() => {
+    try {
+      return localStorage.getItem('volte_pdv_repassar_taxa_link') === '1'
+    } catch {
+      return false
+    }
+  })
+  const [gerandoLinkPdv, setGerandoLinkPdv] = useState(false)
+  const [erroLinkPdv, setErroLinkPdv] = useState('')
+  const [linkPdv, setLinkPdv] = useState(null)
+  const [whatsappLinkPdv, setWhatsappLinkPdv] = useState('')
+  const [copiadoLinkPdv, setCopiadoLinkPdv] = useState(false)
+  const [cancelandoLinkPdv, setCancelandoLinkPdv] = useState(false)
+  const [verificandoLinkPdv, setVerificandoLinkPdv] = useState(false)
 
   // Sync em tempo real e leitor
   const clientId = useId()
@@ -326,6 +359,85 @@ export default function Pdv() {
     document.addEventListener('wheel', disableWheelOnNumberInputs, { passive: false })
     return () => document.removeEventListener('wheel', disableWheelOnNumberInputs)
   }, [])
+
+  // Verifica se a loja possui Cobrança por Link ativa (subconta Asaas aprovada)
+  useEffect(() => {
+    if (!profile?.loja_id) return undefined
+    let active = true
+    void Promise.resolve().then(async () => {
+      try {
+        const res = await authorizedFetch('/api/cobranca-link', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'obter_status_ativacao' }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!active || !res.ok) return
+        setCobrancaLinkAtiva(Boolean(data?.ativa))
+        if (Number(data?.split_percentual) > 0) {
+          setSplitPercentualLink(Number(data.split_percentual))
+        }
+      } catch {
+        // verificação não bloqueante
+      }
+    })
+    return () => { active = false }
+  }, [profile?.loja_id])
+
+  const finalizarVendaPorLinkConfirmada = useCallback(async (confirmedLink) => {
+    setLinkPdv(confirmedLink)
+    setCarrinho([])
+    setUltimoProduto(null)
+    setValorDescontoInput('')
+    setDescontoAberto(false)
+    setPagamentos([])
+    setToastSucesso(`Pagamento de ${formatBRL(confirmedLink?.valor_base || 0)} via link confirmado! Venda registrada.`)
+    await carregarEstoque()
+    if (sessaoAtiva?.id) {
+      await carregarHistoricoSessao(sessaoAtiva.id)
+    }
+  }, [carregarEstoque, carregarHistoricoSessao, sessaoAtiva])
+
+  const verificarLinkPdv = useCallback(async ({ manual = false } = {}) => {
+    if (!linkPdv?.id) return
+    if (manual) setVerificandoLinkPdv(true)
+    try {
+      const res = await authorizedFetch('/api/cobranca-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'consultar_link_lojista', link_id: linkPdv.id }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data?.link) {
+        if (data.link.status === 'pago') {
+          await finalizarVendaPorLinkConfirmada(data.link)
+        } else {
+          setLinkPdv(data.link)
+        }
+      }
+    } catch {
+      // ignora oscilação transitória no polling
+    } finally {
+      if (manual) setVerificandoLinkPdv(false)
+    }
+  }, [finalizarVendaPorLinkConfirmada, linkPdv])
+
+  useEffect(() => {
+    if (
+      !modalAberto
+      || !modoLinkPdv
+      || !linkPdv?.id
+      || linkPdv.status === 'pago'
+      || linkPdv.status === 'cancelado'
+      || linkPdv.status === 'expirado'
+    ) {
+      return undefined
+    }
+    const timer = window.setInterval(() => {
+      void verificarLinkPdv({ manual: false })
+    }, 4000)
+    return () => window.clearInterval(timer)
+  }, [linkPdv?.id, linkPdv?.status, modalAberto, modoLinkPdv, verificarLinkPdv])
 
   // Validação da sessão de caixa e sync realtime
   useEffect(() => {
@@ -733,8 +845,112 @@ export default function Pdv() {
     setUsarCotaDivisao(false)
     setAlertaDescontoBloqueado('')
     setErroPagamentoModal('')
+    setModoLinkPdv(false)
+    setLinkPdv(null)
+    setErroLinkPdv('')
+    setWhatsappLinkPdv('')
+    setCopiadoLinkPdv(false)
     setModalAberto(true)
   }
+
+  const toggleRepassarTaxaLinkPdv = () => {
+    setRepassarTaxaLinkPdv((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem('volte_pdv_repassar_taxa_link', next ? '1' : '0')
+      } catch {
+        // ignora
+      }
+      return next
+    })
+  }
+
+  const gerarLinkVendaPdv = async () => {
+    if (gerandoLinkPdv || !sessaoAtiva) return
+    setErroLinkPdv('')
+
+    if (carrinho.some((item) => item.isNew)) {
+      setErroLinkPdv('Para gerar link de pagamento, utilize apenas produtos cadastrados no catálogo.')
+      return
+    }
+    if (total < MIN_COBRANCA_LINK_VALOR) {
+      setErroLinkPdv(`O valor mínimo para cobrar por link é ${formatBRL(MIN_COBRANCA_LINK_VALOR)}.`)
+      return
+    }
+
+    setGerandoLinkPdv(true)
+    try {
+      const res = await authorizedFetch('/api/cobranca-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'criar_link_pdv',
+          sessao_id: sessaoAtiva.id,
+          itens: carrinho.map((item) => ({
+            produto_id: item.id,
+            quantidade: item.qtd,
+          })),
+          desconto: Number(descontoAplicado.toFixed(2)),
+          repassar_taxa: repassarTaxaLinkPdv,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        if (data?.precisa_ativacao) setCobrancaLinkAtiva(false)
+        throw new Error(data?.error || 'Não foi possível gerar o link da venda.')
+      }
+      setLinkPdv(data.link)
+      void carregarEstoque()
+    } catch (error) {
+      setErroLinkPdv(error?.message || 'Erro ao gerar link de pagamento.')
+    } finally {
+      setGerandoLinkPdv(false)
+    }
+  }
+
+  const cancelarLinkVendaPdv = async () => {
+    if (!linkPdv?.id || linkPdv.status === 'pago' || cancelandoLinkPdv) {
+      setModoLinkPdv(false)
+      setLinkPdv(null)
+      setErroLinkPdv('')
+      return
+    }
+    setCancelandoLinkPdv(true)
+    setErroLinkPdv('')
+    try {
+      const res = await authorizedFetch('/api/cobranca-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'cancelar_link', link_id: linkPdv.id }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data?.error || 'Não foi possível cancelar o link.')
+      setLinkPdv(null)
+      setModoLinkPdv(false)
+      void carregarEstoque()
+    } catch (error) {
+      setErroLinkPdv(error?.message || 'Erro ao cancelar link.')
+    } finally {
+      setCancelandoLinkPdv(false)
+    }
+  }
+
+  const copiarLinkPdv = async () => {
+    if (!linkPdv?.url_pagamento) return
+    try {
+      await navigator.clipboard.writeText(linkPdv.url_pagamento)
+      setCopiadoLinkPdv(true)
+      window.setTimeout(() => setCopiadoLinkPdv(false), 2200)
+    } catch {
+      // ignora
+    }
+  }
+
+  const linkPdvPricingPreview = calculateLinkPricing({
+    valorBase: total,
+    repassarTaxa: repassarTaxaLinkPdv,
+    splitPercent: splitPercentualLink,
+  })
 
   const selecionarDivisaoRapida = (qtdPessoas) => {
     setDivisaoPessoas(String(qtdPessoas))
@@ -1287,7 +1503,7 @@ export default function Pdv() {
               </div>
               <button
                 type="button"
-                disabled={Boolean(tentativaPendente) || processandoVenda}
+                disabled={Boolean(tentativaPendente) || processandoVenda || Boolean(linkPdv && linkPdv.status !== 'pago')}
                 onClick={() => setModalAberto(false)}
                 className="p-1.5 text-[#6E6E73] hover:text-[#1D1D1F] hover:bg-[#F5F5F7] rounded-lg transition-colors disabled:opacity-40"
               >
@@ -1295,6 +1511,216 @@ export default function Pdv() {
               </button>
             </header>
 
+            {modoLinkPdv ? (
+              <div className="p-5 sm:p-6 flex-1 overflow-y-auto space-y-5">
+                {erroLinkPdv && (
+                  <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl flex items-start gap-2 text-xs font-semibold">
+                    <AlertCircle size={16} className="shrink-0 mt-0.5" />
+                    <span>{erroLinkPdv}</span>
+                  </div>
+                )}
+
+                {!linkPdv ? (
+                  <div className="space-y-4">
+                    <div className="rounded-xl bg-[#F5F5F7] border border-black/[0.08] p-4 space-y-1.5 text-xs">
+                      <div className="flex justify-between text-[#6E6E73]">
+                        <span>Subtotal da venda ({carrinho.length} {carrinho.length === 1 ? 'item' : 'itens'})</span>
+                        <span className="font-semibold text-[#1D1D1F] tabular-nums">{formatBRL(subtotal)}</span>
+                      </div>
+                      {descontoAplicado > 0 && (
+                        <div className="flex justify-between text-emerald-700 font-semibold">
+                          <span>Desconto aplicado</span>
+                          <span className="tabular-nums">- {formatBRL(descontoAplicado)}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between pt-2 border-t border-black/[0.08] text-sm font-bold text-[#1D1D1F]">
+                        <span>Valor líquido da venda</span>
+                        <span className="tabular-nums">{formatBRL(total)}</span>
+                      </div>
+                    </div>
+
+                    <label className="flex items-start gap-3 rounded-xl border border-black/[0.1] bg-white p-4 cursor-pointer hover:bg-[#FAFAFA] transition-colors">
+                      <input
+                        type="checkbox"
+                        checked={repassarTaxaLinkPdv}
+                        onChange={toggleRepassarTaxaLinkPdv}
+                        className="mt-0.5 h-4 w-4 rounded accent-[#1D1D1F]"
+                      />
+                      <div className="text-xs space-y-1">
+                        <span className="font-bold text-[#1D1D1F] block">
+                          Repassar taxa de {splitPercentualLink}% ao cliente
+                        </span>
+                        <span className="text-[#6E6E73] leading-relaxed block">
+                          {repassarTaxaLinkPdv
+                            ? `Cliente paga ${formatBRL(linkPdvPricingPreview.valorCobrado)} e sua loja recebe ${formatBRL(linkPdvPricingPreview.valorLiquidoLojista)} líquidos.`
+                            : `Sua loja absorve a taxa: cliente paga ${formatBRL(linkPdvPricingPreview.valorCobrado)} e sua loja recebe ${formatBRL(linkPdvPricingPreview.valorLiquidoLojista)} líquidos.`}
+                        </span>
+                      </div>
+                    </label>
+
+                    <div className="rounded-xl bg-[#FFFDF2] border border-[#F4D03F] p-3.5 text-xs text-[#6E6E73]">
+                      Ao gerar o link, o estoque disponível é reservado automaticamente para evitar venda duplicada. Sem necessidade de CPF ou cadastro no caixa.
+                    </div>
+
+                    <div className="flex gap-2.5 pt-1">
+                      <button
+                        type="button"
+                        disabled={gerandoLinkPdv}
+                        onClick={() => setModoLinkPdv(false)}
+                        className="px-4 py-3 rounded-xl border border-black/[0.12] bg-white text-xs font-semibold text-[#1D1D1F] hover:bg-[#F5F5F7] cursor-pointer"
+                      >
+                        Voltar ao caixa
+                      </button>
+                      <button
+                        type="button"
+                        disabled={gerandoLinkPdv}
+                        onClick={() => void gerarLinkVendaPdv()}
+                        className="flex-1 py-3 rounded-xl bg-[#1D1D1F] hover:bg-black text-xs font-bold text-[#FFD60A] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                      >
+                        {gerandoLinkPdv ? (
+                          <>
+                            <Loader2 size={15} className="animate-spin" />
+                            <span>Gerando link...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Link2 size={15} />
+                            <span>Gerar link de {formatBRL(linkPdvPricingPreview.valorCobrado)}</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                ) : linkPdv.status === 'pago' ? (
+                  <div className="py-6 text-center space-y-4">
+                    <div className="w-16 h-16 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto">
+                      <CheckCircle2 size={34} />
+                    </div>
+                    <div className="space-y-1">
+                      <span className="inline-flex items-center rounded-full bg-emerald-100 px-3 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-800">
+                        Pagamento confirmado
+                      </span>
+                      <h3 className="text-xl font-bold text-[#1D1D1F]">
+                        Venda {linkPdv.codigo} concluída!
+                      </h3>
+                      <p className="text-xs text-[#6E6E73]">
+                        Pagamento de <strong>{formatBRL(linkPdv.valor_base)}</strong> confirmado e lançado automaticamente no caixa e estoque.
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModoLinkPdv(false)
+                        setLinkPdv(null)
+                        setModalAberto(false)
+                      }}
+                      className="w-full py-3.5 rounded-xl bg-[#1D1D1F] hover:bg-black text-xs font-bold text-[#FFD60A] cursor-pointer"
+                    >
+                      Iniciar nova venda
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F5F5F7] border border-black/[0.08] px-4 py-3">
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-[#86868B] block">
+                          Link pronto • {linkPdv.codigo}
+                        </span>
+                        <span className="text-base font-extrabold text-[#1D1D1F] tabular-nums">
+                          {formatBRL(linkPdv.valor_cobrado)}
+                        </span>
+                      </div>
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 border border-amber-200 px-3 py-1 text-[11px] font-bold text-amber-800">
+                        <Loader2 size={12} className="animate-spin" /> Aguardando pagamento
+                      </span>
+                    </div>
+
+                    {/* QR Code na tela para o cliente escanear no balcão */}
+                    <div className="flex flex-col items-center rounded-2xl border border-black/[0.08] bg-white p-4">
+                      <QrCodeBox
+                        value={linkPdv.url_pagamento}
+                        size={186}
+                        label="QR Code para pagamento no balcão"
+                      />
+                      <p className="text-[11px] text-[#6E6E73] mt-2 text-center">
+                        Peça para o cliente apontar a câmera do celular ou envie o link abaixo.
+                      </p>
+                    </div>
+
+                    {/* Copiar Link + Enviar no WhatsApp */}
+                    <div className="space-y-2.5">
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void copiarLinkPdv()}
+                          className="flex-1 py-3 rounded-xl border border-black/[0.12] bg-white hover:bg-[#F5F5F7] text-xs font-bold text-[#1D1D1F] flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          {copiadoLinkPdv ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
+                          <span>{copiadoLinkPdv ? 'Link copiado!' : 'Copiar link'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={verificandoLinkPdv}
+                          onClick={() => void verificarLinkPdv({ manual: true })}
+                          className="px-4 py-3 rounded-xl border border-black/[0.12] bg-[#F5F5F7] hover:bg-gray-200 text-xs font-bold text-[#1D1D1F] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw size={13} className={verificandoLinkPdv ? 'animate-spin' : ''} />
+                          <span>Verificar</span>
+                        </button>
+                      </div>
+
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={whatsappLinkPdv}
+                          onChange={(e) => setWhatsappLinkPdv(e.target.value)}
+                          placeholder="WhatsApp (opcional): DDD + número"
+                          className="flex-1 rounded-xl border border-black/[0.1] bg-[#F5F5F7] px-3 py-2.5 text-xs text-[#1D1D1F] outline-none focus:bg-white"
+                        />
+                        <a
+                          href={buildWhatsappChargeUrl({
+                            telefone: whatsappLinkPdv,
+                            lojaNome: profile?.lojas?.nome || 'nossa loja',
+                            valorCobrado: linkPdv.valor_cobrado,
+                            linkUrl: linkPdv.url_pagamento,
+                            origem: 'pdv',
+                          })}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                        >
+                          <MessageCircle size={14} />
+                          <span>Enviar WhatsApp</span>
+                        </a>
+                      </div>
+
+                      <div className="flex items-center justify-between pt-1">
+                        <button
+                          type="button"
+                          disabled={cancelandoLinkPdv}
+                          onClick={() => void cancelarLinkVendaPdv()}
+                          className="text-xs font-semibold text-rose-600 hover:text-rose-800 cursor-pointer disabled:opacity-50"
+                        >
+                          {cancelandoLinkPdv ? 'Cancelando e devolvendo estoque...' : 'Cancelar link e voltar'}
+                        </button>
+
+                        <a
+                          href={linkPdv.url_pagamento}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#6E6E73] hover:text-[#1D1D1F]"
+                        >
+                          <span>Abrir link</span>
+                          <ExternalLink size={12} />
+                        </a>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
             <div className="p-5 sm:p-6 flex-1 overflow-y-auto space-y-5">
               {/* Aviso de itens com estoque zerado ou insuficiente */}
               {itensSemEstoque.length > 0 && (
@@ -1611,6 +2037,21 @@ export default function Pdv() {
                         )
                       })}
                     </div>
+
+                    {cobrancaLinkAtiva && !tentativaPendente && total > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPagamentos([])
+                          setErroLinkPdv('')
+                          setModoLinkPdv(true)
+                        }}
+                        className="mt-2.5 w-full px-4 py-3 rounded-xl bg-[#1D1D1F] hover:bg-black text-[#FFD60A] font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                      >
+                        <Link2 size={15} />
+                        <span>Cobrar com link de pagamento</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
@@ -1701,7 +2142,9 @@ export default function Pdv() {
                 </div>
               )}
             </div>
+            )}
 
+            {!modoLinkPdv && (
             <footer className="px-6 py-4 bg-[#FAFAFA] border-t border-black/[0.08] flex gap-3">
               <button
                 type="button"
@@ -1728,6 +2171,7 @@ export default function Pdv() {
                     : 'Confirmar Venda'}
               </button>
             </footer>
+            )}
           </div>
         </div>
       )}

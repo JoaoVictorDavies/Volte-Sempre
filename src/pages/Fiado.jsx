@@ -4,9 +4,17 @@ import { supabase } from '../services/supabase'
 import { dispararAlertaDiarioUnico, dispararNotificacao } from '../services/notificacoes'
 import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
-import { 
-  UserPlus, Search, DollarSign, PlusCircle, CreditCard, 
-  ArrowLeft, Calendar, CheckCircle2, History, X, User, Edit3, Trash2, ShoppingBag, AlertCircle
+import { authorizedFetch } from '../services/apiAuth'
+import {
+  MIN_COBRANCA_LINK_VALOR,
+  buildWhatsappChargeUrl,
+  calculateLinkPricing,
+  formatBRL,
+} from '../../lib/cobrancaLinkEngine'
+import {
+  UserPlus, Search, DollarSign, PlusCircle, CreditCard,
+  ArrowLeft, Calendar, CheckCircle2, History, X, User, Edit3, Trash2, ShoppingBag, AlertCircle,
+  Check, Copy, ExternalLink, Link2, Loader2, MessageCircle, RefreshCw, ShieldCheck
 } from 'lucide-react'
 
 function getValorFicha(venda) {
@@ -36,6 +44,26 @@ export default function Fiado() {
   const [modalNovoDebito, setModalNovoDebito] = useState(false)
   const [modalPagamento, setModalPagamento] = useState(false)
   const [modalVincularVenda, setModalVincularVenda] = useState(false)
+
+  // Cobrança por Link (WhatsApp)
+  const [cobrancaLinkAtiva, setCobrancaLinkAtiva] = useState(false)
+  const [splitPercentualLink, setSplitPercentualLink] = useState(5)
+  const [modalLinkAtivacao, setModalLinkAtivacao] = useState(false)
+  const [modalCobrancaLink, setModalCobrancaLink] = useState(false)
+  const [linkValor, setLinkValor] = useState('')
+  const [linkRepassarTaxa, setLinkRepassarTaxa] = useState(() => {
+    try {
+      return localStorage.getItem('volte_fiado_repassar_taxa_link') === '1'
+    } catch {
+      return false
+    }
+  })
+  const [linkDescricao, setLinkDescricao] = useState('')
+  const [gerandoLink, setGerandoLink] = useState(false)
+  const [erroLink, setErroLink] = useState('')
+  const [linkGerado, setLinkGerado] = useState(null)
+  const [linkCopiado, setLinkCopiado] = useState(false)
+  const [verificandoLink, setVerificandoLink] = useState(false)
 
   // Vendas do PDV
   const [vendasPdv, setVendasPdv] = useState([])
@@ -167,6 +195,154 @@ export default function Fiado() {
       })
     return () => { active = false }
   }, [buscarFichaCliente, clienteSelecionado])
+
+  useEffect(() => {
+    if (!profile?.loja_id) return undefined
+    let active = true
+    void Promise.resolve().then(async () => {
+      try {
+        const res = await authorizedFetch('/api/cobranca-link', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'obter_status_ativacao' }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!active || !res.ok) return
+        setCobrancaLinkAtiva(Boolean(data?.ativa))
+        if (Number(data?.split_percentual) > 0) {
+          setSplitPercentualLink(Number(data.split_percentual))
+        }
+      } catch {
+        // não bloqueante
+      }
+    })
+    return () => { active = false }
+  }, [profile?.loja_id])
+
+  const verificarLinkFiado = useCallback(async ({ manual = false } = {}) => {
+    if (!linkGerado?.id) return
+    if (manual) setVerificandoLink(true)
+    try {
+      const res = await authorizedFetch('/api/cobranca-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'consultar_link_lojista', link_id: linkGerado.id }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data?.link) {
+        setLinkGerado(data.link)
+        if (data.link.status === 'pago') {
+          await carregarClientes()
+          if (clienteSelecionado?.id) {
+            await carregarFichaCliente(clienteSelecionado.id)
+          }
+        }
+      }
+    } catch {
+      // ignora oscilação em polling
+    } finally {
+      if (manual) setVerificandoLink(false)
+    }
+  }, [carregarClientes, carregarFichaCliente, clienteSelecionado, linkGerado])
+
+  useEffect(() => {
+    if (!modalCobrancaLink || !linkGerado?.id || linkGerado.status === 'pago' || linkGerado.status === 'cancelado') {
+      return undefined
+    }
+    const timer = window.setInterval(() => {
+      void verificarLinkFiado({ manual: false })
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [linkGerado?.id, linkGerado?.status, modalCobrancaLink, verificarLinkFiado])
+
+  const abrirFluxoLinkFiado = () => {
+    if (!clienteSelecionado || clienteSelecionado.saldoDevido <= 0) return
+    if (!cobrancaLinkAtiva) {
+      setModalLinkAtivacao(true)
+      return
+    }
+    setLinkValor(Number(clienteSelecionado.saldoDevido).toFixed(2))
+    setLinkDescricao('')
+    setErroLink('')
+    setLinkGerado(null)
+    setLinkCopiado(false)
+    setModalCobrancaLink(true)
+  }
+
+  const toggleRepassarTaxaFiado = () => {
+    setLinkRepassarTaxa((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem('volte_fiado_repassar_taxa_link', next ? '1' : '0')
+      } catch {
+        // ignora
+      }
+      return next
+    })
+  }
+
+  const gerarLinkFiado = async (e) => {
+    if (e) e.preventDefault()
+    if (gerandoLink || !clienteSelecionado) return
+    setErroLink('')
+
+    const valorNum = Number(String(linkValor || '').replace(',', '.'))
+    if (!Number.isFinite(valorNum) || valorNum < MIN_COBRANCA_LINK_VALOR) {
+      setErroLink(`O valor mínimo para gerar link é ${formatBRL(MIN_COBRANCA_LINK_VALOR)}.`)
+      return
+    }
+    if (valorNum > Number(clienteSelecionado.saldoDevido || 0) + 0.001) {
+      setErroLink(`O valor não pode ultrapassar a dívida atual (${formatBRL(clienteSelecionado.saldoDevido)}).`)
+      return
+    }
+
+    setGerandoLink(true)
+    try {
+      const res = await authorizedFetch('/api/cobranca-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'criar_link_fiado',
+          cliente_id: clienteSelecionado.id,
+          valor: valorNum,
+          repassar_taxa: linkRepassarTaxa,
+          descricao: linkDescricao,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        if (data?.precisa_ativacao) {
+          setModalCobrancaLink(false)
+          setCobrancaLinkAtiva(false)
+          setModalLinkAtivacao(true)
+          return
+        }
+        throw new Error(data?.error || 'Não foi possível gerar o link de cobrança.')
+      }
+      setLinkGerado(data.link)
+    } catch (error) {
+      setErroLink(error?.message || 'Erro ao gerar link.')
+    } finally {
+      setGerandoLink(false)
+    }
+  }
+
+  const copiarLinkFiado = async () => {
+    if (!linkGerado?.url_pagamento) return
+    try {
+      await navigator.clipboard.writeText(linkGerado.url_pagamento)
+      setLinkCopiado(true)
+      window.setTimeout(() => setLinkCopiado(false), 2200)
+    } catch {
+      // ignora
+    }
+  }
+
+  const linkPricingPreview = calculateLinkPricing({
+    valorBase: Number(String(linkValor || '0').replace(',', '.')) || 0,
+    repassarTaxa: linkRepassarTaxa,
+    splitPercent: splitPercentualLink,
+  })
 
   // ==========================================
   // 3. CRUD: SALVAR (NOVO/EDITAR) E EXCLUIR CLIENTE
@@ -570,19 +746,19 @@ export default function Fiado() {
             </div>
 
             {/* BOTÕES DE AÇÃO */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <button
                 onClick={abrirModalVincular}
                 className="py-4 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-2xl shadow-lg shadow-blue-500/30 transition-transform active:scale-95 flex flex-col items-center justify-center gap-1"
               >
-                <ShoppingBag size={24} /> <span>Puxar do PDV</span>
+                <ShoppingBag size={22} /> <span className="text-sm">Puxar do PDV</span>
               </button>
 
               <button
                 onClick={() => setModalNovoDebito(true)}
                 className="py-4 bg-white border-2 border-red-100 hover:bg-red-50 text-red-600 font-bold rounded-2xl shadow-sm transition-transform active:scale-95 flex flex-col items-center justify-center gap-1"
               >
-                <PlusCircle size={24} /> <span>Lançamento Manual</span>
+                <PlusCircle size={22} /> <span className="text-sm">Lançamento Manual</span>
               </button>
 
               <button
@@ -590,7 +766,21 @@ export default function Fiado() {
                 onClick={() => setModalPagamento(true)}
                 className={`py-4 font-bold text-white rounded-2xl shadow-lg transition-transform active:scale-95 flex flex-col items-center justify-center gap-1 ${clienteSelecionado.saldoDevido <= 0 ? 'bg-gray-300 cursor-not-allowed shadow-none' : 'bg-green-500 hover:bg-green-600 shadow-green-500/30'}`}
               >
-                <DollarSign size={24} /> <span>Abater Dívida</span>
+                <DollarSign size={22} /> <span className="text-sm">Abater Dívida</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={clienteSelecionado.saldoDevido <= 0}
+                onClick={abrirFluxoLinkFiado}
+                className={`py-4 px-3 font-bold rounded-2xl transition-transform active:scale-95 flex flex-col items-center justify-center gap-1 text-center ${
+                  clienteSelecionado.saldoDevido <= 0
+                    ? 'bg-gray-200 text-gray-400 cursor-not-allowed'
+                    : 'bg-[#1D1D1F] hover:bg-black text-[#FFD60A] shadow-lg'
+                }`}
+              >
+                <MessageCircle size={22} />
+                <span className="text-xs leading-tight">Cobrar com link de pagamento no WhatsApp</span>
               </button>
             </div>
 
@@ -803,6 +993,299 @@ export default function Fiado() {
                 <button onClick={() => setNovoPagamento({...novoPagamento, metodo_pagamento: 'debito'})} className={`py-3 rounded-xl font-bold border-2 transition-colors ${novoPagamento.metodo_pagamento === 'debito' ? 'border-green-500 bg-green-50 text-green-700' : 'border-gray-200 text-gray-500 bg-white'}`}>💳 Débito</button>
               </div>
               <button onClick={salvarPagamento} className="w-full mt-4 py-4 bg-green-500 text-white font-bold rounded-2xl hover:bg-green-600 shadow-lg shadow-green-500/30 active:scale-95 transition-transform">Confirmar Abatimento</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL ESTÍMULO QUANDO COBRANÇA POR LINK AINDA NÃO ESTÁ ATIVA */}
+      {modalLinkAtivacao && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm animate-in fade-in">
+          <div className="bg-white rounded-3xl border border-black/[0.08] shadow-2xl w-full max-w-md overflow-hidden p-6 sm:p-7 space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="w-12 h-12 rounded-2xl bg-[#1D1D1F] text-[#FFD60A] flex items-center justify-center shrink-0">
+                <MessageCircle size={22} />
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalLinkAtivacao(false)}
+                className="p-2 rounded-xl bg-[#F5F5F7] text-[#6E6E73] hover:text-[#1D1D1F] cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <span className="inline-flex items-center rounded-full bg-[#FFFDF2] border border-[#F4D03F] px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-[#9B7413]">
+                Liberação necessária
+              </span>
+              <h3 className="text-xl font-bold text-[#1D1D1F]">
+                Cobre clientes devedores direto no WhatsApp
+              </h3>
+              <p className="text-sm text-[#6E6E73] leading-relaxed">
+                Para enviar links de pagamento (Pix ou Cartão) com baixa automática na ficha do cliente, essa função precisa ser liberada em{' '}
+                <strong className="text-[#1D1D1F]">Gerenciar → Cobre cliente por link</strong>.
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-[#F5F5F7] p-4 text-xs text-[#6E6E73] space-y-1">
+              <p className="font-bold text-[#1D1D1F]">Sem mensalidade extra</p>
+              <p>Apenas {splitPercentualLink}% por link pago (e você pode repassar essa taxa para o cliente se preferir).</p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <button
+                type="button"
+                onClick={() => setModalLinkAtivacao(false)}
+                className="px-4 py-3 rounded-2xl border border-black/[0.1] bg-white text-xs font-bold text-[#1D1D1F] hover:bg-[#F5F5F7] cursor-pointer"
+              >
+                Agora não
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalLinkAtivacao(false)
+                  navigate('/cobrar-link')
+                }}
+                className="flex-1 px-5 py-3 rounded-2xl bg-[#1D1D1F] hover:bg-black text-xs font-bold text-[#FFD60A] flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Link2 size={14} />
+                <span>Ir para Cobre cliente por link</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* GAVETA / MODAL DE COBRANÇA POR LINK NO FIADO */}
+      {modalCobrancaLink && clienteSelecionado && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm animate-in fade-in">
+          <div className="bg-white rounded-3xl border border-black/[0.08] shadow-2xl w-full max-w-md overflow-hidden flex flex-col max-h-[92vh]">
+            <header className="px-6 py-5 border-b border-black/[0.06] bg-[#FAFAFA] flex items-center justify-between gap-3">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#86868B]">
+                  Cobrança por Link • WhatsApp
+                </p>
+                <h3 className="text-lg font-bold text-[#1D1D1F] truncate">
+                  {clienteSelecionado.nome}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalCobrancaLink(false)}
+                className="p-2 rounded-xl bg-white border border-black/[0.08] text-[#6E6E73] hover:text-[#1D1D1F] cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </header>
+
+            <div className="p-6 overflow-y-auto space-y-4">
+              {erroLink && (
+                <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700">
+                  {erroLink}
+                </div>
+              )}
+
+              {!linkGerado ? (
+                <form onSubmit={gerarLinkFiado} className="space-y-4">
+                  <div className="rounded-2xl bg-[#F5F5F7] p-3.5 flex items-center justify-between text-xs">
+                    <span className="font-semibold text-[#6E6E73]">Dívida em aberto</span>
+                    <span className="font-extrabold text-[#1D1D1F] tabular-nums">
+                      {formatBRL(clienteSelecionado.saldoDevido)}
+                    </span>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#1D1D1F] mb-1">
+                      Valor para cobrar no link (R$) *
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={MIN_COBRANCA_LINK_VALOR}
+                      max={clienteSelecionado.saldoDevido}
+                      required
+                      value={linkValor}
+                      onChange={(e) => setLinkValor(e.target.value)}
+                      className="w-full rounded-2xl border border-black/[0.1] bg-[#F5F5F7] px-4 py-3.5 text-xl font-extrabold text-[#1D1D1F] tabular-nums outline-none focus:bg-white focus:border-[#1D1D1F]"
+                    />
+                    <p className="text-[11px] text-[#86868B] mt-1">
+                      Você pode cobrar o saldo total ou digitar um valor parcial para abatimento.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#1D1D1F] mb-1">
+                      Observação (opcional)
+                    </label>
+                    <input
+                      type="text"
+                      value={linkDescricao}
+                      onChange={(e) => setLinkDescricao(e.target.value)}
+                      placeholder="Ex: Parcela combinada da ficha"
+                      className="w-full rounded-2xl border border-black/[0.1] bg-[#F5F5F7] px-4 py-2.5 text-sm text-[#1D1D1F] outline-none focus:bg-white"
+                    />
+                  </div>
+
+                  {/* Escolha Absorver vs Repassar 5% */}
+                  <div className="rounded-2xl border border-black/[0.08] p-4 space-y-3">
+                    <p className="text-xs font-bold text-[#1D1D1F]">
+                      Taxa de pagamento online ({splitPercentualLink}%)
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (linkRepassarTaxa) toggleRepassarTaxaFiado()
+                        }}
+                        className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                          !linkRepassarTaxa
+                            ? 'bg-[#1D1D1F] text-[#FFD60A] border-[#1D1D1F]'
+                            : 'bg-[#F5F5F7] text-[#6E6E73] border-transparent hover:text-[#1D1D1F]'
+                        }`}
+                      >
+                        Absorver taxa
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!linkRepassarTaxa) toggleRepassarTaxaFiado()
+                        }}
+                        className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                          linkRepassarTaxa
+                            ? 'bg-[#1D1D1F] text-[#FFD60A] border-[#1D1D1F]'
+                            : 'bg-[#F5F5F7] text-[#6E6E73] border-transparent hover:text-[#1D1D1F]'
+                        }`}
+                      >
+                        Repassar ao cliente
+                      </button>
+                    </div>
+
+                    <div className="rounded-xl bg-[#F5F5F7] p-3 text-xs space-y-1 tabular-nums">
+                      <div className="flex justify-between text-[#6E6E73]">
+                        <span>Abatimento na ficha</span>
+                        <span className="font-bold text-[#1D1D1F]">{formatBRL(linkPricingPreview.valorBase)}</span>
+                      </div>
+                      <div className="flex justify-between text-[#6E6E73]">
+                        <span>Valor pago pelo cliente</span>
+                        <span className="font-bold text-[#1D1D1F]">{formatBRL(linkPricingPreview.valorCobrado)}</span>
+                      </div>
+                      <div className="flex justify-between text-emerald-700 font-semibold pt-1 border-t border-black/[0.06]">
+                        <span>Você recebe líquido</span>
+                        <span>{formatBRL(linkPricingPreview.valorLiquidoLojista)}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={gerandoLink}
+                    className="w-full py-3.5 rounded-2xl bg-[#1D1D1F] hover:bg-black text-xs font-bold text-[#FFD60A] flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {gerandoLink ? (
+                      <>
+                        <Loader2 size={15} className="animate-spin" />
+                        <span>Gerando link seguro...</span>
+                      </>
+                    ) : (
+                      <>
+                        <ShieldCheck size={15} />
+                        <span>Gerar link de pagamento</span>
+                      </>
+                    )}
+                  </button>
+                </form>
+              ) : linkGerado.status === 'pago' ? (
+                <div className="text-center space-y-4 py-4">
+                  <div className="w-14 h-14 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto">
+                    <CheckCircle2 size={30} />
+                  </div>
+                  <div>
+                    <h4 className="text-lg font-bold text-[#1D1D1F]">Pagamento confirmado!</h4>
+                    <p className="text-xs text-[#6E6E73] mt-1">
+                      O valor de <strong>{formatBRL(linkGerado.valor_base)}</strong> já foi abatido automaticamente na ficha de {clienteSelecionado.nome}.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setModalCobrancaLink(false)}
+                    className="w-full py-3 rounded-2xl bg-[#1D1D1F] text-xs font-bold text-white cursor-pointer"
+                  >
+                    Concluir
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-1">
+                    <span className="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-800">
+                      Link pronto • {linkGerado.codigo}
+                    </span>
+                    <p className="text-sm font-bold text-[#1D1D1F]">
+                      Cobrança de {formatBRL(linkGerado.valor_cobrado)} pronta para envio
+                    </p>
+                    <p className="text-xs text-emerald-900/80">
+                      Assim que o cliente pagar, a dívida no Fiado é abatida automaticamente.
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl bg-[#F5F5F7] p-3 text-xs font-mono text-[#1D1D1F] break-all">
+                    {linkGerado.url_pagamento}
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2.5">
+                    <a
+                      href={buildWhatsappChargeUrl({
+                        telefone: clienteSelecionado.telefone || '',
+                        lojaNome: profile?.lojas?.nome || 'nossa loja',
+                        clienteNome: clienteSelecionado.nome,
+                        valorCobrado: linkGerado.valor_cobrado,
+                        linkUrl: linkGerado.url_pagamento,
+                        origem: 'fiado',
+                      })}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <MessageCircle size={15} />
+                      <span>
+                        Enviar no WhatsApp
+                        {clienteSelecionado.telefone ? ` (${clienteSelecionado.telefone})` : ''}
+                      </span>
+                    </a>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void copiarLinkFiado()}
+                        className="py-3 rounded-2xl border border-black/[0.1] bg-white hover:bg-[#F5F5F7] text-xs font-bold text-[#1D1D1F] flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        {linkCopiado ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
+                        <span>{linkCopiado ? 'Copiado!' : 'Copiar link'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={verificandoLink}
+                        onClick={() => void verificarLinkFiado({ manual: true })}
+                        className="py-3 rounded-2xl border border-black/[0.1] bg-[#F5F5F7] hover:bg-gray-200 text-xs font-bold text-[#1D1D1F] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw size={13} className={verificandoLink ? 'animate-spin' : ''} />
+                        <span>{verificandoLink ? 'Checando...' : 'Verificar pagamento'}</span>
+                      </button>
+                    </div>
+
+                    <a
+                      href={linkGerado.url_pagamento}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center justify-center gap-1 text-xs font-semibold text-[#6E6E73] hover:text-[#1D1D1F] py-1"
+                    >
+                      <span>Visualizar página do link</span>
+                      <ExternalLink size={12} />
+                    </a>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>

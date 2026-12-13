@@ -1,10 +1,14 @@
 import { ExternalLink, Mail, MessageCircle, ShieldCheck, Smartphone } from 'lucide-react'
 
-const VOLTE_WHATSAPP_SUPORTE =
+const VOLTE_WHATSAPP_SUPORTE_SITE =
   'https://wa.me/5541995826663?text=Ol%C3%A1%20Volte!%20Preciso%20de%20ajuda%20para%20finalizar%20a%20ativa%C3%A7%C3%A3o%20da%20minha%20conta%20Asaas%20do%20Site%20Pr%C3%B3prio.'
+const VOLTE_WHATSAPP_SUPORTE_LINK =
+  'https://wa.me/5541995826663?text=Ol%C3%A1%20Volte!%20Preciso%20de%20ajuda%20para%20finalizar%20a%20ativa%C3%A7%C3%A3o%20da%20minha%20conta%20Asaas%20para%20Cobran%C3%A7a%20por%20Link.'
 
-export default function AsaasPosCriacaoCard({ statusAprovacao = 'em_analise' }) {
+export default function AsaasPosCriacaoCard({ statusAprovacao = 'em_analise', contexto = 'site' }) {
   const isApproved = statusAprovacao === 'aprovada'
+  const isLinkContext = contexto === 'cobranca_link'
+  const whatsappSuporte = isLinkContext ? VOLTE_WHATSAPP_SUPORTE_LINK : VOLTE_WHATSAPP_SUPORTE_SITE
 
   return (
     <div className="rounded-3xl border border-[#F4D03F] bg-[#FFFDF2] p-5 sm:p-6 shadow-2xs space-y-4">
@@ -24,8 +28,12 @@ export default function AsaasPosCriacaoCard({ statusAprovacao = 'em_analise' }) 
             </h3>
             <p className="text-xs text-[#6E6E73] mt-1 leading-relaxed">
               {isApproved
-                ? 'Seus recebimentos do site estão ativos. Você pode acompanhar saldos e transferências direto no painel do Asaas.'
-                : 'O Asaas finaliza a criação da senha e a verificação de segurança pelo ambiente oficial deles. Enquanto isso, as compras no site ficam em espera.'}
+                ? (isLinkContext
+                  ? 'Seus recebimentos por link e online estão ativos. Você pode acompanhar saldos e transferências direto no painel do Asaas.'
+                  : 'Seus recebimentos do site estão ativos. Você pode acompanhar saldos e transferências direto no painel do Asaas.')
+                : (isLinkContext
+                  ? 'O Asaas finaliza a criação da senha e a verificação de segurança pelo ambiente oficial deles. Assim que aprovar, a Cobrança por Link é liberada no PDV e no Fiado.'
+                  : 'O Asaas finaliza a criação da senha e a verificação de segurança pelo ambiente oficial deles. Enquanto isso, as compras no site ficam em espera.')}
             </p>
           </div>
         </div>
@@ -67,7 +75,7 @@ export default function AsaasPosCriacaoCard({ statusAprovacao = 'em_analise' }) 
         </a>
 
         <a
-          href={VOLTE_WHATSAPP_SUPORTE}
+          href={whatsappSuporte}
           target="_blank"
           rel="noreferrer"
           className="inline-flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 px-4 py-3 text-xs font-bold text-emerald-900 transition-colors"

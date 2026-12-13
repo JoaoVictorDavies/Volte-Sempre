@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ExternalLink, Globe } from 'lucide-react'
+import { ExternalLink, Globe, MessageCircle } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
 import { supabase } from '../services/supabase'
 import { hasPermission } from '../constants/permissions'
@@ -144,7 +144,7 @@ export default function AdminHome() {
 
   const mostrarControleGeral = podeFinanceiro || podeEstoque || podeValidades
   const mostrarCadastroProdutos = podeAgenteIA || podeCadastroProduto || podeOrganizacaoCatalogo
-  const mostrarOperacao = podePdv || podeFiado
+  const mostrarOperacao = podePdv || podeFiado || isOwner
   const mostrarEquipeEPlanos = podeEquipe || isOwner
 
   return (
@@ -558,6 +558,34 @@ export default function AdminHome() {
                     </p>
                   </div>
                   <div className="mt-6 flex items-center text-sky-600 text-sm font-medium gap-1 transition-all duration-300 group-hover:gap-2">
+                    Acessar <ChevronRightIcon />
+                  </div>
+                </Link>
+              )}
+
+              {(isOwner || podePdv || podeFiado) && (
+                <Link
+                  to="/cobrar-link"
+                  className="group flex flex-col justify-between bg-white rounded-3xl p-8 border border-black/[0.06] transition-all duration-300 ease-in-out hover:scale-[1.02] hover:shadow-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 md:col-span-2"
+                  style={{ boxShadow: '0 2px 20px rgba(0,0,0,0.06)' }}
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-3 mb-5">
+                      <div className="w-10 h-10 rounded-2xl bg-emerald-50 flex items-center justify-center text-emerald-700">
+                        <MessageCircle size={20} strokeWidth={1.8} />
+                      </div>
+                      <span className="rounded-full bg-[#FFD60A] px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-[#17140A]">
+                        WhatsApp • Pix e Cartão
+                      </span>
+                    </div>
+                    <h3 className="text-lg font-semibold text-[#1D1D1F] leading-snug" style={{ letterSpacing: '-0.01em' }}>
+                      Cobre cliente por link
+                    </h3>
+                    <p className="text-[#86868B] mt-2 text-sm leading-relaxed">
+                      Mande o link da cobrança no WhatsApp — gere links direto do PDV e no Fiado com opção de repassar a taxa de 5% ao cliente.
+                    </p>
+                  </div>
+                  <div className="mt-6 flex items-center text-emerald-700 text-sm font-semibold gap-1 transition-all duration-300 group-hover:gap-2">
                     Acessar <ChevronRightIcon />
                   </div>
                 </Link>

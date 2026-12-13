@@ -41,6 +41,8 @@ import Fiado from './pages/Fiado'
 import Planos from './pages/Planos'
 import GerenciarSite from './pages/GerenciarSite'
 import LojaPublica from './pages/LojaPublica'
+import CobrancaLink from './pages/CobrancaLink'
+import PagarLink from './pages/PagarLink'
 import InstalacaoBanner from './components/InstalacaoBanner'
 import AppUpdateBanner from './components/AppUpdateBanner'
 
@@ -91,6 +93,7 @@ function AppRoutes() {
         <Route path="/onboarding" element={<Onboarding />} />
         <Route path="/politicas" element={<Politicas />} />
         <Route path="/loja/:slug" element={<LojaPublica />} />
+        <Route path="/pagar/:token" element={<PagarLink />} />
 
         <Route element={<RequireAuth allowRepDemoBootstrap />}>
           <Route path="/apresentacao" element={<ApresentacaoPreparo />} />
@@ -134,6 +137,7 @@ function AppRoutes() {
                 <Route element={<RequirePermission module="equipe" />}>
                   <Route path="/equipe" element={<Equipe />} />
                 </Route>
+                <Route path="/cobrar-link" element={<CobrancaLink />} />
               </Route>
               <Route element={<RequirePermission module="pdv" />}>
                 <Route path="/pdv" element={<Pdv />} />

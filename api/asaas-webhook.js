@@ -181,6 +181,98 @@ export default async function handler(req, res) {
 
       return res.status(200).json({ received: true, site_pedido_evento_ignorado: event })
     }
+
+    // 0C. Pagamentos de Cobrança por Link (PDV e Fiado: LINK|<linkId>|<lojaId> ou asaas_payment_id)
+    let linkRow = null
+    if (extRef.startsWith('LINK|')) {
+      const linkIdFromRef = extRef.split('|')[1]?.trim()
+      if (linkIdFromRef) {
+        const { data } = await supabaseAdmin
+          .from('cobrancas_link')
+          .select('*')
+          .eq('id', linkIdFromRef)
+          .maybeSingle()
+        linkRow = data || null
+      }
+    }
+    if (!linkRow && payment?.id) {
+      const { data } = await supabaseAdmin
+        .from('cobrancas_link')
+        .select('*')
+        .eq('asaas_payment_id', payment.id)
+        .maybeSingle()
+      linkRow = data || null
+    }
+
+    if (linkRow) {
+      if (PAID_EVENTS.has(event)) {
+        const { data: confirmData, error: errConf } = await supabaseAdmin.rpc('confirmar_cobranca_link_pagamento', {
+          p_link_id: linkRow.id,
+          p_metodo: payment?.billingType || linkRow.metodo_pagamento || null,
+          p_valor_pago: Number(payment?.value || 0) || null,
+        })
+        if (errConf) throw errConf
+
+        if (!confirmData?.already_confirmed) {
+          try {
+            const valorBaseStr = Number(linkRow.valor_base || 0).toFixed(2).replace('.', ',')
+            if (linkRow.origem === 'pdv') {
+              await sendModularNotification({
+                supabaseAdmin,
+                env,
+                lojaId: linkRow.loja_id,
+                modulo: 'pdv',
+                onlyOwner: false,
+                categoria: 'venda',
+                tone: 'venda',
+                subtitulo: 'Cobrança por Link paga',
+                titulo: `Venda ${linkRow.codigo} confirmada!`,
+                mensagem: `Link de pagamento aprovado (R$ ${valorBaseStr}). Estoque e caixa atualizados.`,
+                url: '/caixa',
+              })
+            } else if (linkRow.origem === 'fiado') {
+              await sendModularNotification({
+                supabaseAdmin,
+                env,
+                lojaId: linkRow.loja_id,
+                modulo: 'fiado',
+                onlyOwner: false,
+                categoria: 'fiado',
+                tone: 'venda',
+                subtitulo: 'Pagamento de Fiado recebido',
+                titulo: `${linkRow.cliente_nome || 'Cliente'} pagou via link!`,
+                mensagem: `Abatimento automático de R$ ${valorBaseStr} na ficha do cliente.`,
+                url: '/fiado',
+              })
+            }
+          } catch {
+            // notificação não bloqueante
+          }
+        }
+        return res.status(200).json({ received: true, cobranca_link_confirmada: linkRow.id })
+      }
+
+      if (
+        event === 'PAYMENT_OVERDUE'
+        || event === 'PAYMENT_DELETED'
+        || event === 'PAYMENT_REFUNDED'
+      ) {
+        const novoStatus = event === 'PAYMENT_REFUNDED'
+          ? 'estornado'
+          : event === 'PAYMENT_OVERDUE'
+            ? 'expirado'
+            : 'cancelado'
+        const { error: errLib } = await supabaseAdmin.rpc('liberar_estoque_cobranca_link', {
+          p_link_id: linkRow.id,
+          p_novo_status: novoStatus,
+        })
+        if (errLib) throw errLib
+        return res.status(200).json({ received: true, cobranca_link_liberada: linkRow.id })
+      }
+
+      return res.status(200).json({ received: true, cobranca_link_evento_ignorado: event })
+    }
+
     const subscriptionId = payment?.subscription || subscription?.id || null
     const customerId = payment?.customer || subscription?.customer || null
     const refData = parseExternalReference(payment?.externalReference || subscription?.externalReference)
