@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { ExternalLink, Globe, Loader2 } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { ExternalLink, Globe } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
 import { supabase } from '../services/supabase'
-import { authorizedFetch } from '../services/apiAuth'
 import { hasPermission } from '../constants/permissions'
 import { MIN_VALID_PRODUCTS_FOR_SITE, isValidProductForSiteCreation } from '../../lib/sitePromocoesEngine'
 import BrandWordmark, { VolteText } from '../components/BrandWordmark'
@@ -90,7 +89,6 @@ function formatMinutesRemaining(totalMinutes) {
 }
 
 export default function AdminHome() {
-  const navigate = useNavigate()
   const { profile, subscriptionStatus } = useAuth()
   const isOwner = profile?.role === 'dono'
 
@@ -108,8 +106,6 @@ export default function AdminHome() {
   const [siteInfo, setSiteInfo] = useState(null)
   const [produtosValidosCount, setProdutosValidosCount] = useState(0)
   const [carregandoSite, setCarregandoSite] = useState(false)
-  const [criandoSite, setCriandoSite] = useState(false)
-  const [erroSite, setErroSite] = useState('')
 
   useEffect(() => {
     if (!profile?.loja_id || !podeSiteProprio) return undefined
@@ -145,31 +141,6 @@ export default function AdminHome() {
     })
     return () => { active = false }
   }, [podeSiteProprio, profile?.loja_id])
-
-  const handleCriarSite = async () => {
-    if (criandoSite) return
-    setErroSite('')
-    setCriandoSite(true)
-    try {
-      const response = await authorizedFetch('/api/site-gerenciar', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'criar_site' }),
-      })
-      const data = await response.json().catch(() => ({}))
-      if (!response.ok) {
-        throw new Error(data?.error || 'Não foi possível criar o site da loja agora.')
-      }
-      if (data?.site) {
-        setSiteInfo(data.site)
-      }
-      navigate('/meu-site')
-    } catch (error) {
-      setErroSite(error?.message || 'Não foi possível criar o site agora.')
-    } finally {
-      setCriandoSite(false)
-    }
-  }
 
   const mostrarControleGeral = podeFinanceiro || podeEstoque || podeValidades
   const mostrarCadastroProdutos = podeAgenteIA || podeCadastroProduto || podeOrganizacaoCatalogo
@@ -329,21 +300,16 @@ export default function AdminHome() {
                     <p className="text-sm text-[#6E6E73] mt-1.5 leading-relaxed">
                       Coloque a vitrine exclusiva da sua loja no ar em segundos usando seu catálogo, preços, fotos e estoque reais do Volte!Sempre.
                     </p>
-                    {erroSite && (
-                      <p className="mt-2 text-xs font-semibold text-rose-600">{erroSite}</p>
-                    )}
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={criandoSite}
-                  onClick={() => void handleCriarSite()}
-                  className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#1D1D1F] hover:bg-black px-6 py-3.5 text-sm font-bold text-[#FFD60A] transition-colors shrink-0 disabled:opacity-60 cursor-pointer"
+                <Link
+                  to="/meu-site"
+                  className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#1D1D1F] hover:bg-black px-6 py-3.5 text-sm font-bold text-[#FFD60A] transition-colors shrink-0 cursor-pointer"
                 >
-                  {criandoSite ? <Loader2 size={16} className="animate-spin" /> : <Globe size={16} />}
-                  <span>{criandoSite ? 'Criando site...' : 'Criar meu site'}</span>
-                </button>
+                  <Globe size={16} />
+                  <span>Conhecer e criar meu site</span>
+                </Link>
               </div>
             )}
           </section>

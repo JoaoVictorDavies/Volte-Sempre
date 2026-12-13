@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Building2, Check, CheckCircle2, Clock, CreditCard, Link2, Loader2, RefreshCw, ShieldCheck } from 'lucide-react'
 import { authorizedFetch } from '../../services/apiAuth'
+import AsaasPosCriacaoCard from './AsaasPosCriacaoCard'
 
 const STATUS_BADGES = {
   nao_configurada: {
@@ -151,7 +152,7 @@ export default function SiteRecebimentosTab({
                 </span>
               </div>
               <p className="text-xs text-[#6E6E73] mt-1 leading-relaxed">
-                As vendas via Pix, Cartão e Boleto do seu site caem diretamente na sua conta Asaas, com repasse automático da taxa Volte de <strong>{splitPercentual}%</strong>.
+                As vendas via Pix e Cartão de Crédito do seu site caem diretamente na sua conta Asaas, com repasse automático da taxa única Volte de <strong>{splitPercentual}%</strong>.
               </p>
             </div>
           </div>
@@ -193,6 +194,10 @@ export default function SiteRecebimentosTab({
           </div>
         )}
       </div>
+
+      {asaasConta?.recebimento_pronto && (
+        <AsaasPosCriacaoCard statusAprovacao={asaasConta.status_aprovacao} />
+      )}
 
       {/* Transparência comercial clara antes da ativação (taxa única 5%, zero mensalidade extra) */}
       <div className="rounded-3xl border border-[#F4D03F] bg-[#FFFDF2] p-5 sm:p-6 shadow-2xs space-y-3">

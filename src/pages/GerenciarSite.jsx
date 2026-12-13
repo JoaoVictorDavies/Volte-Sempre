@@ -6,7 +6,6 @@ import {
   Copy,
   CreditCard,
   ExternalLink,
-  Globe,
   Loader2,
   Package,
   Palette,
@@ -23,6 +22,8 @@ import SitePromocoesTab from '../components/site/SitePromocoesTab'
 import SiteEntregaTab from '../components/site/SiteEntregaTab'
 import SiteRecebimentosTab from '../components/site/SiteRecebimentosTab'
 import SitePedidosTab from '../components/site/SitePedidosTab'
+import AsaasPosCriacaoCard from '../components/site/AsaasPosCriacaoCard'
+import SiteAtivacaoWizard from '../components/site/SiteAtivacaoWizard'
 
 export default function GerenciarSite() {
   const navigate = useNavigate()
@@ -32,6 +33,7 @@ export default function GerenciarSite() {
 
   const abaParam = searchParams.get('aba')
   const [abaAtiva, setAbaAtiva] = useState(() => abaParam || 'aparencia')
+  const [wizardEtapa, setWizardEtapa] = useState('convencimento')
 
   const [carregando, setCarregando] = useState(true)
   const [criando, setCriando] = useState(false)
@@ -94,6 +96,7 @@ export default function GerenciarSite() {
       })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data?.error || 'Erro ao inicializar o site.')
+      setWizardEtapa('preview')
       await carregarPainel({ quiet: true })
     } catch (error) {
       setErro(error?.message || 'Erro ao criar site.')
@@ -108,6 +111,7 @@ export default function GerenciarSite() {
   }
 
   const site = painel.site
+  const precisaWizardAsaas = Boolean(!site || (isOwner && !painel.asaas_conta?.recebimento_pronto))
   const urlPublica = useMemo(() => {
     if (!site?.slug || typeof window === 'undefined') return ''
     return `${window.location.origin}/loja/${site.slug}`
@@ -206,7 +210,7 @@ export default function GerenciarSite() {
           )}
         </div>
 
-        {site && (
+        {site && !precisaWizardAsaas && (
           <nav className="max-w-5xl mx-auto px-4 sm:px-6 pb-3 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
             {tabs.map((tab) => {
               const Icon = tab.icon
@@ -253,30 +257,29 @@ export default function GerenciarSite() {
               Tentar novamente
             </button>
           </div>
-        ) : !site ? (
-          <div className="bg-white rounded-3xl border border-black/[0.06] p-8 sm:p-12 text-center max-w-xl mx-auto space-y-5 shadow-sm">
-            <div className="w-14 h-14 rounded-2xl bg-[#FFFDF2] border border-[#F4D03F] text-[#9B7413] flex items-center justify-center mx-auto">
-              <Globe size={26} />
-            </div>
-            <div className="space-y-2">
-              <h2 className="text-2xl font-bold text-[#1D1D1F]">Expanda vendas locais com um site</h2>
-              <p className="text-sm text-[#6E6E73] leading-relaxed">
-                Gere em segundos a vitrine exclusiva da sua loja puxando automaticamente produtos, preços, fotos e estoques do seu PDV.
-              </p>
-            </div>
-            {erro && <p className="text-xs font-semibold text-rose-600">{erro}</p>}
-            <button
-              type="button"
-              disabled={criando}
-              onClick={() => void handleCriarSite()}
-              className="inline-flex items-center gap-2 rounded-2xl bg-[#1D1D1F] hover:bg-black px-7 py-3.5 text-sm font-bold text-[#FFD60A] cursor-pointer disabled:opacity-60"
-            >
-              {criando ? <Loader2 size={16} className="animate-spin" /> : <Globe size={16} />}
-              <span>{criando ? 'Preparando vitrine...' : 'Criar meu site agora'}</span>
-            </button>
-          </div>
+        ) : precisaWizardAsaas ? (
+          <SiteAtivacaoWizard
+            etapa={wizardEtapa}
+            onMudarEtapa={(nova) => setWizardEtapa(nova)}
+            site={site}
+            lojaNome={painel.loja?.nome || profile?.lojas?.nome || ''}
+            validProductsCount={painel.valid_products_count || (painel.produtos || []).length}
+            criandoSite={criando}
+            erroSite={erro}
+            onCriarSite={handleCriarSite}
+            asaasConta={painel.asaas_conta}
+            ownerEmail={profile?.email || ''}
+            splitPercentual={painel.split_volte_percentual || 5}
+            onAsaasAtualizado={() => carregarPainel({ quiet: true })}
+          />
         ) : (
           <>
+            {isOwner && painel.asaas_conta?.recebimento_pronto && painel.asaas_conta?.status_aprovacao !== 'aprovada' && (
+              <div className="mb-6">
+                <AsaasPosCriacaoCard statusAprovacao={painel.asaas_conta?.status_aprovacao} />
+              </div>
+            )}
+
             {Array.isArray(painel.checkout_readiness?.pendenciasLojista)
               && painel.checkout_readiness.pendenciasLojista.length > 0 && (
               <div className="mb-6 space-y-2.5">

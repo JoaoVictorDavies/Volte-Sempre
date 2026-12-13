@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
-  Barcode,
   Check,
   CheckCircle2,
   Copy,
@@ -20,7 +19,13 @@ import {
   Truck,
   X,
 } from 'lucide-react'
-import { evaluateStoreCart, matchDeliveryArea } from '../../../lib/sitePromocoesEngine'
+import {
+  CARD_INTEREST_FREE_MAX,
+  computeCardInstallmentOptions,
+  computeCardInstallmentPlan,
+  evaluateStoreCart,
+  matchDeliveryArea,
+} from '../../../lib/sitePromocoesEngine'
 
 function formatBRL(v) {
   return Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
@@ -55,6 +60,7 @@ export default function LojaCheckoutDrawer({
   const [cep, setCep] = useState('')
 
   const [metodoPagamento, setMetodoPagamento] = useState('PIX')
+  const [parcelas, setParcelas] = useState(1)
   const [validacaoRemota, setValidacaoRemota] = useState(null)
   const [criandoPedido, setCriandoPedido] = useState(false)
   const [erroCheckout, setErroCheckout] = useState('')
@@ -83,6 +89,17 @@ export default function LojaCheckoutDrawer({
   )
 
   const resumo = validacaoRemota || avaliacaoLocal
+  const opcoesParcelamento = useMemo(
+    () => computeCardInstallmentOptions(resumo.total),
+    [resumo.total],
+  )
+  const planoCartao = useMemo(
+    () => computeCardInstallmentPlan(resumo.total, parcelas),
+    [parcelas, resumo.total],
+  )
+  const totalFinalComPagamento = metodoPagamento === 'CREDIT_CARD'
+    ? planoCartao.totalComJuros
+    : resumo.total
 
   // Validação autoritativa no backend sempre que sacola, cupom ou região mudar
   useEffect(() => {
@@ -183,6 +200,7 @@ export default function LojaCheckoutDrawer({
           modalidade,
           area_entrega_id: areaEntregaSelecionada?.id || null,
           metodo_pagamento: metodoPagamento,
+          parcelas: metodoPagamento === 'CREDIT_CARD' ? planoCartao.parcelas : 1,
           cliente: {
             nome: clienteNome,
             cpf_cnpj: clienteCpfCnpj,
@@ -333,7 +351,7 @@ export default function LojaCheckoutDrawer({
 
                   {(pedidoGerado.asaas_invoice_url || pedidoGerado.asaas_bank_slip_url) && (
                     <a
-                      href={pedidoGerado.asaas_bank_slip_url || pedidoGerado.asaas_invoice_url}
+                      href={pedidoGerado.asaas_invoice_url}
                       target="_blank"
                       rel="noreferrer"
                       className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-[#1D1D1F] hover:bg-black py-3.5 px-5 text-xs sm:text-sm font-bold text-[#FFD60A]"
@@ -341,9 +359,7 @@ export default function LojaCheckoutDrawer({
                       <span>
                         {pedidoGerado.metodo_pagamento === 'CREDIT_CARD'
                           ? 'Abrir checkout seguro de Cartão (Asaas)'
-                          : pedidoGerado.metodo_pagamento === 'BOLETO'
-                            ? 'Visualizar Boleto Bancário'
-                            : 'Abrir fatura externa'}
+                          : 'Abrir fatura externa'}
                       </span>
                       <ExternalLink size={15} />
                     </a>
@@ -680,33 +696,100 @@ export default function LojaCheckoutDrawer({
                 />
               </div>
 
-              {/* Forma de Pagamento */}
-              <div className="space-y-2">
+              {/* Forma de Pagamento (Pix em destaque no topo + Cartão sem Boleto) */}
+              <div className="space-y-2.5">
                 <p className="text-xs font-bold text-[#1D1D1F]">Pagamento</p>
-                <div className="grid grid-cols-3 gap-2">
-                  {[
-                    { id: 'PIX', label: 'Pix', icon: QrCode },
-                    { id: 'CREDIT_CARD', label: 'Cartão', icon: CreditCard },
-                    { id: 'BOLETO', label: 'Boleto', icon: Barcode },
-                  ].map((m) => {
-                    const Icon = m.icon
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => setMetodoPagamento(m.id)}
-                        className={`rounded-2xl border py-2.5 px-2 flex flex-col items-center gap-1 text-xs font-bold transition-colors cursor-pointer ${
-                          metodoPagamento === m.id
-                            ? 'border-[#1D1D1F] bg-[#1D1D1F] text-[#FFD60A]'
-                            : 'border-black/[0.08] bg-[#F5F5F7] text-[#1D1D1F]'
-                        }`}
-                      >
-                        <Icon size={15} />
-                        <span>{m.label}</span>
-                      </button>
-                    )
-                  })}
-                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setMetodoPagamento('PIX')}
+                  className={`w-full rounded-2xl border p-3.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                    metodoPagamento === 'PIX'
+                      ? 'border-[#1D1D1F] bg-[#1D1D1F] text-white'
+                      : 'border-black/[0.1] bg-[#FFFDF2] text-[#1D1D1F]'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <div
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                        metodoPagamento === 'PIX'
+                          ? 'bg-[#FFD60A] text-[#17140A]'
+                          : 'bg-[#1D1D1F] text-[#FFD60A]'
+                      }`}
+                    >
+                      <QrCode size={17} />
+                    </div>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs sm:text-sm font-bold">Pix</span>
+                        <span className="rounded-full bg-[#FFD60A] px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-[#17140A]">
+                          Recomendado
+                        </span>
+                      </div>
+                      <p className={`text-[11px] mt-0.5 ${metodoPagamento === 'PIX' ? 'text-white/75' : 'text-[#6E6E73]'}`}>
+                        Aprovação imediata com QR Code e Copia e Cola
+                      </p>
+                    </div>
+                  </div>
+                  <span className={`text-xs font-bold shrink-0 ${metodoPagamento === 'PIX' ? 'text-[#FFD60A]' : 'text-[#1D1D1F]'}`}>
+                    {formatBRL(resumo.total)}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setMetodoPagamento('CREDIT_CARD')}
+                  className={`w-full rounded-2xl border p-3.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                    metodoPagamento === 'CREDIT_CARD'
+                      ? 'border-[#1D1D1F] bg-[#1D1D1F] text-white'
+                      : 'border-black/[0.08] bg-[#F5F5F7] text-[#1D1D1F]'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <div
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                        metodoPagamento === 'CREDIT_CARD'
+                          ? 'bg-[#FFD60A] text-[#17140A]'
+                          : 'bg-white border border-black/[0.08] text-[#1D1D1F]'
+                      }`}
+                    >
+                      <CreditCard size={17} />
+                    </div>
+                    <div>
+                      <span className="text-xs sm:text-sm font-bold">Cartão de Crédito</span>
+                      <p className={`text-[11px] mt-0.5 ${metodoPagamento === 'CREDIT_CARD' ? 'text-white/75' : 'text-[#6E6E73]'}`}>
+                        Sem juros em até {CARD_INTEREST_FREE_MAX}x • Parcelado em até {opcoesParcelamento[opcoesParcelamento.length - 1]?.parcelas || 1}x com juros do cartão
+                      </p>
+                    </div>
+                  </div>
+                </button>
+
+                {metodoPagamento === 'CREDIT_CARD' && opcoesParcelamento.length > 0 && (
+                  <div className="rounded-2xl border border-black/[0.08] bg-[#F5F5F7] p-3.5 space-y-2">
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">
+                      Escolha o parcelamento
+                    </label>
+                    <select
+                      value={planoCartao.parcelas}
+                      onChange={(e) => setParcelas(Number(e.target.value) || 1)}
+                      className="w-full rounded-xl border border-black/[0.1] bg-white px-3 py-2.5 text-xs font-semibold text-[#1D1D1F] outline-none"
+                    >
+                      {opcoesParcelamento.map((opt) => (
+                        <option key={opt.parcelas} value={opt.parcelas}>
+                          {opt.parcelas}x de {formatBRL(opt.valorParcela)}{' '}
+                          {opt.semJuros
+                            ? 'sem juros'
+                            : `(com encargos • total ${formatBRL(opt.totalComJuros)})`}
+                        </option>
+                      ))}
+                    </select>
+                    {!planoCartao.semJuros && planoCartao.valorJuros > 0 && (
+                      <p className="text-[11px] text-[#6E6E73]">
+                        Parcelamentos acima de {CARD_INTEREST_FREE_MAX}x incluem acréscimo de {planoCartao.taxaJurosPercent}% ({formatBRL(planoCartao.valorJuros)}) da operadora.
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
 
               {erroCheckout && (
@@ -740,9 +823,15 @@ export default function LojaCheckoutDrawer({
                   <span>{resumo.freteGratisAplicado || resumo.taxaEntrega === 0 ? 'Grátis' : formatBRL(resumo.taxaEntrega)}</span>
                 </div>
               )}
+              {metodoPagamento === 'CREDIT_CARD' && planoCartao.valorJuros > 0 && (
+                <div className="flex justify-between text-[#6E6E73]">
+                  <span>Encargos de parcelamento ({planoCartao.parcelas}x)</span>
+                  <span>+{formatBRL(planoCartao.valorJuros)}</span>
+                </div>
+              )}
               <div className="flex justify-between text-base font-bold text-[#1D1D1F] pt-1.5 border-t border-black/[0.06]">
                 <span>Total</span>
-                <span>{formatBRL(resumo.total)}</span>
+                <span>{formatBRL(totalFinalComPagamento)}</span>
               </div>
             </div>
 
@@ -758,7 +847,9 @@ export default function LojaCheckoutDrawer({
                   ? 'Compras online em ativação'
                   : criandoPedido
                     ? 'Reservando estoque e gerando pagamento...'
-                    : `Finalizar pedido • ${formatBRL(resumo.total)}`}
+                    : metodoPagamento === 'CREDIT_CARD' && planoCartao.parcelas > 1
+                      ? `Pagar ${planoCartao.parcelas}x de ${formatBRL(planoCartao.valorParcela)}`
+                      : `Finalizar pedido • ${formatBRL(totalFinalComPagamento)}`}
               </span>
             </button>
           </footer>

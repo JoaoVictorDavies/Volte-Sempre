@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js'
 import { sendModularNotification } from '../lib/onesignalServer.js'
 import {
+  computeCardInstallmentPlan,
   evaluateSiteCheckoutReadiness,
   evaluateStoreCart,
   getBestVipUnitPriceForProduct,
@@ -502,8 +503,8 @@ export default async function handler(req, res) {
 
       const modalidade = req.body?.modalidade === 'entrega' ? 'entrega' : 'retirada'
       const metodoPagamento = cleanText(req.body?.metodo_pagamento, 20).toUpperCase()
-      if (!['PIX', 'CREDIT_CARD', 'BOLETO'].includes(metodoPagamento)) {
-        return res.status(400).json({ error: 'Selecione Pix, Cartão de Crédito ou Boleto.' })
+      if (!['PIX', 'CREDIT_CARD'].includes(metodoPagamento)) {
+        return res.status(400).json({ error: 'Selecione Pix ou Cartão de Crédito para concluir o pedido.' })
       }
 
       if (modalidade === 'retirada' && !readiness.retiradaValida) {
@@ -585,6 +586,11 @@ export default async function handler(req, res) {
         })
       }
 
+      const cardPlan = metodoPagamento === 'CREDIT_CARD'
+        ? computeCardInstallmentPlan(evalRes.total, req.body?.parcelas || 1)
+        : null
+      const valorFinalCobranca = cardPlan ? cardPlan.totalComJuros : evalRes.total
+
       const splitPercent = getSplitPercent(env)
       const masterAsaasKey = String(env.ASAAS_API_KEY || '').trim()
       const volteWalletId = String(env.VOLTE_ASAAS_WALLET_ID || '').trim()
@@ -594,11 +600,9 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: 'Gateway Asaas não configurado no servidor.' })
       }
 
-      const splitValor = Math.round(((evalRes.total * splitPercent) / 100 + Number.EPSILON) * 100) / 100
+      const splitValor = Math.round(((valorFinalCobranca * splitPercent) / 100 + Number.EPSILON) * 100) / 100
       const codigoPedido = `VS-${Math.random().toString(36).slice(2, 6).toUpperCase()}${Date.now().toString(36).slice(-4).toUpperCase()}`
-      const reservaExpiraEm = new Date(
-        Date.now() + (metodoPagamento === 'BOLETO' ? 3 * 86400000 : 45 * 60000),
-      ).toISOString()
+      const reservaExpiraEm = new Date(Date.now() + 45 * 60000).toISOString()
 
       const { data: pedidoCriado, error: errInsPed } = await supabaseAdmin
         .from('site_pedidos')
@@ -625,7 +629,7 @@ export default async function handler(req, res) {
           subtotal: evalRes.subtotal,
           desconto_vip: evalRes.descontoVip,
           taxa_entrega: evalRes.taxaEntrega,
-          total: evalRes.total,
+          total: valorFinalCobranca,
           promocao_id: evalRes.promocaoAplicada?.id || null,
           promocao_nome: evalRes.promocaoAplicada?.nome || null,
           cupom_codigo: evalRes.cupomAplicado || null,
@@ -703,10 +707,19 @@ export default async function handler(req, res) {
         const paymentPayload = {
           customer: customerId,
           billingType: metodoPagamento,
-          value: evalRes.total,
-          dueDate: formatDueDateBr(metodoPagamento === 'BOLETO' ? 3 : 0),
-          description: `Pedido ${codigoPedido} — ${site.nome_exibicao}`,
+          dueDate: formatDueDateBr(0),
+          description: cardPlan && cardPlan.parcelas > 1
+            ? `Pedido ${codigoPedido} (${cardPlan.parcelas}x) — ${site.nome_exibicao}`
+            : `Pedido ${codigoPedido} — ${site.nome_exibicao}`,
           externalReference: `SITE|${pedidoCriado.id}|${site.loja_id}`,
+          ...(metodoPagamento === 'CREDIT_CARD' && cardPlan && cardPlan.parcelas > 1
+            ? {
+                installmentCount: cardPlan.parcelas,
+                totalValue: cardPlan.totalComJuros,
+              }
+            : {
+                value: valorFinalCobranca,
+              }),
           ...(splitList.length > 0 ? { split: splitList } : {}),
         }
 
@@ -764,7 +777,7 @@ export default async function handler(req, res) {
             tone: 'bento',
             subtitulo: 'Novo pedido no site',
             titulo: `Pedido ${codigoPedido} recebido`,
-            mensagem: `${clienteNome} reservou R$ ${evalRes.total.toFixed(2).replace('.', ',')} (${metodoPagamento}).`,
+            mensagem: `${clienteNome} reservou R$ ${valorFinalCobranca.toFixed(2).replace('.', ',')} (${metodoPagamento}).`,
             url: '/meu-site?aba=pedidos',
           })
         } catch {
