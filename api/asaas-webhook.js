@@ -82,6 +82,7 @@ export default async function handler(req, res) {
   const event = req.body?.event
   const payment = req.body?.payment || null
   const subscription = req.body?.subscription || null
+  const account = req.body?.account || null
 
   if (!event) {
     return res.status(400).json({ error: 'Evento Asaas ausente.' })
@@ -92,6 +93,94 @@ export default async function handler(req, res) {
   })
 
   try {
+    // 0A. Atualização de aprovação de subconta Asaas do Site Próprio
+    if (String(event).startsWith('ACCOUNT_STATUS_') && account?.id) {
+      const novoStatus = String(event).includes('APPROVED')
+        ? 'aprovada'
+        : String(event).includes('REJECTED')
+          ? 'rejeitada'
+          : 'em_analise'
+
+      await supabaseAdmin
+        .from('site_asaas_contas')
+        .update({
+          status_aprovacao: novoStatus,
+          detalhes_status: account,
+          atualizado_em: new Date().toISOString(),
+        })
+        .eq('asaas_account_id', account.id)
+
+      return res.status(200).json({ received: true, site_subconta_status: novoStatus })
+    }
+
+    // 0B. Pagamentos de pedidos do Site Próprio (SITE|<pedidoId>|<lojaId> ou asaas_payment_id)
+    const extRef = String(payment?.externalReference || '').trim()
+    let sitePedido = null
+    if (extRef.startsWith('SITE|')) {
+      const pedidoIdFromRef = extRef.split('|')[1]?.trim()
+      if (pedidoIdFromRef) {
+        const { data } = await supabaseAdmin
+          .from('site_pedidos')
+          .select('*')
+          .eq('id', pedidoIdFromRef)
+          .maybeSingle()
+        sitePedido = data || null
+      }
+    }
+    if (!sitePedido && payment?.id) {
+      const { data } = await supabaseAdmin
+        .from('site_pedidos')
+        .select('*')
+        .eq('asaas_payment_id', payment.id)
+        .maybeSingle()
+      sitePedido = data || null
+    }
+
+    if (sitePedido) {
+      if (PAID_EVENTS.has(event)) {
+        const { data: confirmData, error: errConf } = await supabaseAdmin.rpc('confirmar_pedido_site_venda', {
+          p_pedido_id: sitePedido.id,
+        })
+        if (errConf) throw errConf
+
+        if (!confirmData?.already_confirmed) {
+          try {
+            await sendModularNotification({
+              supabaseAdmin,
+              env,
+              lojaId: sitePedido.loja_id,
+              modulo: 'site_proprio',
+              onlyOwner: false,
+              categoria: 'venda',
+              tone: 'venda',
+              subtitulo: 'Venda confirmada no site',
+              titulo: `Pedido ${sitePedido.codigo_pedido} pago!`,
+              mensagem: `${sitePedido.cliente_nome} — R$ ${Number(sitePedido.total || 0).toFixed(2).replace('.', ',')}.`,
+              url: '/meu-site?aba=pedidos',
+            })
+          } catch {
+            // notificação não bloqueante
+          }
+        }
+        return res.status(200).json({ received: true, site_pedido_confirmado: sitePedido.id })
+      }
+
+      if (
+        event === 'PAYMENT_OVERDUE'
+        || event === 'PAYMENT_DELETED'
+        || event === 'PAYMENT_REFUNDED'
+      ) {
+        const { error: errLib } = await supabaseAdmin.rpc('liberar_estoque_pedido_site', {
+          p_pedido_id: sitePedido.id,
+          p_novo_status_pagamento: event === 'PAYMENT_REFUNDED' ? 'estornado' : 'cancelado',
+          p_novo_status_pedido: 'cancelado',
+        })
+        if (errLib) throw errLib
+        return res.status(200).json({ received: true, site_pedido_liberado: sitePedido.id })
+      }
+
+      return res.status(200).json({ received: true, site_pedido_evento_ignorado: event })
+    }
     const subscriptionId = payment?.subscription || subscription?.id || null
     const customerId = payment?.customer || subscription?.customer || null
     const refData = parseExternalReference(payment?.externalReference || subscription?.externalReference)

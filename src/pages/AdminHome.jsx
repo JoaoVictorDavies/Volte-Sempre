@@ -1,5 +1,9 @@
-import { Link } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { ExternalLink, Globe, Loader2 } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
+import { supabase } from '../services/supabase'
+import { authorizedFetch } from '../services/apiAuth'
 import { hasPermission } from '../constants/permissions'
 import BrandWordmark, { VolteText } from '../components/BrandWordmark'
 import { BentoAvatar, BentoBadge } from '../components/BentoIdentity'
@@ -85,6 +89,7 @@ function formatMinutesRemaining(totalMinutes) {
 }
 
 export default function AdminHome() {
+  const navigate = useNavigate()
   const { profile, subscriptionStatus } = useAuth()
   const isOwner = profile?.role === 'dono'
 
@@ -97,6 +102,59 @@ export default function AdminHome() {
   const podeEquipe = hasPermission(profile, 'equipe')
   const podePdv = hasPermission(profile, 'pdv')
   const podeFiado = hasPermission(profile, 'fiado')
+  const podeSiteProprio = hasPermission(profile, 'site_proprio')
+
+  const [siteInfo, setSiteInfo] = useState(null)
+  const [carregandoSite, setCarregandoSite] = useState(false)
+  const [criandoSite, setCriandoSite] = useState(false)
+  const [erroSite, setErroSite] = useState('')
+
+  useEffect(() => {
+    if (!profile?.loja_id || !podeSiteProprio) return undefined
+    let active = true
+    void Promise.resolve().then(async () => {
+      if (!active) return
+      setCarregandoSite(true)
+      try {
+        const { data } = await supabase
+          .from('site_lojas')
+          .select('id, slug, publicado')
+          .eq('loja_id', profile.loja_id)
+          .maybeSingle()
+        if (active) setSiteInfo(data || null)
+      } catch {
+        // tabela pode ainda não estar criada antes do SQL no Supabase
+      } finally {
+        if (active) setCarregandoSite(false)
+      }
+    })
+    return () => { active = false }
+  }, [podeSiteProprio, profile?.loja_id])
+
+  const handleCriarSite = async () => {
+    if (criandoSite) return
+    setErroSite('')
+    setCriandoSite(true)
+    try {
+      const response = await authorizedFetch('/api/site-gerenciar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'criar_site' }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(data?.error || 'Não foi possível criar o site da loja agora.')
+      }
+      if (data?.site) {
+        setSiteInfo(data.site)
+      }
+      navigate('/meu-site')
+    } catch (error) {
+      setErroSite(error?.message || 'Não foi possível criar o site agora.')
+    } finally {
+      setCriandoSite(false)
+    }
+  }
 
   const mostrarControleGeral = podeFinanceiro || podeEstoque || podeValidades
   const mostrarCadastroProdutos = podeAgenteIA || podeCadastroProduto || podeOrganizacaoCatalogo
@@ -193,6 +251,87 @@ export default function AdminHome() {
               Migrar para Escala
             </Link>
           </div>
+        )}
+
+        {/* ── Site Próprio da Loja (Chamada única ou Botão Dedicado) ── */}
+        {podeSiteProprio && !carregandoSite && (
+          <section className="mb-10">
+            {siteInfo ? (
+              <Link
+                to="/meu-site"
+                className="group flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-3xl bg-white border border-black/[0.06] p-6 sm:p-7 transition-all duration-300 hover:shadow-xl hover:scale-[1.01]"
+                style={{ boxShadow: '0 2px 20px rgba(0,0,0,0.06)' }}
+              >
+                <div className="flex items-center gap-4 min-w-0">
+                  <div className="w-12 h-12 rounded-2xl bg-[#1D1D1F] text-[#FFD60A] flex items-center justify-center shrink-0">
+                    <Globe size={22} strokeWidth={1.8} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-lg font-semibold text-[#1D1D1F] tracking-tight">
+                        Gerenciar meu site
+                      </h2>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                          siteInfo.publicado
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : 'bg-gray-100 text-[#6E6E73]'
+                        }`}
+                      >
+                        {siteInfo.publicado ? 'Publicado' : 'Pausado'}
+                      </span>
+                    </div>
+                    <p className="text-xs sm:text-sm text-[#86868B] mt-0.5 truncate">
+                      /loja/{siteInfo.slug}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="inline-flex items-center gap-2 rounded-2xl bg-[#1D1D1F] px-5 py-3 text-xs font-bold text-[#FFD60A] group-hover:bg-black transition-colors shrink-0 self-start sm:self-center">
+                  <span>Abrir painel do site</span>
+                  <ExternalLink size={14} />
+                </div>
+              </Link>
+            ) : (
+              <div
+                className="rounded-3xl bg-white border border-black/[0.06] p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-5"
+                style={{ boxShadow: '0 2px 20px rgba(0,0,0,0.06)' }}
+              >
+                <div className="flex items-start gap-4 max-w-xl">
+                  <div className="w-12 h-12 rounded-2xl bg-[#FFFDF2] border border-[#F4D03F] text-[#9B7413] flex items-center justify-center shrink-0">
+                    <Globe size={22} strokeWidth={1.8} />
+                  </div>
+                  <div>
+                    <div className="inline-flex items-center gap-1.5 rounded-full bg-[#FFD60A] px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-[#17140A] mb-2">
+                      Novo • Piloto v1
+                    </div>
+                    <h2
+                      className="text-xl font-bold text-[#1D1D1F] leading-snug"
+                      style={{ letterSpacing: '-0.015em' }}
+                    >
+                      Expanda vendas locais com um site
+                    </h2>
+                    <p className="text-sm text-[#6E6E73] mt-1.5 leading-relaxed">
+                      Coloque a vitrine exclusiva da sua loja no ar em segundos usando seu catálogo, preços, fotos e estoque reais do Volte!Sempre.
+                    </p>
+                    {erroSite && (
+                      <p className="mt-2 text-xs font-semibold text-rose-600">{erroSite}</p>
+                    )}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={criandoSite}
+                  onClick={() => void handleCriarSite()}
+                  className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#1D1D1F] hover:bg-black px-6 py-3.5 text-sm font-bold text-[#FFD60A] transition-colors shrink-0 disabled:opacity-60 cursor-pointer"
+                >
+                  {criandoSite ? <Loader2 size={16} className="animate-spin" /> : <Globe size={16} />}
+                  <span>{criandoSite ? 'Criando site...' : 'Criar meu site'}</span>
+                </button>
+              </div>
+            )}
+          </section>
         )}
 
         {/* ── Seção: Financeiro e Controle ── */}

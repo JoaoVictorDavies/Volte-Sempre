@@ -53,6 +53,12 @@ export const PERMISSION_MODULES = [
     description: 'Visualizar equipe e gerar/revogar convites de funcionários.',
     group: 'gestao',
   },
+  {
+    key: 'site_proprio',
+    label: 'Site Próprio da Loja',
+    description: 'Criar e gerenciar o site próprio, catálogo online, promoções VIPs, entrega e pedidos.',
+    group: 'gestao',
+  },
 ]
 
 export const DEFAULT_EMPLOYEE_PERMISSIONS = {

@@ -39,6 +39,8 @@ import CaixaHome from './pages/CaixaHome'
 import Pdv from './pages/Pdv'
 import Fiado from './pages/Fiado'
 import Planos from './pages/Planos'
+import GerenciarSite from './pages/GerenciarSite'
+import LojaPublica from './pages/LojaPublica'
 import InstalacaoBanner from './components/InstalacaoBanner'
 import AppUpdateBanner from './components/AppUpdateBanner'
 
@@ -88,6 +90,7 @@ function AppRoutes() {
         <Route path="/acesso" element={<AcessoFuncionario />} />
         <Route path="/onboarding" element={<Onboarding />} />
         <Route path="/politicas" element={<Politicas />} />
+        <Route path="/loja/:slug" element={<LojaPublica />} />
 
         <Route element={<RequireAuth allowRepDemoBootstrap />}>
           <Route path="/apresentacao" element={<ApresentacaoPreparo />} />
@@ -137,6 +140,9 @@ function AppRoutes() {
               </Route>
               <Route element={<RequirePermission module="fiado" />}>
                 <Route path="/fiado" element={<Fiado />} />
+              </Route>
+              <Route element={<RequirePermission module="site_proprio" />}>
+                <Route path="/meu-site" element={<GerenciarSite />} />
               </Route>
             </Route>
           </Route>
