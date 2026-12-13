@@ -1,5 +1,5 @@
-import { createClient } from '@supabase/supabase-js'
 import { GoogleGenerativeAI } from '@google/generative-ai'
+import { authenticateSupabaseRequest } from '../lib/supabaseServerAuth.js'
 import { sendModularNotification } from '../lib/onesignalServer.js'
 
 const WEEKDAYS_PT = [
@@ -375,35 +375,23 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Método não permitido.' })
   }
 
-  const authorization = req.headers.authorization
-  const token = authorization?.match(/^Bearer\s+(.+)$/i)?.[1]
-  if (!token) {
-    return res.status(401).json({ error: 'Autenticação obrigatória.' })
-  }
-
   const env = globalThis.process?.env || {}
-  const supabaseUrl = env.VITE_SUPABASE_URL
-  const supabaseAnonKey = env.VITE_SUPABASE_ANON_KEY
   const geminiApiKey = env.GEMINI_API_KEY || env.VITE_GEMINI_API_KEY
   const geminiModel = env.GEMINI_MODEL || 'gemini-3.5-flash'
 
-  if (!supabaseUrl || !supabaseAnonKey) {
-    return res.status(500).json({ error: 'Configuração do Supabase incompleta no servidor.' })
+  const auth = await authenticateSupabaseRequest(req, { env, routeName: 'bento-financeiro' })
+  if (!auth.ok) {
+    return res.status(auth.status).json({ error: auth.error, code: auth.code })
   }
+
   if (!geminiApiKey) {
     return res.status(500).json({ error: 'Chave GEMINI_API_KEY não configurada na Vercel.' })
   }
 
-  const supabase = createClient(supabaseUrl, supabaseAnonKey, {
-    global: { headers: { Authorization: `Bearer ${token}` } },
-    auth: { persistSession: false, autoRefreshToken: false },
-  })
+  const supabase = auth.supabaseUser
+  const authData = { user: auth.user }
 
   try {
-    const { data: authData, error: authError } = await supabase.auth.getUser(token)
-    if (authError || !authData?.user) {
-      return res.status(401).json({ error: 'Sessão inválida ou expirada.' })
-    }
 
     let profileResult = await supabase
       .from('usuarios')
@@ -571,14 +559,10 @@ export default async function handler(req, res) {
       console.warn('Falha ao registrar tokens do Bento Financeiro:', usageErr)
     }
 
-    const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY
-    if (serviceRoleKey) {
+    if (auth.supabaseAdmin) {
       try {
-        const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
-          auth: { persistSession: false, autoRefreshToken: false },
-        })
         await sendModularNotification({
-          supabaseAdmin,
+          supabaseAdmin: auth.supabaseAdmin,
           env,
           lojaId: profile.loja_id,
           modulo: 'financeiro',

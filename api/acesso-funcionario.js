@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import { createClient } from '@supabase/supabase-js'
+import { authenticateSupabaseRequest, getSupabaseServerConfig } from '../lib/supabaseServerAuth.js'
 import { sendModularNotification } from '../lib/onesignalServer.js'
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -49,34 +50,23 @@ function isMissingInviteColumnError(error) {
     || msg.includes('usuario_alvo_id')
 }
 
-async function authenticateCaller({ req, supabaseUrl, supabaseAnonKey }) {
-  const authorization = req.headers.authorization
-  const token = authorization?.match(/^Bearer\s+(.+)$/i)?.[1]
-  if (!token) {
-    return { status: 401, error: 'Autenticação obrigatória.' }
+async function authenticateCaller({ req, env }) {
+  const auth = await authenticateSupabaseRequest(req, { env, routeName: 'acesso-funcionario' })
+  if (!auth.ok) {
+    return { status: auth.status, error: auth.error, code: auth.code }
   }
 
-  const supabaseUser = createClient(supabaseUrl, supabaseAnonKey, {
-    global: { headers: { Authorization: `Bearer ${token}` } },
-    auth: { persistSession: false, autoRefreshToken: false },
-  })
-
-  const { data: authData, error: authError } = await supabaseUser.auth.getUser(token)
-  if (authError || !authData?.user) {
-    return { status: 401, error: 'Sessão inválida ou expirada.' }
-  }
-
-  let profileRes = await supabaseUser
+  let profileRes = await auth.supabaseUser
     .from('usuarios')
     .select('id, loja_id, nome, email, role, ativo, permissoes')
-    .eq('id', authData.user.id)
+    .eq('id', auth.user.id)
     .maybeSingle()
 
   if (profileRes.error && profileRes.error.code === '42703') {
-    profileRes = await supabaseUser
+    profileRes = await auth.supabaseUser
       .from('usuarios')
       .select('id, loja_id, nome, email, role, ativo')
-      .eq('id', authData.user.id)
+      .eq('id', auth.user.id)
       .maybeSingle()
   }
 
@@ -123,9 +113,7 @@ export default async function handler(req, res) {
   }
 
   const env = globalThis.process?.env || {}
-  const supabaseUrl = env.VITE_SUPABASE_URL
-  const supabaseAnonKey = env.VITE_SUPABASE_ANON_KEY
-  const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY
+  const { supabaseUrl, supabaseAnonKey, supabaseServiceKey: serviceRoleKey } = getSupabaseServerConfig(env)
 
   if (!supabaseUrl || !supabaseAnonKey || !serviceRoleKey) {
     return res.status(500).json({
@@ -142,7 +130,7 @@ export default async function handler(req, res) {
   try {
     // 1. CRIAR CONVITE PARA NOVO FUNCIONÁRIO (NOME + PERMISSÕES)
     if (action === 'create_invite') {
-      const caller = await authenticateCaller({ req, supabaseUrl, supabaseAnonKey })
+      const caller = await authenticateCaller({ req, env })
       if (caller.status !== 200) {
         return res.status(caller.status).json({ error: caller.error })
       }
@@ -190,7 +178,7 @@ export default async function handler(req, res) {
 
     // 2. GERAR NOVO ACESSO / ROTACIONAR CREDENCIAIS DE FUNCIONÁRIO EXISTENTE (EXCLUSIVO DO DONO)
     if (action === 'reissue_access') {
-      const caller = await authenticateCaller({ req, supabaseUrl, supabaseAnonKey })
+      const caller = await authenticateCaller({ req, env })
       if (caller.status !== 200) {
         return res.status(caller.status).json({ error: caller.error })
       }

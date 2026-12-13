@@ -4,7 +4,7 @@ import {
   AlertTriangle, ArrowLeft, Check, CheckCircle2, Copy, CreditCard, ExternalLink,
   FileText, Loader2, Lock, QrCode, RefreshCw, ShieldCheck, Sparkles, TrendingUp,
 } from 'lucide-react'
-import { supabase } from '../services/supabase'
+import { authorizedFetch } from '../services/apiAuth'
 import { useAuth } from '../context/useAuth'
 import { PLANS, RECURRING_METHODS, SERVICE_POLICIES } from '../constants/plans'
 import { dispararAlertaDiarioUnico } from '../services/notificacoes'
@@ -79,12 +79,8 @@ function formatarDataBr(isoString) {
 }
 
 async function fetchAssinaturaPayload() {
-  const { data: { session } } = await supabase.auth.getSession()
-  if (!session?.access_token) throw new Error('Sessão expirada.')
-
-  const response = await fetch('/api/asaas-assinatura?sync=1', {
+  const response = await authorizedFetch('/api/asaas-assinatura?sync=1', {
     method: 'GET',
-    headers: { Authorization: `Bearer ${session.access_token}` },
   })
   const data = await response.json().catch(() => ({}))
   if (!response.ok) throw new Error(data?.error || 'Erro ao carregar assinatura.')
@@ -92,14 +88,10 @@ async function fetchAssinaturaPayload() {
 }
 
 async function postSyncAssinatura() {
-  const { data: { session } } = await supabase.auth.getSession()
-  if (!session?.access_token) throw new Error('Sessão expirada.')
-
-  const response = await fetch('/api/asaas-assinatura', {
+  const response = await authorizedFetch('/api/asaas-assinatura', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${session.access_token}`,
     },
     body: JSON.stringify({ action: 'sync' }),
   })
@@ -502,14 +494,10 @@ export default function Planos() {
     submittingRef.current = true
     setProcessando(true)
     try {
-      const { data: { session } } = await supabase.auth.getSession()
-      if (!session?.access_token) throw new Error('Sessão expirada.')
-
-      const response = await fetch('/api/asaas-assinatura', {
+      const response = await authorizedFetch('/api/asaas-assinatura', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.access_token}`,
         },
         body: JSON.stringify({
           plano_codigo: planoSelecionado,

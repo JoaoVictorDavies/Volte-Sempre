@@ -6,6 +6,7 @@ import {
 } from 'lucide-react'
 import QrCodeBox from '../components/QrCodeBox'
 import { supabase } from '../services/supabase'
+import { authorizedFetch } from '../services/apiAuth'
 import { useAuth } from '../context/useAuth'
 import {
   ALL_DELEGABLE_PERMISSIONS,
@@ -154,14 +155,10 @@ export default function Equipe() {
     setErro('')
     setCriandoConvite(true)
     try {
-      const { data: { session } } = await supabase.auth.getSession()
-      if (!session?.access_token) throw new Error('Sessão expirada.')
-
-      const response = await fetch('/api/acesso-funcionario', {
+      const response = await authorizedFetch('/api/acesso-funcionario', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.access_token}`,
         },
         body: JSON.stringify({
           action: 'create_invite',
@@ -195,14 +192,10 @@ export default function Equipe() {
     setErro('')
     setReemitindoId(membro.id)
     try {
-      const { data: { session } } = await supabase.auth.getSession()
-      if (!session?.access_token) throw new Error('Sessão expirada.')
-
-      const response = await fetch('/api/acesso-funcionario', {
+      const response = await authorizedFetch('/api/acesso-funcionario', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.access_token}`,
         },
         body: JSON.stringify({
           action: 'reissue_access',

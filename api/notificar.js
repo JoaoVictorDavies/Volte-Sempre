@@ -1,4 +1,4 @@
-import { createClient } from '@supabase/supabase-js'
+import { authenticateSupabaseRequest } from '../lib/supabaseServerAuth.js'
 import { sendModularNotification } from '../lib/onesignalServer.js'
 
 export default async function handler(req, res) {
@@ -6,35 +6,16 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Método não permitido.' })
   }
 
-  const authorization = req.headers.authorization
-  const token = authorization?.match(/^Bearer\s+(.+)$/i)?.[1]
-  if (!token) return res.status(401).json({ error: 'Autenticação obrigatória.' })
-
   const env = globalThis.process?.env || {}
-  const supabaseUrl = env.VITE_SUPABASE_URL
-  const supabaseAnonKey = env.VITE_SUPABASE_ANON_KEY
-  const supabaseServiceKey = env.SUPABASE_SERVICE_ROLE_KEY
-
-  if (!supabaseUrl || !supabaseAnonKey) {
-    return res.status(500).json({ error: 'Configuração do Supabase incompleta no servidor.' })
+  const auth = await authenticateSupabaseRequest(req, { env, routeName: 'notificar' })
+  if (!auth.ok) {
+    return res.status(auth.status).json({ error: auth.error, code: auth.code })
   }
 
-  const supabaseUser = createClient(supabaseUrl, supabaseAnonKey, {
-    global: { headers: { Authorization: `Bearer ${token}` } },
-    auth: { persistSession: false, autoRefreshToken: false },
-  })
-
-  const supabaseAdmin = supabaseServiceKey
-    ? createClient(supabaseUrl, supabaseServiceKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    })
-    : supabaseUser
+  const supabaseAdmin = auth.supabaseAdmin || auth.supabaseUser
+  const authData = { user: auth.user }
 
   try {
-    const { data: authData, error: authError } = await supabaseUser.auth.getUser(token)
-    if (authError || !authData?.user) {
-      return res.status(401).json({ error: 'Sessão inválida ou expirada.' })
-    }
 
     let profileResult = await supabaseAdmin
       .from('usuarios')

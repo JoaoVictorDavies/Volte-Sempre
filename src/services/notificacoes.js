@@ -1,4 +1,4 @@
-import { supabase } from './supabase'
+import { authorizedFetch } from './apiAuth'
 
 export async function dispararNotificacao({
   modulo,
@@ -14,17 +14,11 @@ export async function dispararNotificacao({
   subtitulo = null,
 }) {
   try {
-    const {
-      data: { session },
-    } = await supabase.auth.getSession()
-    const token = session?.access_token
-    if (!token) return null
-
-    const resp = await fetch('/api/notificar', {
+    const resp = await authorizedFetch('/api/notificar', {
       method: 'POST',
+      clearSessionOnFatal401: false,
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({
         action: 'enviar',
@@ -50,19 +44,10 @@ export async function dispararNotificacao({
 }
 
 export async function testarNotificacaoAparelho() {
-  const {
-    data: { session },
-  } = await supabase.auth.getSession()
-  const token = session?.access_token
-  if (!token) {
-    throw new Error('Sessão expirada. Faça login novamente.')
-  }
-
-  const resp = await fetch('/api/notificar', {
+  const resp = await authorizedFetch('/api/notificar', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({ action: 'testar' }),
   })

@@ -19,6 +19,7 @@ import {
 import { supabase } from '../services/supabase'
 import { useAuth } from '../context/useAuth'
 import { dispararNotificacao } from '../services/notificacoes'
+import { authorizedFetch } from '../services/apiAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
 import LeitorCamera from './LeitorCamera'
 import { BentoAvatar, BentoBadge } from './BentoIdentity'
@@ -226,17 +227,11 @@ export default function CadastroPorFoto({
       setAvisoIA('')
       setErroSalvar('')
 
-      const { data: { session } } = await supabase.auth.getSession()
-      if (!session?.access_token) {
-        throw new Error('Sessão expirada. Faça login novamente.')
-      }
-
       const imageBase64 = await fileToBase64(comprimida)
-      const response = await fetch('/api/analisar-produto', {
+      const response = await authorizedFetch('/api/analisar-produto', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.access_token}`,
         },
         body: JSON.stringify({
           imageBase64,

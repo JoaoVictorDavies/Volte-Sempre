@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ArrowUp, Loader2, ShieldCheck, X } from 'lucide-react'
-import { supabase } from '../services/supabase'
+import { authorizedFetch } from '../services/apiAuth'
 import { useAuth } from '../context/useAuth'
 import { BentoAvatar, BentoBadge } from './BentoIdentity'
 
@@ -58,16 +58,10 @@ export default function BentoFinanceiroDrawer({
     setEnviando(true)
 
     try {
-      const { data: { session } } = await supabase.auth.getSession()
-      if (!session?.access_token) {
-        throw new Error('Sessão expirada. Entre novamente para conversar com o Bento.')
-      }
-
-      const response = await fetch('/api/bento-financeiro', {
+      const response = await authorizedFetch('/api/bento-financeiro', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.access_token}`,
         },
         body: JSON.stringify({
           messages: proximas.map((m) => ({ role: m.role, text: m.text })),

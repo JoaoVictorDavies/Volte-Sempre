@@ -14,6 +14,7 @@ import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
 import { getDefaultHomeRoute } from '../constants/permissions'
 import { dispararNotificacao } from '../services/notificacoes'
+import { authorizedFetch } from '../services/apiAuth'
 
 const QUICK_PROMPTS = [
   'Cadastrar marca Volte Essências no setor Perfumaria',
@@ -98,21 +99,15 @@ export default function RegistroIA() {
     setEnviando(true)
 
     try {
-      const { data: { session } } = await supabase.auth.getSession()
-      if (!session?.access_token) {
-        throw new Error('Sessão expirada. Entre novamente para conversar com o agente.')
-      }
-
       const historyPayload = proximasMensagens.map((msg) => ({
         role: msg.role,
         text: msg.text,
       }))
 
-      const response = await fetch('/api/agente-volte', {
+      const response = await authorizedFetch('/api/agente-volte', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.access_token}`,
         },
         body: JSON.stringify({ messages: historyPayload }),
       })

@@ -1,5 +1,6 @@
 import OneSignal from 'react-onesignal'
 import { supabase } from './supabase'
+import { authorizedFetch } from './apiAuth'
 import { triggerSensoryFeedback } from '../utils/notificationFeedback'
 
 export const VOLTE_NOTIF_TOAST_EVENT = 'volte:notif-toast'
@@ -78,23 +79,24 @@ function getActiveModulesCsv(profile) {
 
 async function registrarDispositivoNoBackend(subscriptionId) {
   if (!subscriptionId) return false
-  const { data: { session } } = await supabase.auth.getSession()
-  if (!session?.access_token) return false
-
-  const response = await fetch('/api/notificar', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      Authorization: `Bearer ${session.access_token}`,
-    },
-    body: JSON.stringify({
-      action: 'registrar_dispositivo',
-      subscription_id: subscriptionId,
-      dispositivo_nome: getDeviceLabel(),
-    }),
-  })
-  return response.ok
+  try {
+    const response = await authorizedFetch('/api/notificar', {
+      method: 'POST',
+      clearSessionOnFatal401: false,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        action: 'registrar_dispositivo',
+        subscription_id: subscriptionId,
+        dispositivo_nome: getDeviceLabel(),
+      }),
+    })
+    return response.ok
+  } catch {
+    return false
+  }
 }
 
 export async function ensureOneSignalInitialized() {

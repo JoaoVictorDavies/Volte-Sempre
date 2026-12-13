@@ -148,8 +148,35 @@ export function AuthProvider({ children }) {
           setProfileError(error)
           return
         }
-        setSession(data.session)
-        await loadProfile(data.session?.user ?? null)
+
+        let activeSession = data.session || null
+        if (activeSession?.access_token) {
+          const { error: userCheckError } = await supabase.auth.getUser()
+          if (!active || authRequestId.current !== initialRequestId) return
+
+          if (userCheckError) {
+            const msg = String(userCheckError.message || '').toLowerCase()
+            const isDeadSession =
+              userCheckError.status === 401
+              || userCheckError.status === 403
+              || userCheckError.name === 'AuthSessionMissingError'
+              || /session_not_found|jwt|expired|invalid/i.test(msg)
+
+            if (isDeadSession) {
+              const { data: refreshed, error: refreshError } = await supabase.auth.refreshSession()
+              if (!active || authRequestId.current !== initialRequestId) return
+              if (!refreshError && refreshed?.session?.access_token) {
+                activeSession = refreshed.session
+              } else {
+                await supabase.auth.signOut({ scope: 'local' }).catch(() => {})
+                activeSession = null
+              }
+            }
+          }
+        }
+
+        setSession(activeSession)
+        await loadProfile(activeSession?.user ?? null)
       })
       .catch((error) => {
         if (active && authRequestId.current === initialRequestId) {
