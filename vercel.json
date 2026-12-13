@@ -1,7 +1,7 @@
 {
   "rewrites": [
     {
-      "source": "/((?!api/|assets/|icons/|OneSignalSDK|manifest\\.json|favicon\\.svg|icons\\.svg).*)",
+      "source": "/((?!api/|assets/|icons/|demo-products/|OneSignalSDK|manifest\\.json|favicon\\.svg|icons\\.svg).*)",
       "destination": "/index.html"
     }
   ],
@@ -25,6 +25,15 @@
       ]
     },
     {
+      "source": "/demo-products/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    },
+    {
       "source": "/OneSignalSDKWorker.js",
       "headers": [
         {
@@ -38,7 +47,7 @@
       ]
     },
     {
-      "source": "/((?!assets/|icons/|api/|OneSignalSDK|favicon\\.svg|icons\\.svg).*)",
+      "source": "/((?!assets/|icons/|demo-products/|api/|OneSignalSDK|favicon\\.svg|icons\\.svg).*)",
       "headers": [
         {
           "key": "Cache-Control",

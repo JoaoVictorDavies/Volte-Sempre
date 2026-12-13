@@ -1,5 +1,140 @@
+import { Buffer } from 'node:buffer'
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
 import { authenticateSupabaseRequest } from '../lib/supabaseServerAuth.js'
-import { getDemoSegmentById, isVolteRepEmail } from '../lib/demoSeedData.js'
+import { ALL_DEMO_PRODUCT_IMAGES, getDemoSegmentById, isVolteRepEmail } from '../lib/demoSeedData.js'
+
+const DEMO_BUCKET_NAME = 'produtos'
+const DEMO_STORAGE_PREFIX = 'demo-sandbox'
+
+function resolvePublicOrigin(req) {
+  const host = String(req?.headers?.['x-forwarded-host'] || req?.headers?.host || '').trim()
+  if (host) {
+    const proto = String(req?.headers?.['x-forwarded-proto'] || (host.includes('localhost') ? 'http' : 'https')).split(',')[0].trim()
+    return `${proto}://${host}`
+  }
+  const vercelUrl = String(globalThis.process?.env?.VERCEL_URL || '').trim()
+  return vercelUrl ? `https://${vercelUrl}` : ''
+}
+
+async function readDemoImageBuffer(imagemSlug, publicOrigin) {
+  const cwd = globalThis.process?.cwd?.() || '.'
+  const localPath = path.join(cwd, 'public', 'demo-products', imagemSlug)
+  try {
+    return await readFile(localPath)
+  } catch {
+    if (!publicOrigin) return null
+    try {
+      const resp = await fetch(`${publicOrigin}/demo-products/${imagemSlug}`)
+      if (!resp.ok) return null
+      const arrayBuf = await resp.arrayBuffer()
+      return Buffer.from(arrayBuf)
+    } catch {
+      return null
+    }
+  }
+}
+
+async function ensureDemoImagesRegisteredInSupabase({ supabaseAdmin, publicOrigin }) {
+  const imageUrlBySlug = new Map()
+  const uniqueSlugs = Array.from(new Set(ALL_DEMO_PRODUCT_IMAGES.map((item) => item.imagemSlug).filter(Boolean)))
+
+  try {
+    const { data: bucketData } = await supabaseAdmin.storage.getBucket(DEMO_BUCKET_NAME)
+    if (!bucketData) {
+      await supabaseAdmin.storage.createBucket(DEMO_BUCKET_NAME, {
+        public: true,
+        allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp'],
+      })
+    }
+
+    const { data: existingObjects } = await supabaseAdmin.storage
+      .from(DEMO_BUCKET_NAME)
+      .list(DEMO_STORAGE_PREFIX, { limit: 100 })
+
+    const existingNames = new Set((existingObjects || []).map((obj) => obj.name))
+
+    for (const slug of uniqueSlugs) {
+      const storagePath = `${DEMO_STORAGE_PREFIX}/${slug}`
+      if (!existingNames.has(slug)) {
+        const buffer = await readDemoImageBuffer(slug, publicOrigin)
+        if (buffer) {
+          const { error: uploadErr } = await supabaseAdmin.storage
+            .from(DEMO_BUCKET_NAME)
+            .upload(storagePath, buffer, {
+              contentType: 'image/jpeg',
+              cacheControl: '31536000',
+              upsert: true,
+            })
+          if (uploadErr) {
+            console.warn(`Aviso ao registrar imagem demo ${slug} no Storage:`, uploadErr.message)
+          } else {
+            existingNames.add(slug)
+          }
+        }
+      }
+
+      if (existingNames.has(slug)) {
+        const { data: pub } = supabaseAdmin.storage.from(DEMO_BUCKET_NAME).getPublicUrl(storagePath)
+        if (pub?.publicUrl) {
+          imageUrlBySlug.set(slug, pub.publicUrl)
+          continue
+        }
+      }
+
+      imageUrlBySlug.set(slug, `/demo-products/${slug}`)
+    }
+  } catch (err) {
+    console.warn('Aviso ao sincronizar imagens demo no Supabase Storage:', err?.message || err)
+    for (const slug of uniqueSlugs) {
+      if (!imageUrlBySlug.has(slug)) {
+        imageUrlBySlug.set(slug, `/demo-products/${slug}`)
+      }
+    }
+  }
+
+  return imageUrlBySlug
+}
+
+async function syncExistingDemoStoresImages({ supabaseAdmin, imageUrlBySlug }) {
+  const slugByBarcode = new Map(
+    ALL_DEMO_PRODUCT_IMAGES.map((item) => [String(item.codigo_barras || '').trim(), item.imagemSlug])
+  )
+
+  try {
+    const { data: demoLojas, error: errDemoLojas } = await supabaseAdmin
+      .from('lojas')
+      .select('id')
+      .eq('is_demo', true)
+
+    if (errDemoLojas || !Array.isArray(demoLojas) || demoLojas.length === 0) return
+
+    const demoLojaIds = demoLojas.map((l) => l.id).filter(Boolean)
+    const { data: demoProdutos, error: errDemoProds } = await supabaseAdmin
+      .from('produtos')
+      .select('id, codigo_barras, imagem_url')
+      .in('loja_id', demoLojaIds)
+
+    if (errDemoProds || !Array.isArray(demoProdutos)) return
+
+    for (const prod of demoProdutos) {
+      const slug = slugByBarcode.get(String(prod.codigo_barras || '').trim())
+      if (!slug) continue
+      const targetUrl = imageUrlBySlug.get(slug) || `/demo-products/${slug}`
+      if (!targetUrl) continue
+      if (prod.imagem_url === targetUrl) continue
+      // Atualiza produtos demo sem imagem ou apontando para caminho antigo/local
+      if (!prod.imagem_url || String(prod.imagem_url).startsWith('/demo-products/') || String(prod.imagem_url).includes(`/${DEMO_STORAGE_PREFIX}/`)) {
+        await supabaseAdmin
+          .from('produtos')
+          .update({ imagem_url: targetUrl, atualizado_em: new Date().toISOString() })
+          .eq('id', prod.id)
+      }
+    }
+  } catch (err) {
+    console.warn('Aviso ao vincular imagens em ambientes demo existentes:', err?.message || err)
+  }
+}
 
 function isMissingColumnError(error) {
   if (!error) return false
@@ -56,7 +191,7 @@ async function clearSandboxStoreData(supabaseAdmin, lojaId, userId) {
   }
 }
 
-async function seedSegmentData({ supabaseAdmin, lojaId, userId, repName, segment }) {
+async function seedSegmentData({ supabaseAdmin, lojaId, userId, repName, segment, imageUrlBySlug }) {
   const now = new Date()
   const openSessionTime = new Date(now.getTime() - 2 * 3600000).toISOString()
   const closedSessionOpen = isoTimestampDaysAgo(6, 11)
@@ -92,6 +227,9 @@ async function seedSegmentData({ supabaseAdmin, lojaId, userId, repName, segment
   // 3. Produtos
   const produtosPayload = segment.produtos.map((p) => {
     const marcaDef = segment.marcas[p.marcaIndex] || segment.marcas[0]
+    const resolvedImageUrl = p.imagemSlug
+      ? (imageUrlBySlug?.get(p.imagemSlug) || `/demo-products/${p.imagemSlug}`)
+      : null
     return {
       loja_id: lojaId,
       nome: p.nome,
@@ -101,6 +239,7 @@ async function seedSegmentData({ supabaseAdmin, lojaId, userId, repName, segment
       preco_custo: p.preco_custo,
       preco_venda: p.preco_venda,
       estoque: p.quantidade,
+      imagem_url: resolvedImageUrl,
       ativo: true,
     }
   })
@@ -430,6 +569,12 @@ export default async function handler(req, res) {
         atualizado_em: nowIso,
       }, { onConflict: 'loja_id' })
 
+    const publicOrigin = resolvePublicOrigin(req)
+    const imageUrlBySlug = await ensureDemoImagesRegisteredInSupabase({
+      supabaseAdmin,
+      publicOrigin,
+    })
+
     let sessaoAberta = null
     let counts = null
 
@@ -441,6 +586,7 @@ export default async function handler(req, res) {
         userId: auth.user.id,
         repName,
         segment,
+        imageUrlBySlug,
       })
       sessaoAberta = seeded.sessaoAberta
       counts = seeded.counts
@@ -457,6 +603,8 @@ export default async function handler(req, res) {
       sessaoAberta = openSession || null
     }
 
+    await syncExistingDemoStoresImages({ supabaseAdmin, imageUrlBySlug })
+
     return res.status(200).json({
       ok: true,
       loja_id: lojaId,
@@ -464,6 +612,7 @@ export default async function handler(req, res) {
       segment_id: segment.id,
       sessao_aberta: sessaoAberta,
       counts,
+      imagens_vinculadas: imageUrlBySlug.size,
     })
   } catch (error) {
     console.error('Erro no demo-sandbox:', error)

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from './useAuth'
 import { DemoPresentationContext } from './useDemoPresentation'
 import { authorizedFetch } from '../services/apiAuth'
@@ -13,6 +13,7 @@ function loadSavedState() {
     return {
       presentationActive: false,
       currentStage: 1,
+      stage1SubStep: 1,
       freeExplore: false,
       selectedSegmentId: DEMO_SEGMENTS[0].id,
       minimized: false,
@@ -25,6 +26,7 @@ function loadSavedState() {
     return {
       presentationActive: Boolean(parsed.presentationActive),
       currentStage: Math.min(4, Math.max(1, Number(parsed.currentStage || 1))),
+      stage1SubStep: Number(parsed.stage1SubStep) === 2 ? 2 : 1,
       freeExplore: Boolean(parsed.freeExplore),
       selectedSegmentId: getDemoSegmentById(parsed.selectedSegmentId).id,
       minimized: Boolean(parsed.minimized),
@@ -33,6 +35,7 @@ function loadSavedState() {
     return {
       presentationActive: false,
       currentStage: 1,
+      stage1SubStep: 1,
       freeExplore: false,
       selectedSegmentId: DEMO_SEGMENTS[0].id,
       minimized: false,
@@ -51,6 +54,7 @@ function saveState(state) {
 
 export function DemoPresentationProvider({ children }) {
   const navigate = useNavigate()
+  const location = useLocation()
   const { user, session, isRepDemoAccount, retryProfile, signOut } = useAuth()
 
   const [state, setState] = useState(() => loadSavedState())
@@ -140,11 +144,12 @@ export function DemoPresentationProvider({ children }) {
       updateState({
         presentationActive: true,
         currentStage: 1,
+        stage1SubStep: 1,
         freeExplore: false,
         selectedSegmentId: seg.id,
         minimized: false,
       })
-      navigate('/admin-home')
+      navigate('/estoque')
     } catch (error) {
       setDemoError(error?.message || 'Erro ao iniciar apresentação.')
     } finally {
@@ -170,15 +175,75 @@ export function DemoPresentationProvider({ children }) {
     }
   }, [callDemoSandbox, state.selectedSegmentId, updateState])
 
-  const goToStage = useCallback((stageStep, explicitRoute = null) => {
+  const goToStage = useCallback((stageStep, explicitRoute = null, stage1SubStepOverride = null) => {
     const stage = DEMO_STAGES.find((s) => s.step === stageStep) || DEMO_STAGES[0]
+    if (stage.step === 1) {
+      const nextSubStep = stage1SubStepOverride === 2 ? 2 : 1
+      const fixedRoute = nextSubStep === 2 ? '/validades' : '/estoque'
+      updateState({
+        presentationActive: true,
+        currentStage: 1,
+        stage1SubStep: nextSubStep,
+        freeExplore: false,
+      })
+      navigate(fixedRoute)
+      return
+    }
     updateState({
       presentationActive: true,
       currentStage: stage.step,
+      stage1SubStep: 1,
       freeExplore: false,
     })
     navigate(explicitRoute || stage.route)
   }, [navigate, updateState])
+
+  const advancePresentationStep = useCallback(() => {
+    if (state.currentStage === 1) {
+      if (state.stage1SubStep === 1) {
+        goToStage(1, null, 2)
+        return
+      }
+      goToStage(2)
+      return
+    }
+    if (state.currentStage < 4) {
+      goToStage(state.currentStage + 1)
+    }
+  }, [goToStage, state.currentStage, state.stage1SubStep])
+
+  const previousPresentationStep = useCallback(() => {
+    if (state.currentStage === 1) {
+      if (state.stage1SubStep === 2) {
+        goToStage(1, null, 1)
+      }
+      return
+    }
+    if (state.currentStage === 2) {
+      goToStage(1, null, 2)
+      return
+    }
+    goToStage(Math.max(1, state.currentStage - 1))
+  }, [goToStage, state.currentStage, state.stage1SubStep])
+
+  // Ordem fixa no Passo 1: trava a navegação apenas em /estoque (1A) e /validades (1B)
+  useEffect(() => {
+    if (!isRepDemoAccount || !state.presentationActive || state.freeExplore) return
+    if (state.currentStage !== 1) return
+    if (location.pathname === '/apresentacao') return
+    const allowedRoute = state.stage1SubStep === 2 ? '/validades' : '/estoque'
+    if (location.pathname !== allowedRoute) {
+      navigate(allowedRoute, { replace: true })
+    }
+  }, [
+    isRepDemoAccount,
+    location.pathname,
+    navigate,
+    state.currentStage,
+    state.freeExplore,
+    state.presentationActive,
+    state.stage1SubStep,
+  ])
 
   const enableFreeExplore = useCallback((targetRoute = '/admin-home') => {
     updateState({
@@ -203,6 +268,7 @@ export function DemoPresentationProvider({ children }) {
     setState({
       presentationActive: false,
       currentStage: 1,
+      stage1SubStep: 1,
       freeExplore: false,
       selectedSegmentId: DEMO_SEGMENTS[0].id,
       minimized: false,
@@ -221,6 +287,7 @@ export function DemoPresentationProvider({ children }) {
         isRepDemoAccount,
         presentationActive: isRepDemoAccount && state.presentationActive,
         currentStage: state.currentStage,
+        stage1SubStep: state.stage1SubStep,
         freeExplore: state.freeExplore,
         selectedSegmentId: state.selectedSegmentId,
         selectedSegment: getDemoSegmentById(state.selectedSegmentId),
@@ -237,6 +304,8 @@ export function DemoPresentationProvider({ children }) {
         startPresentation,
         resetDemo,
         goToStage,
+        advancePresentationStep,
+        previousPresentationStep,
         enableFreeExplore,
         setSelectedSegmentId,
         setMinimized,

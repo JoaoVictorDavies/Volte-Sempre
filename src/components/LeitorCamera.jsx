@@ -2,24 +2,37 @@ import { useEffect, useState, useRef } from 'react'
 import { Html5Qrcode } from 'html5-qrcode'
 import { X, Camera, Zap, CheckCircle, ScanLine } from 'lucide-react'
 
-export default function LeitorCamera({ onSucesso, onFechar }) {
+export default function LeitorCamera({ onSucesso, onFechar, feedbackDurationMs = 450 }) {
   const [iniciando, setIniciando] = useState(true)
   const [erro, setErro] = useState(null)
-  
+
   // Estados para o feedback visual de captura automática
   const [status, setStatus] = useState('lendo') // 'lendo' | 'lido'
   const [codigoCapturado, setCodigoCapturado] = useState('')
-  
+
   const scannerRef = useRef(null)
   const isProcessingRef = useRef(false) // Trava para não ler 2 vezes seguidas
-  
+  const onSucessoRef = useRef(onSucesso)
+  const feedbackDurationRef = useRef(feedbackDurationMs)
+  const mountedRef = useRef(true)
+  const feedbackTimerRef = useRef(null)
+
   // Memória do Double Check
   const lastCodeRef = useRef(null)
   const matchCountRef = useRef(0)
-  
+
   const divId = "leitor-camera-volte"
 
   useEffect(() => {
+    onSucessoRef.current = onSucesso
+  }, [onSucesso])
+
+  useEffect(() => {
+    feedbackDurationRef.current = feedbackDurationMs
+  }, [feedbackDurationMs])
+
+  useEffect(() => {
+    mountedRef.current = true
     const html5QrCode = new Html5Qrcode(divId)
     scannerRef.current = html5QrCode
 
@@ -29,62 +42,79 @@ export default function LeitorCamera({ onSucesso, onFechar }) {
           { facingMode: "environment" }, // Câmera traseira
           {
             fps: 15, // Velocidade alta de frames por segundo
-            qrbox: (viewfinderWidth, viewfinderHeight) => {
-              const width = Math.min(viewfinderWidth * 0.8, 300);
-              return { width: width, height: 150 };
+            qrbox: (viewfinderWidth) => {
+              const width = Math.min(viewfinderWidth * 0.8, 300)
+              return { width, height: 150 }
             },
           },
           (codigoDecodificado) => {
-            // 1. Se já estiver processando a tela de sucesso, ignora
-            if (isProcessingRef.current) return;
+            // 1. Se já estiver processando a tela de sucesso ou desmontado, ignora
+            if (isProcessingRef.current || !mountedRef.current) return
 
             // 2. FILTRO DE TAMANHO: Códigos pequenos demais são descartados de cara
-            if (codigoDecodificado.length < 8) return;
+            if (codigoDecodificado.length < 8) return
 
             // 3. MOTOR DE DUPLA CHECAGEM (Double Check)
             if (codigoDecodificado === lastCodeRef.current) {
-              matchCountRef.current += 1;
+              matchCountRef.current += 1
             } else {
-              // Se o código mudou (ex: estava lendo pela metade e agora leu inteiro), 
-              // reseta a memória e conta como a primeira leitura deste novo código.
-              lastCodeRef.current = codigoDecodificado;
-              matchCountRef.current = 1;
+              lastCodeRef.current = codigoDecodificado
+              matchCountRef.current = 1
             }
 
             // 4. SÓ CONFIRMA SE LER A MESMA COISA 2 VEZES SEGUIDAS
             if (matchCountRef.current >= 2) {
-              isProcessingRef.current = true; // Trava o leitor
-              
+              isProcessingRef.current = true
+
               // Vibração de sucesso (dupla)
-              if (navigator.vibrate) navigator.vibrate([100, 50, 100])
-              
-              // Atualiza a tela para mostrar o sucesso
+              if (navigator.vibrate) navigator.vibrate([80, 40, 80])
+
+              // Atualiza a tela para mostrar o feedback verde breve
               setCodigoCapturado(codigoDecodificado)
               setStatus('lido')
 
-              // Aguarda 1 segundo para o usuário ver que leu, e já envia a resposta e fecha
-              setTimeout(() => {
-                onSucesso(codigoDecodificado)
-              }, 1000)
+              if (feedbackTimerRef.current) {
+                window.clearTimeout(feedbackTimerRef.current)
+              }
+
+              const duracao = Math.max(250, Number(feedbackDurationRef.current) || 450)
+              feedbackTimerRef.current = window.setTimeout(() => {
+                if (!mountedRef.current) return
+                // Sempre reseta antes de disparar o callback para jamais travar na tela verde
+                setStatus('lendo')
+                setCodigoCapturado('')
+                lastCodeRef.current = null
+                matchCountRef.current = 0
+                isProcessingRef.current = false
+                onSucessoRef.current?.(codigoDecodificado)
+              }, duracao)
             }
           },
           () => {} // Ignora erros de frame vazio em silêncio
         )
-        setIniciando(false)
+        if (mountedRef.current) setIniciando(false)
       } catch (err) {
-        setErro("Não foi possível acessar a câmera. Verifique as permissões.")
-        setIniciando(false)
+        console.error('Erro ao iniciar câmera:', err)
+        if (mountedRef.current) {
+          setErro("Não foi possível acessar a câmera. Verifique as permissões.")
+          setIniciando(false)
+        }
       }
     }
 
     iniciarCamera()
 
     return () => {
+      mountedRef.current = false
+      if (feedbackTimerRef.current) {
+        window.clearTimeout(feedbackTimerRef.current)
+        feedbackTimerRef.current = null
+      }
       if (scannerRef.current && scannerRef.current.isScanning) {
-        scannerRef.current.stop().catch(console.error)
+        scannerRef.current.stop().catch(() => {})
       }
     }
-  }, [onSucesso])
+  }, [])
 
   return (
     <div className="absolute inset-0 bg-black flex flex-col overflow-hidden">

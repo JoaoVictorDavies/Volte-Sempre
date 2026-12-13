@@ -75,7 +75,6 @@ export default function Pdv() {
   // Estados do PDV e Telas
   const [ultimoProduto, setUltimoProduto] = useState(null)
   const [modoRemocao, setModoRemocao] = useState(false)
-  const [isMobile, setIsMobile] = useState(window.innerWidth < 768)
   const [avisoEstoque, setAvisoEstoque] = useState('')
   const [toastSucesso, setToastSucesso] = useState('')
 
@@ -213,12 +212,6 @@ export default function Pdv() {
 
   useEffect(() => { carrinhoRef.current = carrinho }, [carrinho])
   useEffect(() => { ultimoProdutoRef.current = ultimoProdutoVisivel }, [ultimoProdutoVisivel])
-
-  useEffect(() => {
-    const handleResize = () => setIsMobile(window.innerWidth < 768)
-    window.addEventListener('resize', handleResize)
-    return () => window.removeEventListener('resize', handleResize)
-  }, [])
 
   useEffect(() => {
     if (!toastSucesso) return undefined
@@ -961,16 +954,14 @@ export default function Pdv() {
                 className="w-full pl-11 pr-4 py-3.5 rounded-xl bg-[#F5F5F7] border border-black/[0.08] focus:bg-white focus:border-[#1D1D1F] outline-none text-sm sm:text-base font-medium text-[#1D1D1F] placeholder:text-[#86868B] transition-colors"
               />
             </div>
-            {isMobile && (
-              <button
-                type="button"
-                onClick={() => setCameraAtiva(true)}
-                aria-label="Abrir leitor por câmera"
-                className="bg-[#1D1D1F] hover:bg-black text-white px-4 rounded-xl flex items-center justify-center transition-colors shrink-0"
-              >
-                <Camera size={20} />
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setCameraAtiva(true)}
+              aria-label="Abrir leitor por câmera"
+              className="bg-[#1D1D1F] hover:bg-black text-white px-4 rounded-xl flex items-center justify-center transition-colors shrink-0"
+            >
+              <Camera size={20} />
+            </button>
           </div>
 
           {resultadosBusca.length > 0 && (

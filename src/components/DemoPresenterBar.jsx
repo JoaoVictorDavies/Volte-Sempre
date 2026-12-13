@@ -30,12 +30,15 @@ export default function DemoPresenterBar() {
     isRepDemoAccount,
     presentationActive,
     currentStage,
+    stage1SubStep,
     freeExplore,
     selectedSegment,
     minimized,
     resettingDemo,
     setMinimized,
     goToStage,
+    advancePresentationStep,
+    previousPresentationStep,
     enableFreeExplore,
     resetDemo,
     exitToCreateMerchantAccount,
@@ -46,18 +49,27 @@ export default function DemoPresenterBar() {
   }
 
   const stageInfo = DEMO_STAGES.find((s) => s.step === currentStage) || DEMO_STAGES[0]
+  const stage1SubInfo = currentStage === 1 && Array.isArray(stageInfo.subSteps)
+    ? stageInfo.subSteps.find((sub) => sub.subStep === stage1SubStep) || stageInfo.subSteps[0]
+    : null
+  const stageHint = stage1SubInfo?.dicaFala || stageInfo.dicaFala
 
   if (minimized) {
     return (
-      <div className="fixed bottom-4 right-4 z-[70] flex items-center gap-2 rounded-full border border-white/15 bg-[#1D1D1F]/95 px-3 py-2 text-white shadow-2xl backdrop-blur-md">
+      <div className="fixed bottom-4 right-4 z-[70] flex items-center gap-2 rounded-full border border-white/15 bg-[#1D1D1F]/95 px-3.5 py-2 text-white shadow-2xl backdrop-blur-md">
         <button
           type="button"
           onClick={() => setMinimized(false)}
           className="inline-flex items-center gap-2 text-xs font-bold text-[#FFD60A] cursor-pointer"
         >
-          <Maximize2 size={13} />
+          <Maximize2 size={14} />
           <span>
-            {freeExplore ? 'Exploração Livre' : `Etapa ${stageInfo.step}/4`} · {selectedSegment.lojaNome}
+            {freeExplore
+              ? 'Exploração Livre'
+              : currentStage === 1
+                ? `Etapa 1${stage1SubStep === 2 ? 'B' : 'A'}/4 · ${stage1SubInfo?.titulo || 'Estoque'}`
+                : `Etapa ${stageInfo.step}/4`}{' '}
+            · {selectedSegment.lojaNome}
           </span>
         </button>
         <button
@@ -124,9 +136,10 @@ export default function DemoPresenterBar() {
             type="button"
             onClick={() => setMinimized(true)}
             aria-label="Minimizar barra de apresentação"
-            className="rounded-lg p-1.5 text-white/60 hover:bg-white/10 hover:text-white cursor-pointer"
+            className="ml-1 inline-flex items-center gap-2 rounded-xl border border-white/25 bg-white/15 hover:bg-white/25 px-4 py-2 text-xs sm:text-sm font-bold text-white shadow-sm transition-colors cursor-pointer shrink-0"
           >
-            <ChevronDown size={15} />
+            <ChevronDown size={16} />
+            <span>Minimizar</span>
           </button>
         </div>
       </div>
@@ -161,22 +174,56 @@ export default function DemoPresenterBar() {
         <div className="mt-2.5 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
           <div className="space-y-1 min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1">
-              {DEMO_STAGES.map((st) => (
-                <button
-                  key={st.step}
-                  type="button"
-                  onClick={() => goToStage(st.step)}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
-                    st.step === currentStage
-                      ? 'bg-[#FFD60A] text-[#17140A]'
-                      : st.step < currentStage
-                        ? 'bg-emerald-500/20 text-emerald-200'
-                        : 'bg-white/10 text-white/65 hover:text-white'
-                  }`}
-                >
-                  {st.step}. {st.titulo}
-                </button>
-              ))}
+              {DEMO_STAGES.map((st) => {
+                const blockedByStep1Order = currentStage === 1 && st.step > 1 && stage1SubStep < 2
+                return (
+                  <button
+                    key={st.step}
+                    type="button"
+                    disabled={blockedByStep1Order}
+                    onClick={() => goToStage(st.step)}
+                    title={blockedByStep1Order ? 'Mostre primeiro Estoque e depois Validades antes de avançar' : st.titulo}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      blockedByStep1Order ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
+                    } ${
+                      st.step === currentStage
+                        ? 'bg-[#FFD60A] text-[#17140A]'
+                        : st.step < currentStage
+                          ? 'bg-emerald-500/20 text-emerald-200'
+                          : 'bg-white/10 text-white/65 hover:text-white'
+                    }`}
+                  >
+                    {st.step}. {st.titulo}
+                  </button>
+                )
+              })}
+              {currentStage === 1 && (
+                <div className="ml-1 inline-flex items-center gap-1 rounded-lg border border-[#FFD60A]/35 bg-white/5 px-1.5 py-0.5">
+                  <button
+                    type="button"
+                    onClick={() => goToStage(1, null, 1)}
+                    className={`rounded px-2 py-0.5 text-[11px] font-bold transition-colors cursor-pointer ${
+                      stage1SubStep === 1
+                        ? 'bg-[#FFD60A] text-[#17140A]'
+                        : 'bg-emerald-500/20 text-emerald-200'
+                    }`}
+                  >
+                    1A. Estoque
+                  </button>
+                  <span className="text-[10px] text-white/45">→</span>
+                  <button
+                    type="button"
+                    onClick={() => goToStage(1, null, 2)}
+                    className={`rounded px-2 py-0.5 text-[11px] font-bold transition-colors cursor-pointer ${
+                      stage1SubStep === 2
+                        ? 'bg-[#FFD60A] text-[#17140A]'
+                        : 'bg-white/10 text-white/75 hover:text-white'
+                    }`}
+                  >
+                    1B. Controle de Validades
+                  </button>
+                </div>
+              )}
               {currentStage === 3 && (
                 <button
                   type="button"
@@ -190,15 +237,15 @@ export default function DemoPresenterBar() {
               )}
             </div>
             <p className="text-[11px] leading-snug text-white/70 truncate">
-              {stageInfo.dicaFala}
+              {stageHint}
             </p>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              disabled={currentStage <= 1}
-              onClick={() => goToStage(Math.max(1, currentStage - 1))}
+              disabled={currentStage <= 1 && stage1SubStep <= 1}
+              onClick={previousPresentationStep}
               className="inline-flex items-center gap-1 rounded-xl border border-white/15 px-2.5 py-1.5 text-xs font-semibold text-white/85 disabled:opacity-35 cursor-pointer"
             >
               <ChevronLeft size={14} /> Anterior
@@ -206,10 +253,11 @@ export default function DemoPresenterBar() {
             {currentStage < 4 ? (
               <button
                 type="button"
-                onClick={() => goToStage(currentStage + 1)}
+                onClick={advancePresentationStep}
                 className="inline-flex items-center gap-1 rounded-xl bg-white px-3 py-1.5 text-xs font-bold text-[#1D1D1F] cursor-pointer"
               >
-                Próxima etapa <ChevronRight size={14} />
+                {currentStage === 1 && stage1SubStep === 1 ? 'Ir para Validades' : 'Próxima etapa'}{' '}
+                <ChevronRight size={14} />
               </button>
             ) : (
               <button

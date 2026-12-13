@@ -8,10 +8,24 @@ export {
 export const DEMO_STAGES = [
   {
     step: 1,
-    titulo: 'Impacto Inicial',
-    subtitulo: 'Sistema adaptado à loja no equipamento que já tem',
-    route: '/admin-home',
-    dicaFala: 'Mostre que a loja já está organizada por setor, com caixa ao vivo e sem precisar comprar computador ou leitor caro.',
+    titulo: 'Estoque & Validades',
+    subtitulo: 'Ordem fixa guiada: primeiro Estoque, depois Controle de Validades',
+    route: '/estoque',
+    subSteps: [
+      {
+        subStep: 1,
+        titulo: 'Estoque',
+        route: '/estoque',
+        dicaFala: 'Passo 1A: Mostre a visão de Estoque organizada por setor, marca e fotos reais de cada produto.',
+      },
+      {
+        subStep: 2,
+        titulo: 'Controle de Validades',
+        route: '/validades',
+        dicaFala: 'Passo 1B: Em seguida, mostre os lotes ordenados por vencimento para evitar perdas na prateleira.',
+      },
+    ],
+    dicaFala: 'Mostre primeiro a visão de Estoque e, na sequência, o Controle de Validades.',
   },
   {
     step: 2,
