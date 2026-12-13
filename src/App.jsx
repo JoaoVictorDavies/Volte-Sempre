@@ -5,6 +5,7 @@ import { AuthProvider } from './context/AuthProvider'
 import { useAuth } from './context/useAuth'
 import { DemoPresentationProvider } from './context/DemoPresentationContext'
 import DemoPresenterBar from './components/DemoPresenterBar'
+import DemoMerchantSignupModal from './components/DemoMerchantSignupModal'
 import ApresentacaoPreparo from './pages/ApresentacaoPreparo'
 import ApresentacaoPlanos from './pages/ApresentacaoPlanos'
 import { desconectarOneSignal, registrarOuvinteDePushEmSegundoPlano, syncOneSignalForUser } from './services/onesignal'
@@ -77,6 +78,7 @@ function AppRoutes() {
       <NotificationToastHost />
       <AppUpdateBanner />
       <DemoPresenterBar />
+      <DemoMerchantSignupModal />
       {profile && <InstalacaoBanner />}
       <Routes>
         <Route path="/" element={<Home />} />

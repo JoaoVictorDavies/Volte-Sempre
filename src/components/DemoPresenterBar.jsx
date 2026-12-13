@@ -56,7 +56,7 @@ export default function DemoPresenterBar() {
 
   if (minimized) {
     return (
-      <div className="fixed bottom-4 right-4 z-[70] flex items-center gap-2 rounded-full border border-white/15 bg-[#1D1D1F]/95 px-3.5 py-2 text-white shadow-2xl backdrop-blur-md">
+      <div className="fixed bottom-4 right-4 z-[70] flex items-center rounded-full border border-white/15 bg-[#1D1D1F]/95 px-4 py-2.5 text-white shadow-2xl backdrop-blur-md">
         <button
           type="button"
           onClick={() => setMinimized(false)}
@@ -71,13 +71,6 @@ export default function DemoPresenterBar() {
                 : `Etapa ${stageInfo.step}/4`}{' '}
             · {selectedSegment.lojaNome}
           </span>
-        </button>
-        <button
-          type="button"
-          onClick={() => void exitToCreateMerchantAccount()}
-          className="rounded-full bg-[#FFD60A] px-3 py-1 text-[11px] font-extrabold text-[#17140A] cursor-pointer"
-        >
-          Criar conta
         </button>
       </div>
     )

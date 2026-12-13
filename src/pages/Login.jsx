@@ -55,7 +55,7 @@ export default function Login() {
               Criar conta da sua loja
             </h1>
             <p className="mt-2.5 text-sm leading-6 text-white/65">
-              A sessão demonstrativa foi encerrada com segurança. Entre agora com a <strong className="text-white">conta Google do proprietário da loja</strong> para configurar o catálogo, escolher o plano e concluir a assinatura.
+              Entre agora com a <strong className="text-white">conta Google do proprietário da loja</strong> para configurar o catálogo, escolher o plano e concluir a assinatura.
             </p>
 
             <div className="mt-5 rounded-2xl border border-[#ffd60a]/25 bg-[#ffd60a]/[0.07] p-4 text-left space-y-2">

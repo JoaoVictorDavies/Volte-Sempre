@@ -55,9 +55,10 @@ function saveState(state) {
 export function DemoPresentationProvider({ children }) {
   const navigate = useNavigate()
   const location = useLocation()
-  const { user, session, isRepDemoAccount, retryProfile, signOut } = useAuth()
+  const { user, session, isRepDemoAccount, retryProfile } = useAuth()
 
   const [state, setState] = useState(() => loadSavedState())
+  const [merchantSignupQrOpen, setMerchantSignupQrOpen] = useState(false)
   const [bootstrappingDemo, setBootstrappingDemo] = useState(false)
   const [resettingDemo, setResettingDemo] = useState(false)
   const [demoError, setDemoError] = useState('')
@@ -261,31 +262,20 @@ export function DemoPresentationProvider({ children }) {
     updateState({ minimized: Boolean(minimized) })
   }, [updateState])
 
-  const exitToCreateMerchantAccount = useCallback(async () => {
-    window.sessionStorage.removeItem(PRESENTATION_STORAGE_KEY)
-    window.sessionStorage.removeItem(SESSION_RESET_STORAGE_KEY)
-    localStorage.removeItem('volte_sessao_caixa')
-    setState({
-      presentationActive: false,
-      currentStage: 1,
-      stage1SubStep: 1,
-      freeExplore: false,
-      selectedSegmentId: DEMO_SEGMENTS[0].id,
-      minimized: false,
-    })
-    try {
-      await signOut()
-    } catch (error) {
-      console.warn('Erro ao encerrar sessão de demonstração:', error)
-    }
-    navigate('/login?modo=nova-loja', { replace: true })
-  }, [navigate, signOut])
+  const openMerchantSignupQr = useCallback(() => {
+    setMerchantSignupQrOpen(true)
+  }, [])
+
+  const closeMerchantSignupQr = useCallback(() => {
+    setMerchantSignupQrOpen(false)
+  }, [])
 
   return (
     <DemoPresentationContext.Provider
       value={{
         isRepDemoAccount,
         presentationActive: isRepDemoAccount && state.presentationActive,
+        merchantSignupQrOpen: isRepDemoAccount && Boolean(user) && merchantSignupQrOpen,
         currentStage: state.currentStage,
         stage1SubStep: state.stage1SubStep,
         freeExplore: state.freeExplore,
@@ -309,7 +299,9 @@ export function DemoPresentationProvider({ children }) {
         enableFreeExplore,
         setSelectedSegmentId,
         setMinimized,
-        exitToCreateMerchantAccount,
+        openMerchantSignupQr,
+        closeMerchantSignupQr,
+        exitToCreateMerchantAccount: openMerchantSignupQr,
       }}
     >
       {children}

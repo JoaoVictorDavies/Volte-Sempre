@@ -141,7 +141,7 @@ export default function ApresentacaoPreparo() {
               </p>
 
               <p>
-                No fechamento, siga conforme a resposta do lojista. Se ele decidir fechar na hora, toque em <strong>“Criar conta da loja na hora”</strong>, saia do modo demo e acompanhe o proprietário passo a passo enquanto ele entra com o próprio e-mail Google, escolhe o plano e conclui o pagamento — deixando sempre transparente que <strong>não trabalhamos com teste grátis</strong> e que o prazo para criação e liberação completa da loja é de até <strong>5 horas</strong> após a confirmação. Se ele preferir não fechar naquele momento, responda às dúvidas com calma, não faça pressão, deixe seu contato e mantenha a porta aberta para um próximo retorno.
+                No fechamento, siga conforme a resposta do lojista. Se ele decidir fechar na hora, toque em <strong>“Criar conta da loja na hora”</strong> para abrir o QR Code no tablet e acompanhe o proprietário enquanto ele escaneia com o próprio celular, entra com o e-mail Google dele, escolhe o plano e conclui o pagamento (mantendo a demonstração intacta no seu tablet) — deixando sempre transparente que <strong>não trabalhamos com teste grátis</strong> e que o prazo para criação e liberação completa da loja é de até <strong>5 horas</strong> após a confirmação. Se ele preferir não fechar naquele momento, responda às dúvidas com calma, não faça pressão, deixe seu contato e mantenha a porta aberta para um próximo retorno.
               </p>
 
               <p className="rounded-2xl border border-[#F4D03F] bg-[#FFFDF2] px-4 py-3 text-xs sm:text-sm font-medium text-[#1D1D1F]">
