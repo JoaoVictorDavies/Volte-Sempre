@@ -139,6 +139,7 @@ export default function CadastroProduto() {
   const [carregandoPendentes, setCarregandoPendentes] = useState(false)
   const [buscaPendente, setBuscaPendente] = useState('')
   const [itemEditandoPend, setItemEditandoPend] = useState(null)
+  const [aplicarSemelhantesPend, setAplicarSemelhantesPend] = useState(false)
   const [salvandoPend, setSalvandoPend] = useState(false)
   const [todasMarcasLoja, setTodasMarcasLoja] = useState([])
 
@@ -246,6 +247,24 @@ export default function CadastroProduto() {
     void Promise.resolve().then(carregarPendenciasImportacao)
   }, [carregarPendenciasImportacao])
 
+  const obterSemelhantesPendentes = (itemBase, lista, todasMarcas) => {
+    if (!itemBase) return []
+    const nomeBase = String(itemBase.nome || '').trim().toLowerCase()
+    const primeiraPalavra = nomeBase
+      .split(/\s+/)
+      .find((w) => w.length >= 3 && !['com', 'para', 'sem', 'dos', 'das'].includes(w)) || ''
+    const marcaEscolhida = todasMarcas.find((m) => m.id === itemBase.marca_id)
+    const marcaNomeLower = String(marcaEscolhida?.nome || '').trim().toLowerCase()
+
+    return (lista || []).filter((it) => {
+      if (!it || it.id === itemBase.id) return false
+      const nomeIt = String(it.nome || '').trim().toLowerCase()
+      if (marcaNomeLower.length >= 3 && nomeIt.includes(marcaNomeLower)) return true
+      if (primeiraPalavra && nomeIt.startsWith(primeiraPalavra)) return true
+      return Boolean(itemBase.marca_id_original && it.marca_id === itemBase.marca_id_original)
+    })
+  }
+
   const salvarPendenciaResolvida = async (e) => {
     e.preventDefault()
     if (!itemEditandoPend || !profile?.loja_id) return
@@ -259,23 +278,73 @@ export default function CadastroProduto() {
 
     setSalvandoPend(true)
     try {
+      const nowIso = new Date().toISOString()
+      const marcaIdFinal = itemEditandoPend.marca_id || null
+
       const { error } = await supabase
         .from('produtos')
         .update({
           nome: nomeLimpo,
           codigo_barras: String(itemEditandoPend.codigo_barras || '').trim() || null,
-          marca_id: itemEditandoPend.marca_id || null,
+          marca_id: marcaIdFinal,
           preco_custo: Number((Number.isNaN(custoNum) || custoNum < 0 ? 0 : custoNum).toFixed(2)),
           preco_venda: Number(vendaNum.toFixed(2)),
           pendente_revisao_importacao: false,
           motivo_revisao_importacao: null,
-          atualizado_em: new Date().toISOString(),
+          atualizado_em: nowIso,
         })
         .eq('id', itemEditandoPend.id)
         .eq('loja_id', profile.loja_id)
       if (error) throw error
 
-      setItensPendentes((prev) => prev.filter((item) => item.id !== itemEditandoPend.id))
+      const semelhantes = (aplicarSemelhantesPend && marcaIdFinal)
+        ? obterSemelhantesPendentes(itemEditandoPend, itensPendentes, todasMarcasLoja)
+        : []
+
+      const prontosIds = []
+      const restantesIds = []
+      for (const s of semelhantes) {
+        const temDadosBasicos = String(s.nome || '').trim() !== ''
+          && Number(s.preco_venda || 0) > 0
+          && String(s.codigo_barras || '').trim() !== ''
+        if (temDadosBasicos) prontosIds.push(s.id)
+        else restantesIds.push(s.id)
+      }
+
+      if (prontosIds.length > 0) {
+        const { error: errBatchProntos } = await supabase
+          .from('produtos')
+          .update({
+            marca_id: marcaIdFinal,
+            pendente_revisao_importacao: false,
+            motivo_revisao_importacao: null,
+            atualizado_em: nowIso,
+          })
+          .in('id', prontosIds)
+          .eq('loja_id', profile.loja_id)
+        if (errBatchProntos) throw errBatchProntos
+      }
+
+      if (restantesIds.length > 0) {
+        const { error: errBatchRest } = await supabase
+          .from('produtos')
+          .update({
+            marca_id: marcaIdFinal,
+            atualizado_em: nowIso,
+          })
+          .in('id', restantesIds)
+          .eq('loja_id', profile.loja_id)
+        if (errBatchRest) throw errBatchRest
+      }
+
+      const removerSet = new Set([itemEditandoPend.id, ...prontosIds])
+      const atualizarMarcaSet = new Set(restantesIds)
+      setItensPendentes((prev) =>
+        prev
+          .filter((item) => !removerSet.has(item.id))
+          .map((item) => (atualizarMarcaSet.has(item.id) ? { ...item, marca_id: marcaIdFinal } : item)),
+      )
+      setAplicarSemelhantesPend(false)
       setItemEditandoPend(null)
     } catch (err) {
       alert('Erro ao salvar revisão: ' + err.message)
@@ -723,7 +792,7 @@ export default function CadastroProduto() {
                     className="w-full px-3 py-2 rounded-xl border border-black/10 bg-white text-xs font-bold"
                   />
                 </div>
-                <div>
+                <div className="sm:col-span-2">
                   <label className="block text-[10px] font-bold uppercase text-[#6E6E73] mb-1">Código de Barras</label>
                   <input
                     type="text"
@@ -733,32 +802,73 @@ export default function CadastroProduto() {
                   />
                 </div>
                 <div>
+                  <label className="block text-[10px] font-bold uppercase text-[#6E6E73] mb-1">Setor</label>
+                  <select
+                    value={itemEditandoPend.setor_id || ''}
+                    onChange={(e) => {
+                      const novoSetorId = e.target.value
+                      setItemEditandoPend((p) => {
+                        const marcaAtual = todasMarcasLoja.find((m) => m.id === p.marca_id)
+                        const manterMarca = !novoSetorId || marcaAtual?.setor_id === novoSetorId
+                        return {
+                          ...p,
+                          setor_id: novoSetorId,
+                          marca_id: manterMarca ? p.marca_id : '',
+                        }
+                      })
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-black/10 bg-white text-xs font-semibold"
+                  >
+                    <option value="">Todos os setores...</option>
+                    {setoresDoBanco.map((s) => (
+                      <option key={s.id} value={s.id}>{s.nome}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
                   <label className="block text-[10px] font-bold uppercase text-[#6E6E73] mb-1">Marca</label>
                   <select
                     value={itemEditandoPend.marca_id || ''}
-                    onChange={(e) => setItemEditandoPend((p) => ({ ...p, marca_id: e.target.value }))}
+                    onChange={(e) => {
+                      const novaMarcaId = e.target.value
+                      const marcaObj = todasMarcasLoja.find((m) => m.id === novaMarcaId)
+                      setItemEditandoPend((p) => ({
+                        ...p,
+                        marca_id: novaMarcaId,
+                        setor_id: marcaObj?.setor_id || p.setor_id || '',
+                      }))
+                    }}
                     className="w-full px-3 py-2 rounded-xl border border-black/10 bg-white text-xs font-semibold"
                   >
                     <option value="">Sem marca...</option>
-                    {todasMarcasLoja.map((m) => (
-                      <option key={m.id} value={m.id}>{m.nome}</option>
-                    ))}
+                    {todasMarcasLoja
+                      .filter((m) => !itemEditandoPend.setor_id || m.setor_id === itemEditandoPend.setor_id)
+                      .map((m) => (
+                        <option key={m.id} value={m.id}>{m.nome}</option>
+                      ))}
                   </select>
                 </div>
               </div>
 
-              {itemEditandoPend.dados_extras_importacao && Object.keys(itemEditandoPend.dados_extras_importacao).length > 0 && (
-                <div className="rounded-xl bg-white border border-black/[0.06] p-2.5 text-[11px] text-[#6E6E73] max-h-28 overflow-y-auto">
-                  <span className="font-bold text-[#1D1D1F] block mb-1">Campos preservados do arquivo original:</span>
-                  <div className="grid grid-cols-2 gap-1">
-                    {Object.entries(itemEditandoPend.dados_extras_importacao).slice(0, 8).map(([k, v]) => (
-                      <div key={k} className="truncate">
-                        <span className="font-mono text-[#86868B]">{k}:</span> {String(v)}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
+              {(() => {
+                const semelhantesCount = itemEditandoPend.marca_id
+                  ? obterSemelhantesPendentes(itemEditandoPend, itensPendentes, todasMarcasLoja).length
+                  : 0
+                if (semelhantesCount <= 0) return null
+                return (
+                  <label className="flex items-center gap-2 rounded-xl border border-amber-200 bg-white px-3 py-2.5 text-xs font-semibold text-[#1D1D1F] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={aplicarSemelhantesPend}
+                      onChange={(e) => setAplicarSemelhantesPend(e.target.checked)}
+                      className="rounded"
+                    />
+                    <span>
+                      Aplicar este setor e marca a mais {semelhantesCount} item(ns) semelhante(s)
+                    </span>
+                  </label>
+                )
+              })()}
 
               <button
                 type="submit"
@@ -803,7 +913,15 @@ export default function CadastroProduto() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => setItemEditandoPend({ ...item })}
+                      onClick={() => {
+                        const marcaAtual = todasMarcasLoja.find((m) => m.id === item.marca_id)
+                        setAplicarSemelhantesPend(false)
+                        setItemEditandoPend({
+                          ...item,
+                          marca_id_original: item.marca_id || null,
+                          setor_id: marcaAtual?.setor_id || '',
+                        })
+                      }}
                       className="px-3 py-1.5 rounded-xl bg-[#F5F5F7] hover:bg-[#1D1D1F] hover:text-white text-xs font-bold text-[#1D1D1F] transition-colors shrink-0"
                     >
                       Corrigir

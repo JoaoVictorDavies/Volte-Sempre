@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Database,
   FileSpreadsheet,
   History,
@@ -13,6 +15,8 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
   Square,
   Trash2,
   Upload,
@@ -92,8 +96,35 @@ export default function ImportarSistemaExterno({ onVoltar }) {
   const [mapaColunas, setMapaColunas] = useState({})
   const [agruparGrade, setAgruparGrade] = useState(true)
   const [markupPct, setMarkupPct] = useState('0')
+  const [custoPctSobreVenda, setCustoPctSobreVenda] = useState('0')
+  const [exigirCustoPendente, setExigirCustoPendente] = useState(false)
+  const [gruposEditaveis, setGruposEditaveis] = useState({})
+  const [avancadoAberto, setAvancadoAberto] = useState(false)
   const [modoDuplicados, setModoDuplicados] = useState('atualizar_estoque')
   const [historicoAberto, setHistoricoAberto] = useState(false)
+
+  const aplicarEstadoAnalise = (res) => {
+    const mapping = res?.mapa_colunas || {}
+    const listaGrupos = Array.isArray(res?.resumo_grupos)
+      ? res.resumo_grupos
+      : (Array.isArray(res?.diagnostico?.resumo_grupos) ? res.diagnostico.resumo_grupos : [])
+    const nextGrupos = {}
+    for (const g of listaGrupos) {
+      if (g?.key) {
+        nextGrupos[g.key] = {
+          marca: g.marca || 'Diversos',
+          setor: g.setor || 'Geral',
+        }
+      }
+    }
+    setAnaliseData(res)
+    setMapaColunas(mapping)
+    setAgruparGrade(Boolean(res?.diagnostico?.grade_detected))
+    setExigirCustoPendente(false)
+    setCustoPctSobreVenda('0')
+    setGruposEditaveis(nextGrupos)
+    setAvancadoAberto(!mapping.nome || !mapping.preco_venda)
+  }
 
   const jobSistemaAtual = useMemo(
     () => importJobs.find((j) => j.tipo === 'sistema' && j.fase !== 'cancelada') || null,
@@ -118,9 +149,7 @@ export default function ImportarSistemaExterno({ onVoltar }) {
       const res = await callImportApi({ action: 'import_obter_analise_sistema', job_id: jobId })
       arquivoRetomadoRef.current = fileOverride
       setRetomadoAviso(Boolean(retomado))
-      setAnaliseData(res)
-      setMapaColunas(res.mapa_colunas || {})
-      setAgruparGrade(Boolean(res.diagnostico?.grade_detected))
+      aplicarEstadoAnalise(res)
       if (res?.job) upsertImportJobLocal(res.job)
     } catch (err) {
       setErro(err?.message || 'Não foi possível retomar a revisão deste arquivo.')
@@ -200,9 +229,7 @@ export default function ImportarSistemaExterno({ onVoltar }) {
 
       arquivoRetomadoRef.current = file
       setRetomadoAviso(Boolean(res?.retomado))
-      setAnaliseData(res)
-      setMapaColunas(res.mapa_colunas || {})
-      setAgruparGrade(Boolean(res.diagnostico?.grade_detected))
+      aplicarEstadoAnalise(res)
       if (res?.job) upsertImportJobLocal(res.job)
       void recarregarImportacoes()
     } catch (err) {
@@ -264,6 +291,9 @@ export default function ImportarSistemaExterno({ onVoltar }) {
         mapa_colunas: mapaColunas,
         agrupar_grade: agruparGrade,
         markup_pct: Math.max(0, Number(String(markupPct || 0).replace(',', '.')) || 0),
+        custo_pct_sobre_venda: Math.max(0, Math.min(100, Number(String(custoPctSobreVenda || 0).replace(',', '.')) || 0)),
+        exigir_custo_pendente: exigirCustoPendente,
+        ajustes_grupos: gruposEditaveis,
         modo_duplicados: modoDuplicados,
       })
       if (res?.job) {
@@ -363,27 +393,30 @@ export default function ImportarSistemaExterno({ onVoltar }) {
   }
 
   // =========================================================================
-  // TELA DE DIAGNÓSTICO POR AMOSTRA + MAPA DE CONVERSÃO
+  // TELA DE REVISÃO LIMPA + CLASSIFICAÇÃO SEMÂNTICA POR IA
   // =========================================================================
   if (analiseData?.job) {
     const diag = analiseData.diagnostico || {}
-    const mappedSet = new Set(Object.values(mapaColunas).filter(Boolean))
-    const unmappedNow = (analiseData.headers || []).filter((h) => !mappedSet.has(h))
+    const visibleHeaders = analiseData.visible_headers || analiseData.headers || []
+    const resumoGrupos = Array.isArray(analiseData.resumo_grupos)
+      ? analiseData.resumo_grupos
+      : (Array.isArray(diag.resumo_grupos) ? diag.resumo_grupos : [])
+    const temCusto = Boolean(analiseData.tem_custo_no_arquivo ?? diag.tem_custo_no_arquivo)
 
     return (
       <div className="space-y-4 pb-8">
-        <div className="bg-white rounded-3xl border border-black/[0.06] p-5 sm:p-6 shadow-sm space-y-4">
+        <div className="bg-white rounded-3xl border border-black/[0.06] p-5 sm:p-6 shadow-sm space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <BentoBadge>Diagnóstico por Amostra</BentoBadge>
+              <BentoBadge>Catálogo Pronto para Importar</BentoBadge>
               <h2 className="text-xl font-bold text-[#1D1D1F] mt-1">
                 {analiseData.arquivo?.nome_arquivo}
               </h2>
-              <p className="text-xs text-[#6E6E73]">
-                {diag.total_linhas || 0} linha(s) detectadas •{' '}
-                {diag.usado_ia_amostra
-                  ? 'Mapeamento auxiliado por IA em amostra de 12 linhas'
-                  : 'Mapeamento 100% determinístico (zero tokens de IA)'}
+              <p className="text-xs text-[#6E6E73] mt-0.5">
+                <strong>{diag.total_linhas || 0}</strong> produto(s) detectado(s)
+                {diag.usado_ia_classificacao
+                  ? ' • Marcas e setores organizados pela IA'
+                  : ' • Estrutura identificada automaticamente'}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 self-start">
@@ -401,7 +434,7 @@ export default function ImportarSistemaExterno({ onVoltar }) {
                 <span>
                   {descartandoJobId === analiseData.job.id
                     ? 'Descartando...'
-                    : 'Descartar e recomeçar do zero'}
+                    : 'Descartar e recomeçar'}
                 </span>
               </button>
               <button
@@ -419,10 +452,8 @@ export default function ImportarSistemaExterno({ onVoltar }) {
           </div>
 
           {retomadoAviso && (
-            <div className="rounded-2xl border border-[#F4D03F] bg-[#FFFDF2] px-4 py-2.5 text-xs text-[#17140A] flex items-center justify-between gap-2 flex-wrap">
-              <span>
-                Retomando a revisão pendente deste arquivo — os itens ainda não foram gravados no estoque.
-              </span>
+            <div className="rounded-2xl border border-[#F4D03F] bg-[#FFFDF2] px-4 py-2.5 text-xs text-[#17140A]">
+              Retomando a revisão pendente deste arquivo — os produtos ainda não foram gravados no estoque.
             </div>
           )}
 
@@ -434,138 +465,276 @@ export default function ImportarSistemaExterno({ onVoltar }) {
           )}
 
           {(!mapaColunas.nome || !mapaColunas.preco_venda) && (
-            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900 space-y-1">
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900 space-y-1.5">
               <p className="font-bold flex items-center gap-1.5">
-                <AlertTriangle size={14} /> Campos obrigatórios ausentes ou não detectados automaticamente
+                <AlertTriangle size={14} /> Precisamos confirmar alguma coluna essencial
               </p>
               <p>
-                {!mapaColunas.nome && '• Nome do produto ainda não foi vinculado a nenhuma coluna. '}
-                {!mapaColunas.preco_venda && '• Preço de venda ausente: você pode vincular abaixo, definir um markup sobre o custo ou deixar marcado em "Pendências pós-importação".'}
+                {!mapaColunas.nome && '• Nome do produto ainda não foi identificado. '}
+                {!mapaColunas.preco_venda && '• Coluna de preço de venda não identificada automaticamente.'}
               </p>
             </div>
           )}
 
-          {unmappedNow.length > 0 && (
-            <div className="rounded-2xl border border-black/[0.08] bg-[#F5F5F7] p-3.5 space-y-2">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <span className="text-xs font-bold text-[#1D1D1F] flex items-center gap-1.5">
-                  <ShieldCheck size={14} className="text-emerald-700" />
-                  Colunas preservadas no Backup Auxiliar (fora do cadastro principal)
+          {/* Resumo Semântico Agrupado de Marcas e Setores */}
+          <div className="rounded-2xl border border-black/[0.08] bg-[#FAFAFA] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <p className="text-xs font-bold text-[#1D1D1F] flex items-center gap-1.5">
+                  <Sparkles size={14} className="text-[#B8860B]" />
+                  <span>Marcas e Setores identificados ({resumoGrupos.length})</span>
+                </p>
+                <p className="text-[11px] text-[#6E6E73] mt-0.5">
+                  Revise ou renomeie rapidamente abaixo. Nenhum código técnico ou UUID será gravado.
+                </p>
+              </div>
+              {diag.usado_ia_classificacao && (
+                <span className="rounded-full bg-[#FFF3BF] px-2.5 py-0.5 text-[10px] font-bold text-[#17140A]">
+                  Classificação Semântica IA
                 </span>
-                <span className="text-[11px] font-semibold text-[#6E6E73]">Zero perda de dados</span>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {unmappedNow.map((col) => (
-                  <span
-                    key={col}
-                    className="px-2.5 py-0.5 rounded-full bg-white border border-black/[0.08] text-[11px] font-mono text-[#6E6E73]"
-                  >
-                    {col}
-                  </span>
-                ))}
-              </div>
+              )}
             </div>
-          )}
 
-          {/* Grid de Mapeamento de Colunas */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {CANONICAL_FIELDS.map((field) => (
-              <div key={field.key} className="rounded-xl border border-black/[0.07] bg-[#FAFAFA] p-2.5">
-                <label className="block text-[10px] font-bold uppercase tracking-wider text-[#6E6E73] mb-1">
-                  {field.label} {field.required ? '*' : ''}
+            {resumoGrupos.length === 0 ? (
+              <p className="text-xs text-[#6E6E73]">
+                Nenhum agrupamento encontrado — os produtos serão organizados automaticamente durante a gravação.
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {resumoGrupos.map((g) => {
+                  const edited = gruposEditaveis[g.key] || { marca: g.marca, setor: g.setor }
+                  return (
+                    <div
+                      key={g.key}
+                      className="rounded-xl bg-white border border-black/[0.06] p-3 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center"
+                    >
+                      <div className="sm:col-span-6 min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="rounded-lg bg-[#1D1D1F] text-white px-2 py-0.5 text-[10px] font-bold tabular-nums shrink-0">
+                            {g.quantidade} {g.quantidade === 1 ? 'item' : 'itens'}
+                          </span>
+                          <span className="text-[10px] font-semibold uppercase tracking-wide text-[#86868B]">
+                            {g.origem === 'ia' ? 'Sugerido por IA' : g.origem === 'arquivo' ? 'Do arquivo' : 'Padrão'}
+                          </span>
+                        </div>
+                        {Array.isArray(g.exemplos) && g.exemplos.length > 0 && (
+                          <p className="text-[11px] text-[#6E6E73] truncate mt-1">
+                            {g.exemplos.join(' • ')}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="sm:col-span-3">
+                        <label className="block text-[10px] font-bold uppercase text-[#86868B] mb-0.5">
+                          Marca
+                        </label>
+                        <input
+                          type="text"
+                          value={edited.marca}
+                          onChange={(e) => {
+                            const val = e.target.value
+                            setGruposEditaveis((prev) => ({
+                              ...prev,
+                              [g.key]: { ...edited, marca: val },
+                            }))
+                          }}
+                          className="w-full rounded-lg border border-black/10 bg-[#FAFAFA] focus:bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1D1D1F] outline-none"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-3">
+                        <label className="block text-[10px] font-bold uppercase text-[#86868B] mb-0.5">
+                          Setor
+                        </label>
+                        <input
+                          type="text"
+                          value={edited.setor}
+                          onChange={(e) => {
+                            const val = e.target.value
+                            setGruposEditaveis((prev) => ({
+                              ...prev,
+                              [g.key]: { ...edited, setor: val },
+                            }))
+                          }}
+                          className="w-full rounded-lg border border-black/10 bg-[#FAFAFA] focus:bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1D1D1F] outline-none"
+                        />
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Configurações Essenciais e Controle Inteligente de Pendências */}
+          <div className="rounded-2xl bg-[#F5F5F7] p-4 space-y-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-[#6E6E73] mb-1">
+                  Produtos já cadastrados na loja
                 </label>
                 <select
-                  value={mapaColunas[field.key] || ''}
-                  onChange={(e) => {
-                    const val = e.target.value
-                    setMapaColunas((prev) => ({
-                      ...prev,
-                      [field.key]: val || null,
-                    }))
-                  }}
-                  className="w-full rounded-lg border border-black/10 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1D1D1F]"
+                  value={modoDuplicados}
+                  onChange={(e) => setModoDuplicados(e.target.value)}
+                  className="w-full rounded-xl border border-black/10 bg-white px-3 py-2 text-xs font-semibold text-[#1D1D1F]"
                 >
-                  <option value="">Não importar</option>
-                  {(analiseData.headers || []).map((h) => (
-                    <option key={h} value={h}>{h}</option>
-                  ))}
+                  <option value="atualizar_estoque">Somar estoque / atualizar preço</option>
+                  <option value="ignorar">Pular duplicados (manter atual)</option>
                 </select>
               </div>
-            ))}
-          </div>
 
-          {/* Configurações de Grade, Markup e Cruzamento */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-[#F5F5F7] rounded-2xl p-3.5 text-xs">
-            <label className="flex items-center gap-2.5 cursor-pointer font-semibold text-[#1D1D1F]">
+              {!temCusto ? (
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-[#6E6E73] mb-1">
+                    Estimar custo (% da venda) — opcional
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    value={custoPctSobreVenda}
+                    onChange={(e) => setCustoPctSobreVenda(e.target.value)}
+                    placeholder="0 = manter zerado"
+                    className="w-full rounded-xl border border-black/10 bg-white px-3 py-2 text-xs font-bold text-[#1D1D1F]"
+                  />
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-[#6E6E73] mb-1">
+                    Markup (%) se venda = 0
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={markupPct}
+                    onChange={(e) => setMarkupPct(e.target.value)}
+                    className="w-full rounded-xl border border-black/10 bg-white px-3 py-2 text-xs font-bold text-[#1D1D1F]"
+                  />
+                </div>
+              )}
+            </div>
+
+            <label className="flex items-start gap-2.5 cursor-pointer pt-1">
               <input
                 type="checkbox"
-                checked={agruparGrade}
-                onChange={(e) => setAgruparGrade(e.target.checked)}
-                className="rounded"
+                checked={exigirCustoPendente}
+                onChange={(e) => setExigirCustoPendente(e.target.checked)}
+                className="rounded mt-0.5"
               />
-              <span className="inline-flex items-center gap-1">
-                <Layers size={14} /> Agrupar Grade (Pai + SKUs)
-              </span>
+              <div>
+                <span className="font-semibold text-[#1D1D1F] block">
+                  Exigir preço de custo como pendência
+                </span>
+                <span className="text-[11px] text-[#6E6E73]">
+                  {temCusto
+                    ? 'O arquivo já contém custos. Marque apenas se quiser revisar itens que estiverem com custo R$ 0,00.'
+                    : 'Este arquivo não trouxe custos preenchidos. Mantendo desmarcado, produtos completos (nome, venda e código de barras) entram prontos no catálogo.'}
+                </span>
+              </div>
             </label>
-
-            <div>
-              <label className="block text-[10px] font-bold uppercase text-[#6E6E73] mb-1">
-                Markup (%) caso venda = 0
-              </label>
-              <input
-                type="number"
-                min="0"
-                value={markupPct}
-                onChange={(e) => setMarkupPct(e.target.value)}
-                className="w-full rounded-lg border border-black/10 bg-white px-2.5 py-1.5 text-xs font-bold"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[10px] font-bold uppercase text-[#6E6E73] mb-1">
-                Itens já cadastrados
-              </label>
-              <select
-                value={modoDuplicados}
-                onChange={(e) => setModoDuplicados(e.target.value)}
-                className="w-full rounded-lg border border-black/10 bg-white px-2.5 py-1.5 text-xs font-semibold"
-              >
-                <option value="atualizar_estoque">Somar estoque / atualizar custo</option>
-                <option value="ignorar">Pular duplicados (manter atual)</option>
-              </select>
-            </div>
           </div>
 
-          {/* Prévia da Amostra */}
-          {Array.isArray(analiseData.sample_rows) && analiseData.sample_rows.length > 0 && (
-            <div className="rounded-2xl border border-black/[0.08] overflow-hidden">
-              <div className="px-3.5 py-2 bg-[#FAFAFA] border-b border-black/[0.06] text-[11px] font-bold text-[#1D1D1F]">
-                Amostra original (primeiras {Math.min(5, analiseData.sample_rows.length)} linhas)
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-[11px]">
-                  <thead className="bg-[#F5F5F7] text-[#6E6E73]">
-                    <tr>
-                      {(analiseData.headers || []).slice(0, 7).map((h) => (
-                        <th key={h} className="px-3 py-1.5 font-semibold whitespace-nowrap">{h}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-black/[0.05]">
-                    {analiseData.sample_rows.slice(0, 5).map((r, rIdx) => (
-                      <tr key={rIdx}>
-                        {(analiseData.headers || []).slice(0, 7).map((h) => (
-                          <td key={h} className="px-3 py-1.5 text-[#1D1D1F] max-w-[160px] truncate">
-                            {String(r[h] ?? '')}
-                          </td>
+          {/* Painel Recolhido por Padrão: Mapeamento Avançado de Colunas */}
+          <div className="rounded-2xl border border-black/[0.08] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setAvancadoAberto((prev) => !prev)}
+              className="w-full px-4 py-3 bg-[#FAFAFA] hover:bg-[#F5F5F7] flex items-center justify-between text-xs font-bold text-[#1D1D1F] transition-colors"
+            >
+              <span className="inline-flex items-center gap-2">
+                <SlidersHorizontal size={14} className="text-[#6E6E73]" />
+                <span>Ajustar mapeamento de colunas (avançado)</span>
+              </span>
+              {avancadoAberto ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+            </button>
+
+            {avancadoAberto && (
+              <div className="p-4 space-y-4 bg-white border-t border-black/[0.06]">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {CANONICAL_FIELDS.map((field) => (
+                    <div key={field.key} className="rounded-xl border border-black/[0.07] bg-[#FAFAFA] p-2.5">
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#6E6E73] mb-1">
+                        {field.label} {field.required ? '*' : ''}
+                      </label>
+                      <select
+                        value={mapaColunas[field.key] || ''}
+                        onChange={(e) => {
+                          const val = e.target.value
+                          setMapaColunas((prev) => ({
+                            ...prev,
+                            [field.key]: val || null,
+                          }))
+                        }}
+                        className="w-full rounded-lg border border-black/10 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1D1D1F]"
+                      >
+                        <option value="">Não importar</option>
+                        {visibleHeaders.map((h) => (
+                          <option key={h} value={h}>{h}</option>
                         ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                      </select>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-[#F5F5F7] rounded-xl p-3 text-xs">
+                  <label className="flex items-center gap-2 cursor-pointer font-semibold text-[#1D1D1F]">
+                    <input
+                      type="checkbox"
+                      checked={agruparGrade}
+                      onChange={(e) => setAgruparGrade(e.target.checked)}
+                      className="rounded"
+                    />
+                    <span className="inline-flex items-center gap-1">
+                      <Layers size={14} /> Agrupar Grade (Pai + SKUs)
+                    </span>
+                  </label>
+
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-[#6E6E73] mb-1">
+                      Markup (%) caso venda = 0
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={markupPct}
+                      onChange={(e) => setMarkupPct(e.target.value)}
+                      className="w-full rounded-lg border border-black/10 bg-white px-2.5 py-1.5 text-xs font-bold"
+                    />
+                  </div>
+                </div>
+
+                {Array.isArray(analiseData.sample_rows) && analiseData.sample_rows.length > 0 && visibleHeaders.length > 0 && (
+                  <div className="rounded-xl border border-black/[0.08] overflow-hidden">
+                    <div className="px-3 py-2 bg-[#FAFAFA] border-b border-black/[0.06] text-[11px] font-bold text-[#1D1D1F]">
+                      Amostra do arquivo ({Math.min(5, analiseData.sample_rows.length)} linhas)
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-[11px]">
+                        <thead className="bg-[#F5F5F7] text-[#6E6E73]">
+                          <tr>
+                            {visibleHeaders.slice(0, 6).map((h) => (
+                              <th key={h} className="px-3 py-1.5 font-semibold whitespace-nowrap">{h}</th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-black/[0.05]">
+                          {analiseData.sample_rows.slice(0, 5).map((r, rIdx) => (
+                            <tr key={rIdx}>
+                              {visibleHeaders.slice(0, 6).map((h) => (
+                                <td key={h} className="px-3 py-1.5 text-[#1D1D1F] max-w-[160px] truncate">
+                                  {String(r[h] ?? '')}
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+            )}
+          </div>
 
           <button
             type="button"
@@ -581,7 +750,7 @@ export default function ImportarSistemaExterno({ onVoltar }) {
             ) : (
               <>
                 <CheckCircle2 size={17} />
-                <span>Iniciar Importação em Fila ({diag.total_linhas || 0} linhas)</span>
+                <span>Confirmar e Importar ({diag.total_linhas || 0} produtos)</span>
               </>
             )}
           </button>
