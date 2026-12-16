@@ -466,32 +466,7 @@ export default function CadastroProduto() {
 
   // ==========================================
   // LÓGICA DE GERAR CÓDIGO/SKU AUTOMÁTICO
-  // ==========================================
-  const gerarCodigoUnico = async () => {
-    if (!profile) throw new Error('Perfil da loja não carregado.')
-    let isUnique = false;
-    let newCode = '';
-
-    while (!isUnique) {
-      // Gera um código de 12 dígitos, começando com '200' (Padrão para uso interno)
-      // Perfeito para imprimir como código de barras Code 128 depois.
-      newCode = '200' + Math.floor(100000000 + Math.random() * 900000000).toString();
-      
-      // Verifica se o código já existe no banco
-      const { data } = await supabase
-        .from('produtos')
-        .select('id')
-        .eq('loja_id', profile.loja_id)
-        .eq('codigo_barras', newCode)
-        .maybeSingle();
-        
-      // Se não retornou dados, o código é único e podemos sair do loop
-      if (!data) {
-        isUnique = true;
-      }
-    }
-    return newCode;
-  }
+  // Código de barras em branco recebe EAN-13 válido e único automaticamente no backend (trigger DB)
 
   const gerarCombinacoesGrade = (overrideEixo1Nome, overrideEixo1Valores, overrideEixo2Ativo, overrideEixo2Nome, overrideEixo2Valores) => {
     const e1N = overrideEixo1Nome ?? eixo1Nome
@@ -606,8 +581,7 @@ export default function CadastroProduto() {
         return
       }
 
-      let codigoFinal = dados.codigoBarras?.trim()
-      if (!isLoteMode && !codigoFinal) codigoFinal = await gerarCodigoUnico()
+      const codigoFinal = dados.codigoBarras?.trim() || null
 
       await callIdempotentRpc({
         userId: profile.id,

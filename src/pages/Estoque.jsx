@@ -1,17 +1,91 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../services/supabase'
-import { ChevronDown, ChevronUp, Calendar, DollarSign, Package, Edit2, Check, X, Trash2, Camera, AlertCircle, Image as ImageIcon, Copy, Plus, Layers } from 'lucide-react'
+import { ChevronDown, ChevronUp, ChevronRight, Calendar, DollarSign, Package, Edit2, Check, X, Trash2, Camera, AlertCircle, Image as ImageIcon, Copy, Plus, Layers, Search, Loader2 } from 'lucide-react'
 import LeitorCamera from '../components/LeitorCamera'
-import UploadFotoProduto from '../components/UploadFotoProduto' // ← Nosso novo componente!
+import UploadFotoProduto from '../components/UploadFotoProduto'
 import ProductThumbnail from '../components/ProductThumbnail'
 import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
 import { dispararAlertaDiarioUnico, dispararNotificacao } from '../services/notificacoes'
 import { buildVariantFullName, compareVariantLabels, formatVariantLabel } from '../../lib/gradeUtils'
 
+const PAGE_SIZE_ESTOQUE = 40
+const SEM_SETOR_KEY = '__sem_setor__'
+const SEM_MARCA_KEY = '__sem_marca__'
+
+function getSetorKey(setorId) {
+  return setorId || SEM_SETOR_KEY
+}
+
+function getMarcaKey(setorId, marcaId) {
+  return `${getSetorKey(setorId)}::${marcaId || SEM_MARCA_KEY}`
+}
+
+function ordenarLotesAtivos(lotes = []) {
+  return [...(Array.isArray(lotes) ? lotes : [])]
+    .filter((l) => Number(l?.quantidade_atual || 0) > 0)
+    .sort((a, b) => {
+      if (a.status === 'ativo' && b.status !== 'ativo') return -1
+      if (a.status !== 'ativo' && b.status === 'ativo') return 1
+      return new Date(a.criado_em) - new Date(b.criado_em)
+    })
+}
+
+function hidratarProdutoEstoque(raw) {
+  if (!raw || typeof raw !== 'object') return raw
+  if (raw.eh_produto_pai) {
+    const variacoes = [...(Array.isArray(raw.variacoes) ? raw.variacoes : [])]
+      .map((v) => {
+        const lotesValidos = ordenarLotesAtivos(v.lotes || v.estoque_lotes || [])
+        const estoqueReal = lotesValidos.reduce((acc, l) => acc + Number(l.quantidade_atual || 0), 0)
+        return { ...v, lotesValidos, estoqueReal }
+      })
+      .sort((a, b) => compareVariantLabels(a.variacao_label || a.nome, b.variacao_label || b.nome))
+
+    const estoqueReal = variacoes.reduce((acc, v) => acc + Number(v.estoqueReal || 0), 0)
+    const precos = variacoes.map((v) => Number(v.preco_venda || 0)).filter((v) => v > 0)
+    const precoMin = precos.length > 0 ? Math.min(...precos) : Number(raw.preco_venda || 0)
+    const precoMax = precos.length > 0 ? Math.max(...precos) : Number(raw.preco_venda || 0)
+    const zeradasVariacoes = variacoes.filter((v) => Number(v.estoqueReal || 0) === 0)
+    const baixasVariacoes = variacoes.filter((v) => Number(v.estoqueReal || 0) > 0 && Number(v.estoqueReal || 0) <= 3)
+
+    return {
+      ...raw,
+      lotesValidos: [],
+      variacoes,
+      estoqueReal,
+      precoMin,
+      precoMax,
+      zeradasVariacoes,
+      baixasVariacoes,
+      matched_variacao_ids: Array.isArray(raw.matched_variacao_ids) ? raw.matched_variacao_ids : [],
+      matched_variacao_labels: Array.isArray(raw.matched_variacao_labels) ? raw.matched_variacao_labels : [],
+    }
+  }
+
+  const lotesValidos = ordenarLotesAtivos(raw.lotes || raw.estoque_lotes || [])
+  const estoqueReal = lotesValidos.reduce((acc, l) => acc + Number(l.quantidade_atual || 0), 0)
+  return {
+    ...raw,
+    lotesValidos,
+    variacoes: [],
+    estoqueReal,
+    matched_variacao_ids: Array.isArray(raw.matched_variacao_ids) ? raw.matched_variacao_ids : [],
+    matched_variacao_labels: Array.isArray(raw.matched_variacao_labels) ? raw.matched_variacao_labels : [],
+  }
+}
+
 // Mini-componente para gerenciar a "gaveta" de lotes/variações e a exibição de cada produto
-function ProdutoItem({ produto, onAtualizar, produtoDestacadoId, variacaoDestacadaId }) {
+function ProdutoItem({
+  produto,
+  onAtualizar,
+  produtoDestacadoId,
+  variacaoDestacadaId,
+  variacaoDestacadaIds = [],
+  expandirPorPadrao = false,
+  mostrarCaminho = false,
+}) {
   const { profile } = useAuth()
   const [expandido, setExpandido] = useState(false)
 
@@ -59,7 +133,7 @@ function ProdutoItem({ produto, onAtualizar, produtoDestacadoId, variacaoDestaca
     }
   }, [isDestacado, produto.id])
 
-  const estaExpandido = expandido || Boolean(isDestacado)
+  const estaExpandido = expandido || Boolean(isDestacado) || Boolean(expandirPorPadrao)
 
   const handleSaveNome = async (e) => {
     e.stopPropagation() 
@@ -412,11 +486,17 @@ function ProdutoItem({ produto, onAtualizar, produtoDestacadoId, variacaoDestaca
                   </button>
                 </div>
 
-                {/* Badge de Grade / Esgotado / Estoque Baixo */}
+                {/* Badge de Grade / Esgotado / Estoque Baixo / Match de Variação */}
                 {produto.eh_produto_pai && (
                   <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-[#1D1D1F] text-white px-2 py-0.5 rounded-md uppercase tracking-wider">
                     <Layers size={11} />
                     Grade · {produto.variacoes?.length || 0}
+                  </span>
+                )}
+                {produto.matched_variacao_labels?.length > 0 && (
+                  <span className="text-[10px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-md">
+                    Variação encontrada: {produto.matched_variacao_labels.slice(0, 3).join(', ')}
+                    {produto.matched_variacao_labels.length > 3 ? ` +${produto.matched_variacao_labels.length - 3}` : ''}
                   </span>
                 )}
                 {produto.estoqueReal === 0 && (
@@ -440,6 +520,11 @@ function ProdutoItem({ produto, onAtualizar, produtoDestacadoId, variacaoDestaca
             )}
 
             <div className="flex items-center gap-2 mt-1 flex-wrap">
+              {mostrarCaminho && (produto.setor_nome || produto.marca_nome) && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#6E6E73] bg-[#F5F5F7] px-2 py-0.5 rounded-md">
+                  {produto.setor_nome || 'GERAL / Sem Setor'} › {produto.marca_nome || 'Sem marca'}
+                </span>
+              )}
               {!produto.eh_produto_pai ? (
                 <>
                   {/* CÓDIGO DE BARRAS CLICÁVEL PARA COPIAR */}
@@ -595,7 +680,10 @@ function ProdutoItem({ produto, onAtualizar, produtoDestacadoId, variacaoDestaca
                 ) : (
                   <div className="space-y-2">
                     {produto.variacoes.map((variacao) => {
-                      const varDestacada = Boolean(variacaoDestacadaId && variacaoDestacadaId === variacao.id)
+                      const varDestacada = Boolean(
+                        (variacaoDestacadaId && variacaoDestacadaId === variacao.id)
+                        || (Array.isArray(variacaoDestacadaIds) && variacaoDestacadaIds.includes(variacao.id)),
+                      )
                       const zerada = Number(variacao.estoqueReal || 0) === 0
                       const baixa = Number(variacao.estoqueReal || 0) > 0 && Number(variacao.estoqueReal || 0) <= 3
                       return (
@@ -797,161 +885,61 @@ function ProdutoItem({ produto, onAtualizar, produtoDestacadoId, variacaoDestaca
   )
 }
 
-// Mini-componente para gerenciar a "gaveta" das MARCAS (Recolhido por Padrão)
-function MarcaItem({ marcaNome, produtos, onAtualizar, produtoDestacadoId, variacaoDestacadaId }) {
-  const [expandido, setExpandido] = useState(false)
-  const destacada = Boolean(produtoDestacadoId && produtos.some(p => p.id === produtoDestacadoId))
-  const estaExpandida = expandido || destacada
-
-  return (
-    <div className="relative border-b border-gray-100 last:border-0 pb-4 mb-4 last:mb-0 last:pb-0">
-      {/* INDICADOR DE MARCA (Clicável) */}
-      <div 
-        onClick={() => setExpandido(!estaExpandida)}
-        className="flex items-center gap-3 mb-2 cursor-pointer hover:bg-gray-50 p-2 -ml-2 rounded-xl transition-colors select-none"
-      >
-        <div className="w-1.5 h-6 bg-blue-500 rounded-full"></div>
-        <h3 className="text-blue-600 font-bold text-xl tracking-tight">{marcaNome}</h3>
-        <div className="text-blue-500 flex items-center gap-2">
-          {estaExpandida ? <ChevronUp size={24} /> : <ChevronDown size={24} />}
-        </div>
-
-        {/* Pílula informativa mostrando a quantidade de itens na marca (só aparece se estiver fechado) */}
-        {!estaExpandida && (
-          <span className="text-xs font-bold text-blue-400 bg-blue-50 px-2 py-1 rounded-lg ml-2">
-            {produtos.length} {produtos.length === 1 ? 'item' : 'itens'}
-          </span>
-        )}
-      </div>
-
-      {/* LISTA DE PRODUTOS DA MARCA (Expansível) */}
-      {estaExpandida && (
-        <div className="pl-0 md:pl-4 mt-4 animate-in fade-in slide-in-from-top-2 duration-200">
-          {produtos.map(p => (
-            <ProdutoItem 
-              key={p.id} 
-              produto={p} 
-              onAtualizar={onAtualizar} 
-              produtoDestacadoId={produtoDestacadoId}
-              variacaoDestacadaId={variacaoDestacadaId}
-            />
-          ))}
-        </div>
-      )}
-    </div>
-  )
-}
-
 export default function Estoque() {
   const navigate = useNavigate()
   const { profile } = useAuth()
-  const [carregando, setCarregando] = useState(true)
-  const [dadosAgrupados, setDadosAgrupados] = useState({})
+
+  // Nível 1: Setores agregados (sem carregar produtos na abertura)
+  const [carregandoSetores, setCarregandoSetores] = useState(true)
+  const [erroSetores, setErroSetores] = useState('')
+  const [setores, setSetores] = useState([])
+  const [resumo, setResumo] = useState({ total_setores: 0, total_produtos: 0, total_unidades: 0, zerados: 0, baixos: 0 })
+  const [setoresAbertos, setSetoresAbertos] = useState({})
+
+  // Nível 2: Marcas sob demanda por Setor
+  const [marcasPorSetor, setMarcasPorSetor] = useState({})
+  const [marcasAbertas, setMarcasAbertas] = useState({})
+
+  // Nível 3: Produtos paginados (40 por vez) por (Setor, Marca)
+  const [produtosPorMarca, setProdutosPorMarca] = useState({})
+
+  // Busca Inteligente estilo PDV no topo
+  const [busca, setBusca] = useState('')
+  const [resultadosBusca, setResultadosBusca] = useState([])
+  const [buscando, setBuscando] = useState(false)
+  const [buscaExecutada, setBuscaExecutada] = useState(false)
+  const [erroBusca, setErroBusca] = useState('')
+  const searchSeqRef = useRef(0)
+  const searchTimeoutRef = useRef(null)
 
   // Estados para o Leitor de Câmera
   const [cameraAtiva, setCameraAtiva] = useState(false)
   const [produtoDestacadoId, setProdutoDestacadoId] = useState(null)
   const [variacaoDestacadaId, setVariacaoDestacadaId] = useState(null)
-
-  // Estado para quando a câmera lê um código inexistente
   const [codigoNaoEncontrado, setCodigoNaoEncontrado] = useState(null)
 
-  const carregarEstoque = useCallback(async () => {
-    if (!profile) return
+  const carregarSetores = useCallback(async ({ silent = false } = {}) => {
+    if (!profile?.loja_id) return
+    if (!silent) setCarregandoSetores(true)
+    setErroSetores('')
     try {
-      const [resSetores, resMarcas, resProdutos] = await Promise.all([
-        supabase.from('setores').select('*').eq('loja_id', profile.loja_id).order('nome'),
-        supabase.from('marcas').select('*').eq('loja_id', profile.loja_id).order('nome'),
-        supabase.from('produtos').select('*, estoque_lotes(*)')
-          .eq('loja_id', profile.loja_id).eq('ativo', true).order('nome')
-      ])
+      const { data, error } = await supabase.rpc('listar_setores_estoque')
+      if (error) throw error
 
-      if (resSetores.error) throw resSetores.error
-      if (resMarcas.error) throw resMarcas.error
-      if (resProdutos.error) throw resProdutos.error
+      const listaSetores = Array.isArray(data?.setores) ? data.setores : []
+      const resResumo = data?.resumo || {
+        total_setores: listaSetores.length,
+        total_produtos: 0,
+        total_unidades: 0,
+        zerados: 0,
+        baixos: 0,
+      }
 
-      const todosProdutos = resProdutos.data || []
-      const parentIdsSet = new Set(todosProdutos.filter((p) => p.eh_produto_pai).map((p) => p.id))
-      const variacoesPorPai = new Map()
+      setSetores(listaSetores)
+      setResumo(resResumo)
 
-      todosProdutos.forEach((p) => {
-        if (!p.eh_produto_pai && p.produto_pai_id) {
-          const lotesValidos = (p.estoque_lotes || []).filter((l) => l.quantidade_atual > 0)
-          lotesValidos.sort((a, b) => {
-            if (a.status === 'ativo' && b.status !== 'ativo') return -1
-            if (a.status !== 'ativo' && b.status === 'ativo') return 1
-            return new Date(a.criado_em) - new Date(b.criado_em)
-          })
-          const estoqueReal = lotesValidos.reduce((acc, lote) => acc + lote.quantidade_atual, 0)
-          const lista = variacoesPorPai.get(p.produto_pai_id) || []
-          lista.push({ ...p, lotesValidos, estoqueReal })
-          variacoesPorPai.set(p.produto_pai_id, lista)
-        }
-      })
-
-      const estrutura = {}
-
-      resSetores.data.forEach(setor => {
-        const dictMarcas = {}
-
-        const marcasDoSetor = resMarcas.data.filter(m => m.setor_id === setor.id)
-        marcasDoSetor.forEach(marca => {
-          const produtosDaMarca = todosProdutos.filter(
-            (p) => p.marca_id === marca.id && (p.eh_produto_pai || !p.produto_pai_id || !parentIdsSet.has(p.produto_pai_id)),
-          )
-
-          const produtosValidos = produtosDaMarca.map(p => {
-            if (p.eh_produto_pai) {
-              const variacoes = [...(variacoesPorPai.get(p.id) || [])].sort((a, b) =>
-                compareVariantLabels(a.variacao_label || a.nome, b.variacao_label || b.nome),
-              )
-              const estoqueReal = variacoes.reduce((acc, v) => acc + Number(v.estoqueReal || 0), 0)
-              const precos = variacoes.map((v) => Number(v.preco_venda || 0)).filter((v) => v > 0)
-              const precoMin = precos.length > 0 ? Math.min(...precos) : Number(p.preco_venda || 0)
-              const precoMax = precos.length > 0 ? Math.max(...precos) : Number(p.preco_venda || 0)
-              const zeradasVariacoes = variacoes.filter((v) => Number(v.estoqueReal || 0) === 0)
-              const baixasVariacoes = variacoes.filter((v) => Number(v.estoqueReal || 0) > 0 && Number(v.estoqueReal || 0) <= 3)
-              return {
-                ...p,
-                lotesValidos: [],
-                variacoes,
-                estoqueReal,
-                precoMin,
-                precoMax,
-                zeradasVariacoes,
-                baixasVariacoes,
-              }
-            }
-
-            const lotesValidos = (p.estoque_lotes || []).filter(l => l.quantidade_atual > 0)
-
-            lotesValidos.sort((a, b) => {
-              if (a.status === 'ativo' && b.status !== 'ativo') return -1;
-              if (a.status !== 'ativo' && b.status === 'ativo') return 1;
-              return new Date(a.criado_em) - new Date(b.criado_em);
-            });
-
-            const estoqueReal = lotesValidos.reduce((acc, lote) => acc + lote.quantidade_atual, 0)
-
-            return { ...p, lotesValidos, estoqueReal }
-          })
-
-          if (produtosValidos.length > 0) {
-            dictMarcas[marca.nome] = produtosValidos
-          }
-        })
-
-        if (Object.keys(dictMarcas).length > 0) {
-          estrutura[setor.nome] = dictMarcas
-        }
-      })
-
-      setDadosAgrupados(estrutura)
-
-      const itensAgrupados = Object.values(estrutura).flatMap((marcasObj) => Object.values(marcasObj).flat())
-      const produtosVendaveis = itensAgrupados.flatMap((p) => (p.eh_produto_pai ? (p.variacoes || []) : [p]))
-      const zeradosCount = produtosVendaveis.filter((p) => Number(p.estoqueReal || 0) === 0).length
-      const baixosCount = produtosVendaveis.filter((p) => Number(p.estoqueReal || 0) > 0 && Number(p.estoqueReal || 0) <= 3).length
+      const zeradosCount = Number(resResumo.zerados || 0)
+      const baixosCount = Number(resResumo.baixos || 0)
       if (zeradosCount > 0 || baixosCount > 0) {
         const partes = []
         if (zeradosCount > 0) partes.push(`${zeradosCount} produto(s) zerado(s)`)
@@ -968,60 +956,276 @@ export default function Estoque() {
         })
       }
     } catch (error) {
-      console.error("Erro ao carregar dados:", error)
+      console.error('Erro ao carregar setores do estoque:', error)
+      setErroSetores(error.message || 'Não foi possível carregar os setores do estoque.')
     } finally {
-      setCarregando(false)
+      if (!silent) setCarregandoSetores(false)
     }
-  }, [profile])
+  }, [profile?.loja_id])
 
   useEffect(() => {
-    void Promise.resolve().then(carregarEstoque)
-  }, [carregarEstoque])
+    void Promise.resolve().then(() => carregarSetores())
+  }, [carregarSetores])
 
-  // Função disparada quando o componente sniper (LeitorCamera) finaliza a leitura
-  const handleCameraSucesso = (codigo) => {
-    setCameraAtiva(false)
+  useEffect(() => () => {
+    if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current)
+  }, [])
 
-    // Busca o ID único do produto lido para evitar conflitos de "null" ou repetidos
-    let idEncontrado = null
-    let variacaoIdEncontrada = null
-    Object.values(dadosAgrupados).forEach(marcas => {
-      Object.values(marcas).forEach(produtos => {
-        if (!idEncontrado) {
-          const pDireto = produtos.find(p => p.codigo_barras && p.codigo_barras === codigo)
-          if (pDireto) {
-            idEncontrado = pDireto.id
-          } else {
-            for (const p of produtos) {
-              const varMatch = (p.variacoes || []).find((v) => v.codigo_barras && v.codigo_barras === codigo)
-              if (varMatch) {
-                idEncontrado = p.id
-                variacaoIdEncontrada = varMatch.id
-                break
-              }
-            }
+  const carregarMarcasDoSetor = useCallback(async (setorId) => {
+    const setorKey = getSetorKey(setorId)
+    setMarcasPorSetor((prev) => ({
+      ...prev,
+      [setorKey]: { ...(prev[setorKey] || {}), loading: true, error: '' },
+    }))
+    try {
+      const { data, error } = await supabase.rpc('listar_marcas_setor_estoque', {
+        p_setor_id: setorId || null,
+      })
+      if (error) throw error
+      setMarcasPorSetor((prev) => ({
+        ...prev,
+        [setorKey]: {
+          loading: false,
+          loaded: true,
+          error: '',
+          items: Array.isArray(data?.marcas) ? data.marcas : [],
+        },
+      }))
+    } catch (error) {
+      setMarcasPorSetor((prev) => ({
+        ...prev,
+        [setorKey]: {
+          ...(prev[setorKey] || {}),
+          loading: false,
+          loaded: false,
+          error: error.message || 'Erro ao carregar marcas deste setor.',
+        },
+      }))
+    }
+  }, [])
+
+  const carregarProdutosDaMarca = useCallback(async (setorId, marcaId, { offset = 0, limit = PAGE_SIZE_ESTOQUE, append = false } = {}) => {
+    const marcaKey = getMarcaKey(setorId, marcaId)
+    setProdutosPorMarca((prev) => ({
+      ...prev,
+      [marcaKey]: {
+        ...(prev[marcaKey] || { items: [], total: 0, hasMore: false, nextOffset: 0 }),
+        loading: !append,
+        loadingMore: append,
+        error: '',
+      },
+    }))
+
+    try {
+      const { data, error } = await supabase.rpc('listar_produtos_marca_estoque', {
+        p_setor_id: setorId || null,
+        p_marca_id: marcaId || null,
+        p_limit: limit,
+        p_offset: offset,
+      })
+      if (error) throw error
+
+      const novosItens = (Array.isArray(data?.items) ? data.items : []).map(hidratarProdutoEstoque)
+      setProdutosPorMarca((prev) => {
+        const anteriores = append ? (prev[marcaKey]?.items || []) : []
+        const merged = [...anteriores]
+        const idsExistentes = new Set(anteriores.map((i) => i.id))
+        for (const item of novosItens) {
+          if (!idsExistentes.has(item.id)) {
+            merged.push(item)
+            idsExistentes.add(item.id)
           }
         }
+        return {
+          ...prev,
+          [marcaKey]: {
+            loading: false,
+            loadingMore: false,
+            error: '',
+            items: merged,
+            total: Number(data?.total ?? merged.length),
+            hasMore: Boolean(data?.has_more),
+            nextOffset: Number(data?.next_offset ?? merged.length),
+          },
+        }
       })
-    })
+    } catch (error) {
+      setProdutosPorMarca((prev) => ({
+        ...prev,
+        [marcaKey]: {
+          ...(prev[marcaKey] || { items: [], total: 0, hasMore: false, nextOffset: 0 }),
+          loading: false,
+          loadingMore: false,
+          error: error.message || 'Erro ao carregar produtos desta marca.',
+        },
+      }))
+    }
+  }, [])
 
-    if (idEncontrado) {
-      setProdutoDestacadoId(idEncontrado)
-      setVariacaoDestacadaId(variacaoIdEncontrada)
-      // Limpa o destaque após 5 segundos para não ficar azul para sempre
-      setTimeout(() => {
-        setProdutoDestacadoId(null)
-        setVariacaoDestacadaId(null)
-      }, 5000)
-    } else {
-      // Abre o modal de produto não encontrado
-      setCodigoNaoEncontrado(codigo)
+  const toggleSetor = (setor) => {
+    const setorKey = getSetorKey(setor.setor_id)
+    const abrir = !setoresAbertos[setorKey]
+    setSetoresAbertos((prev) => ({ ...prev, [setorKey]: abrir }))
+    if (abrir && !marcasPorSetor[setorKey]?.loaded && !marcasPorSetor[setorKey]?.loading) {
+      void carregarMarcasDoSetor(setor.setor_id)
     }
   }
 
+  const toggleMarca = (setorId, marca) => {
+    const marcaKey = getMarcaKey(setorId, marca.marca_id)
+    const abrir = !marcasAbertas[marcaKey]
+    setMarcasAbertas((prev) => ({ ...prev, [marcaKey]: abrir }))
+    if (abrir && !produtosPorMarca[marcaKey]?.items && !produtosPorMarca[marcaKey]?.loading) {
+      void carregarProdutosDaMarca(setorId, marca.marca_id, { offset: 0, limit: PAGE_SIZE_ESTOQUE, append: false })
+    }
+  }
+
+  const executarBusca = useCallback(async (termoRaw) => {
+    const termo = String(termoRaw || '').trim()
+    const seq = ++searchSeqRef.current
+    if (!termo) {
+      setBuscando(false)
+      setResultadosBusca([])
+      setBuscaExecutada(false)
+      setErroBusca('')
+      return
+    }
+
+    setBuscando(true)
+    setErroBusca('')
+    try {
+      const { data, error } = await supabase.rpc('buscar_estoque_produtos', {
+        p_termo: termo,
+        p_limit: 40,
+      })
+      if (seq !== searchSeqRef.current) return
+      if (error) throw error
+
+      const hidratados = (Array.isArray(data?.items) ? data.items : []).map(hidratarProdutoEstoque)
+      setResultadosBusca(hidratados)
+      setBuscaExecutada(true)
+    } catch (error) {
+      if (seq !== searchSeqRef.current) return
+      console.error('Erro na busca rápida de estoque:', error)
+      setErroBusca(error.message || 'Falha ao buscar produtos no estoque.')
+      setResultadosBusca([])
+      setBuscaExecutada(true)
+    } finally {
+      if (seq === searchSeqRef.current) {
+        setBuscando(false)
+      }
+    }
+  }, [])
+
+  const handleBuscaChange = (e) => {
+    const val = e.target.value
+    setBusca(val)
+    if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current)
+
+    const trimmed = val.trim()
+    if (!trimmed) {
+      searchSeqRef.current += 1
+      setBuscando(false)
+      setResultadosBusca([])
+      setBuscaExecutada(false)
+      setErroBusca('')
+      return
+    }
+
+    if (/^\d{8,14}$/.test(trimmed)) {
+      void executarBusca(trimmed)
+      return
+    }
+
+    setBuscando(true)
+    searchTimeoutRef.current = setTimeout(() => {
+      void executarBusca(trimmed)
+    }, 250)
+  }
+
+  const limparBusca = () => {
+    if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current)
+    searchSeqRef.current += 1
+    setBusca('')
+    setBuscando(false)
+    setResultadosBusca([])
+    setBuscaExecutada(false)
+    setErroBusca('')
+  }
+
+  const handleBuscaKeyDown = (e) => {
+    if (e.key === 'Enter' && busca.trim()) {
+      e.preventDefault()
+      if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current)
+      void executarBusca(busca.trim())
+    }
+  }
+
+  const atualizarContexto = async ({ setorId = null, marcaId = null } = {}) => {
+    void carregarSetores({ silent: true })
+    if (busca.trim()) {
+      await executarBusca(busca.trim())
+      setMarcasPorSetor({})
+      setProdutosPorMarca({})
+      return
+    }
+
+    if (setorId !== undefined) {
+      await carregarMarcasDoSetor(setorId)
+      const marcaKey = getMarcaKey(setorId, marcaId)
+      const carregados = produtosPorMarca[marcaKey]?.items?.length || PAGE_SIZE_ESTOQUE
+      await carregarProdutosDaMarca(setorId, marcaId, {
+        offset: 0,
+        limit: Math.min(100, Math.max(PAGE_SIZE_ESTOQUE, carregados)),
+        append: false,
+      })
+    }
+  }
+
+  // Função disparada quando o leitor de câmera lê um código de barras
+  const handleCameraSucesso = async (codigo) => {
+    setCameraAtiva(false)
+    const cleanCode = String(codigo || '').trim()
+    if (!cleanCode) return
+
+    setBuscando(true)
+    setErroBusca('')
+    try {
+      const { data, error } = await supabase.rpc('buscar_estoque_produtos', {
+        p_termo: cleanCode,
+        p_limit: 10,
+      })
+      if (error) throw error
+
+      const hidratados = (Array.isArray(data?.items) ? data.items : []).map(hidratarProdutoEstoque)
+      if (hidratados.length > 0) {
+        const alvo = hidratados[0]
+        const varMatch = (alvo.variacoes || []).find((v) => v.codigo_barras === cleanCode)
+        setBusca(cleanCode)
+        setResultadosBusca(hidratados)
+        setBuscaExecutada(true)
+        setProdutoDestacadoId(alvo.id)
+        setVariacaoDestacadaId(varMatch?.id || alvo.matched_variacao_ids?.[0] || null)
+        setTimeout(() => {
+          setProdutoDestacadoId(null)
+          setVariacaoDestacadaId(null)
+        }, 5000)
+      } else {
+        setCodigoNaoEncontrado(cleanCode)
+      }
+    } catch (error) {
+      console.error('Erro ao localizar código via câmera:', error)
+      setCodigoNaoEncontrado(cleanCode)
+    } finally {
+      setBuscando(false)
+    }
+  }
+
+  const emModoBusca = busca.trim().length > 0
+
   return (
     <div className="max-w-5xl mx-auto p-4 md:p-8 animate-in fade-in duration-300">
-      <header className="mb-8 flex flex-col md:flex-row md:items-end justify-between gap-4">
+      <header className="mb-6 flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <button onClick={() => navigate('/admin-home')} className="text-blue-600 font-bold mb-2 flex items-center gap-1 hover:underline focus:outline-none">
             ← Voltar ao Painel
@@ -1029,49 +1233,259 @@ export default function Estoque() {
           <h1 className="text-3xl font-bold text-gray-800" style={{ letterSpacing: '-0.02em' }}>
             Visão de Estoque
           </h1>
-          <p className="text-[#86868B] mt-1 text-sm">Controle detalhado de remessas e capital.</p>
+          <p className="text-[#86868B] mt-1 text-sm">
+            {resumo.total_produtos > 0
+              ? `${resumo.total_setores} setor(es) • ${resumo.total_produtos} produto(s) • ${resumo.total_unidades} un. no catálogo`
+              : 'Controle detalhado de remessas e capital.'}
+          </p>
         </div>
 
-        {/* Botão que aciona a Câmera */}
-        <button 
+        <button
+          type="button"
           onClick={() => setCameraAtiva(true)}
-          className="bg-blue-600 hover:bg-blue-700 text-white font-bold px-6 py-3 rounded-xl flex items-center justify-center gap-2 shadow-md transition-transform active:scale-95"
+          className="bg-blue-600 hover:bg-blue-700 text-white font-bold px-6 py-3 rounded-xl flex items-center justify-center gap-2 shadow-md transition-transform active:scale-95 shrink-0"
         >
           <Camera size={20} />
           <span>Localizar Produto</span>
         </button>
       </header>
 
-      {carregando ? (
-        <div className="text-center py-20 text-gray-500 font-bold animate-pulse">Sincronizando com o banco de dados...</div>
-      ) : Object.keys(dadosAgrupados).length === 0 ? (
+      {/* BARRA DE BUSCA INTELIGENTE NO TOPO (ESTILO PDV) */}
+      <div className="mb-6 bg-white rounded-2xl border border-black/[0.08] p-3 shadow-xs">
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1">
+            <Search size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#6E6E73]" />
+            <input
+              type="text"
+              value={busca}
+              onChange={handleBuscaChange}
+              onKeyDown={handleBuscaKeyDown}
+              placeholder="Buscar por nome, variação, SKU ou bipar código de barras..."
+              className="w-full pl-11 pr-10 py-3 rounded-xl bg-[#F5F5F7] border border-black/[0.06] focus:bg-white focus:border-[#1D1D1F] outline-none text-sm sm:text-base font-medium text-[#1D1D1F] placeholder:text-[#86868B] transition-colors"
+            />
+            {busca && (
+              <button
+                type="button"
+                onClick={limparBusca}
+                aria-label="Limpar busca"
+                className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-full text-[#6E6E73] hover:text-[#1D1D1F] hover:bg-black/5"
+              >
+                <X size={16} />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {emModoBusca ? (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <p className="text-xs font-bold uppercase tracking-wider text-[#6E6E73]">
+              {buscando
+                ? 'Buscando em todo o catálogo...'
+                : `${resultadosBusca.length} resultado(s) para "${busca.trim()}"`}
+            </p>
+            <button
+              type="button"
+              onClick={limparBusca}
+              className="text-xs font-bold text-blue-600 hover:underline"
+            >
+              Voltar para Setores
+            </button>
+          </div>
+
+          {erroBusca && (
+            <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 font-medium">
+              {erroBusca}
+            </div>
+          )}
+
+          {buscando ? (
+            <div className="py-16 text-center text-gray-500 font-semibold flex items-center justify-center gap-2">
+              <Loader2 size={18} className="animate-spin" />
+              <span>Consultando catálogo...</span>
+            </div>
+          ) : buscaExecutada && resultadosBusca.length === 0 ? (
+            <div className="text-center py-16 bg-white rounded-3xl border border-dashed border-gray-200">
+              <Package size={34} className="mx-auto mb-3 text-gray-300" />
+              <p className="text-gray-600 font-semibold">Nenhum produto ou variação encontrado.</p>
+              <p className="text-xs text-gray-400 mt-1">Tente outro nome, variação, SKU ou código de barras.</p>
+            </div>
+          ) : (
+            <div>
+              {resultadosBusca.map((p) => (
+                <ProdutoItem
+                  key={p.id}
+                  produto={p}
+                  onAtualizar={() => atualizarContexto()}
+                  produtoDestacadoId={produtoDestacadoId}
+                  variacaoDestacadaId={variacaoDestacadaId}
+                  variacaoDestacadaIds={p.matched_variacao_ids || []}
+                  expandirPorPadrao={Boolean(p.matched_variacao_ids?.length > 0 || resultadosBusca.length === 1)}
+                  mostrarCaminho
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      ) : carregandoSetores ? (
+        <div className="text-center py-20 text-gray-500 font-bold animate-pulse">
+          Sincronizando setores do estoque...
+        </div>
+      ) : erroSetores ? (
+        <div className="rounded-2xl border border-red-200 bg-red-50 p-6 text-center text-sm text-red-700 space-y-3">
+          <p className="font-semibold">{erroSetores}</p>
+          <button
+            type="button"
+            onClick={() => void carregarSetores()}
+            className="px-4 py-2 rounded-xl bg-red-600 text-white font-bold text-xs"
+          >
+            Tentar novamente
+          </button>
+        </div>
+      ) : setores.length === 0 ? (
         <div className="text-center py-20 bg-white rounded-3xl border-2 border-dashed border-gray-200">
           <Package size={36} className="mx-auto mb-3 text-gray-300" />
           <p className="text-gray-500 font-medium">Nenhum produto cadastrado no sistema.</p>
         </div>
       ) : (
-        <div className="space-y-10">
-          {Object.entries(dadosAgrupados).map(([setorNome, marcas]) => (
-            <div key={setorNome} className="bg-white rounded-3xl shadow-sm border border-gray-100 overflow-hidden">
+        <div className="space-y-4">
+          {setores.map((setor) => {
+            const setorKey = getSetorKey(setor.setor_id)
+            const setorAberto = Boolean(setoresAbertos[setorKey])
+            const marcasState = marcasPorSetor[setorKey] || {}
+            const marcasLista = marcasState.items || []
 
-              <div className="bg-[#1D1D1F] p-5">
-                <h2 className="text-white font-bold text-xl uppercase tracking-widest">{setorNome}</h2>
-              </div>
+            return (
+              <div key={setorKey} className="bg-white rounded-3xl shadow-sm border border-gray-100 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => toggleSetor(setor)}
+                  className="w-full bg-[#1D1D1F] hover:bg-black text-left p-5 flex items-center justify-between gap-4 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <h2 className="text-white font-bold text-lg sm:text-xl uppercase tracking-wider truncate">
+                      {setor.nome}
+                    </h2>
+                    <p className="text-xs text-gray-300 mt-0.5 tabular-nums">
+                      {setor.total_produtos} {setor.total_produtos === 1 ? 'produto' : 'produtos'} • {setor.total_unidades} un. • {setor.total_marcas} {setor.total_marcas === 1 ? 'marca' : 'marcas'}
+                    </p>
+                  </div>
 
-              <div className="p-5 md:p-8 space-y-2">
-                {Object.entries(marcas).map(([marcaNome, produtos]) => (
-                  <MarcaItem 
-                    key={marcaNome} 
-                    marcaNome={marcaNome} 
-                    produtos={produtos} 
-                    onAtualizar={carregarEstoque} 
-                    produtoDestacadoId={produtoDestacadoId}
-                    variacaoDestacadaId={variacaoDestacadaId}
-                  />
-                ))}
+                  <div className="flex items-center gap-2 shrink-0">
+                    {setor.zerados > 0 && (
+                      <span className="hidden sm:inline-block rounded-lg bg-red-500/20 border border-red-400/40 text-red-200 px-2.5 py-1 text-[11px] font-bold">
+                        {setor.zerados} esgotado(s)
+                      </span>
+                    )}
+                    <span className="text-white/80">
+                      {setorAberto ? <ChevronUp size={22} /> : <ChevronDown size={22} />}
+                    </span>
+                  </div>
+                </button>
+
+                {setorAberto && (
+                  <div className="p-4 md:p-6 space-y-3">
+                    {marcasState.loading ? (
+                      <div className="py-6 text-center text-xs font-semibold text-gray-500 flex items-center justify-center gap-2">
+                        <Loader2 size={15} className="animate-spin" />
+                        <span>Carregando marcas de {setor.nome}...</span>
+                      </div>
+                    ) : marcasState.error ? (
+                      <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-xs text-red-700">
+                        {marcasState.error}
+                      </div>
+                    ) : marcasLista.length === 0 ? (
+                      <p className="text-sm text-gray-500 py-3">Nenhuma marca ativa encontrada neste setor.</p>
+                    ) : (
+                      marcasLista.map((marca) => {
+                        const marcaKey = getMarcaKey(setor.setor_id, marca.marca_id)
+                        const marcaAberta = Boolean(marcasAbertas[marcaKey])
+                        const prodState = produtosPorMarca[marcaKey] || {}
+                        const produtosLista = prodState.items || []
+
+                        return (
+                          <div key={marcaKey} className="border-b border-gray-100 last:border-0 pb-3 last:pb-0">
+                            <button
+                              type="button"
+                              onClick={() => toggleMarca(setor.setor_id, marca)}
+                              className="w-full flex items-center justify-between gap-3 cursor-pointer hover:bg-gray-50 p-2.5 -ml-1 rounded-xl transition-colors text-left"
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <div className="w-1.5 h-6 bg-blue-500 rounded-full shrink-0" />
+                                <h3 className="text-blue-600 font-bold text-lg sm:text-xl tracking-tight truncate">
+                                  {marca.nome}
+                                </h3>
+                                <span className="text-xs font-bold text-blue-600 bg-blue-50 px-2.5 py-0.5 rounded-lg shrink-0 tabular-nums">
+                                  {marca.total_produtos} {marca.total_produtos === 1 ? 'item' : 'itens'} • {marca.total_unidades} un.
+                                </span>
+                              </div>
+                              <span className="text-blue-500 shrink-0">
+                                {marcaAberta ? <ChevronUp size={22} /> : <ChevronRight size={22} />}
+                              </span>
+                            </button>
+
+                            {marcaAberta && (
+                              <div className="pl-0 md:pl-4 mt-3 space-y-2">
+                                {prodState.loading ? (
+                                  <div className="py-6 text-center text-xs font-semibold text-gray-500 flex items-center justify-center gap-2">
+                                    <Loader2 size={15} className="animate-spin" />
+                                    <span>Carregando produtos de {marca.nome}...</span>
+                                  </div>
+                                ) : prodState.error ? (
+                                  <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-xs text-red-700">
+                                    {prodState.error}
+                                  </div>
+                                ) : produtosLista.length === 0 ? (
+                                  <p className="text-xs text-gray-400 italic py-2">Nenhum produto ativo nesta marca.</p>
+                                ) : (
+                                  <>
+                                    {produtosLista.map((p) => (
+                                      <ProdutoItem
+                                        key={p.id}
+                                        produto={p}
+                                        onAtualizar={() => atualizarContexto({ setorId: setor.setor_id, marcaId: marca.marca_id })}
+                                        produtoDestacadoId={produtoDestacadoId}
+                                        variacaoDestacadaId={variacaoDestacadaId}
+                                      />
+                                    ))}
+
+                                    {prodState.hasMore && (
+                                      <div className="pt-2 text-center">
+                                        <button
+                                          type="button"
+                                          disabled={prodState.loadingMore}
+                                          onClick={() =>
+                                            void carregarProdutosDaMarca(setor.setor_id, marca.marca_id, {
+                                              offset: prodState.nextOffset || produtosLista.length,
+                                              limit: PAGE_SIZE_ESTOQUE,
+                                              append: true,
+                                            })
+                                          }
+                                          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#F5F5F7] hover:bg-[#E5E5EA] text-xs font-bold text-[#1D1D1F] transition-colors disabled:opacity-50"
+                                        >
+                                          {prodState.loadingMore && <Loader2 size={14} className="animate-spin" />}
+                                          <span>
+                                            {prodState.loadingMore
+                                              ? 'Carregando mais...'
+                                              : `Carregar mais produtos (${produtosLista.length} de ${prodState.total})`}
+                                          </span>
+                                        </button>
+                                      </div>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )
+                      })
+                    )}
+                  </div>
+                )}
               </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
 

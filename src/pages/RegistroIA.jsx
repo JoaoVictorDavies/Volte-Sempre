@@ -448,6 +448,8 @@ export default function RegistroIA() {
           .update(updatePayload)
           .eq('id', data.produto_id)
           .eq('loja_id', profile.loja_id)
+          .select('id, codigo_barras')
+          .single()
         if (error) throw error
       } else if (type === 'cadastrar_produto_grade') {
         const nomePai = (data.nome_pai || '').trim()
@@ -520,6 +522,7 @@ export default function RegistroIA() {
           return id
         }
 
+        const loteItemsPayload = []
         for (let idx = 0; idx < itens.length; idx += 1) {
           const item = itens[idx]
           const nomeItem = (item.nome || '').trim()
@@ -537,22 +540,43 @@ export default function RegistroIA() {
             ? await resolveMarcaCached(item.marca_id, item.nova_marca_nome, setorIdItem)
             : null
 
+          loteItemsPayload.push({
+            name: nomeItem,
+            tipo: item.tipo === 'kit_fixo' ? 'kit_fixo' : 'solo',
+            codigo_barras: (item.codigo_barras || '').trim() || null,
+            marca_id: marcaIdItem,
+            quantity: Math.max(0, quantidade),
+            unit_cost: Number((Number.isFinite(precoCusto) && precoCusto >= 0 ? precoCusto : precoVenda * 0.5).toFixed(2)),
+            unit_price: Number(precoVenda.toFixed(2)),
+            data_validade: item.data_validade || null,
+          })
+        }
+
+        try {
           await callIdempotentRpc({
             userId: user.id,
-            operation: `agente_lote_${messageId}_${idx}`,
-            functionName: 'registrar_entrada_estoque',
-            payload: {
-              product_id: null,
-              name: nomeItem,
-              tipo: item.tipo === 'kit_fixo' ? 'kit_fixo' : 'solo',
-              codigo_barras: (item.codigo_barras || '').trim() || null,
-              marca_id: marcaIdItem,
-              quantity: Math.max(0, quantidade),
-              unit_cost: Number((Number.isFinite(precoCusto) && precoCusto >= 0 ? precoCusto : precoVenda * 0.5).toFixed(2)),
-              unit_price: Number(precoVenda.toFixed(2)),
-              data_validade: item.data_validade || null,
-            },
+            operation: `agente_lote_${messageId}`,
+            functionName: 'cadastrar_lote_produtos',
+            payload: { itens: loteItemsPayload },
           })
+        } catch (loteRpcErr) {
+          const msgErr = String(loteRpcErr?.message || '')
+          const rpcAusente = loteRpcErr?.code === 'PGRST202'
+            || loteRpcErr?.code === '42883'
+            || msgErr.includes('Could not find the function')
+          if (!rpcAusente) throw loteRpcErr
+
+          for (let idx = 0; idx < loteItemsPayload.length; idx += 1) {
+            await callIdempotentRpc({
+              userId: user.id,
+              operation: `agente_lote_${messageId}_${idx}`,
+              functionName: 'registrar_entrada_estoque',
+              payload: {
+                product_id: null,
+                ...loteItemsPayload[idx],
+              },
+            })
+          }
         }
       } else if (type === 'atualizar_grade_produtos') {
         const variacoes = Array.isArray(data.variacoes) ? data.variacoes : []
@@ -601,6 +625,8 @@ export default function RegistroIA() {
             })
             .eq('id', v.produto_id)
             .eq('loja_id', profile.loja_id)
+            .select('id, codigo_barras')
+            .single()
           if (error) throw error
         }
       }
