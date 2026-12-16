@@ -5296,18 +5296,32 @@ create policy importacao_itens_tenant_all on public.importacao_itens
 
 do $$
 begin
-  insert into storage.buckets (id, name, public, file_size_limit)
-  values ('importacoes-backup', 'importacoes-backup', false, 52428800)
+  insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+  values ('importacoes-backup', 'importacoes-backup', false, 52428800, null)
   on conflict (id) do update
     set public = false,
-        file_size_limit = 52428800;
+        file_size_limit = 52428800,
+        allowed_mime_types = null;
+
+  insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+  values ('produtos', 'produtos', true, 52428800, null)
+  on conflict (id) do update
+    set public = true,
+        file_size_limit = 52428800,
+        allowed_mime_types = null;
 
   drop policy if exists importacoes_backup_select on storage.objects;
   create policy importacoes_backup_select on storage.objects
     for select to authenticated
     using (
       bucket_id = 'importacoes-backup'
-      and (storage.foldername(name))[1] = (select public.minha_loja_id()::text)
+      and (
+        (storage.foldername(name))[1] = (select public.minha_loja_id()::text)
+        or (
+          (storage.foldername(name))[1] = 'import-backups'
+          and (storage.foldername(name))[2] = (select public.minha_loja_id()::text)
+        )
+      )
     );
 
   drop policy if exists importacoes_backup_insert on storage.objects;
@@ -5315,7 +5329,13 @@ begin
     for insert to authenticated
     with check (
       bucket_id = 'importacoes-backup'
-      and (storage.foldername(name))[1] = (select public.minha_loja_id()::text)
+      and (
+        (storage.foldername(name))[1] = (select public.minha_loja_id()::text)
+        or (
+          (storage.foldername(name))[1] = 'import-backups'
+          and (storage.foldername(name))[2] = (select public.minha_loja_id()::text)
+        )
+      )
     );
 
   drop policy if exists importacoes_backup_update on storage.objects;
@@ -5323,11 +5343,23 @@ begin
     for update to authenticated
     using (
       bucket_id = 'importacoes-backup'
-      and (storage.foldername(name))[1] = (select public.minha_loja_id()::text)
+      and (
+        (storage.foldername(name))[1] = (select public.minha_loja_id()::text)
+        or (
+          (storage.foldername(name))[1] = 'import-backups'
+          and (storage.foldername(name))[2] = (select public.minha_loja_id()::text)
+        )
+      )
     )
     with check (
       bucket_id = 'importacoes-backup'
-      and (storage.foldername(name))[1] = (select public.minha_loja_id()::text)
+      and (
+        (storage.foldername(name))[1] = (select public.minha_loja_id()::text)
+        or (
+          (storage.foldername(name))[1] = 'import-backups'
+          and (storage.foldername(name))[2] = (select public.minha_loja_id()::text)
+        )
+      )
     );
 
   drop policy if exists importacoes_backup_delete on storage.objects;
@@ -5335,7 +5367,13 @@ begin
     for delete to authenticated
     using (
       bucket_id = 'importacoes-backup'
-      and (storage.foldername(name))[1] = (select public.minha_loja_id()::text)
+      and (
+        (storage.foldername(name))[1] = (select public.minha_loja_id()::text)
+        or (
+          (storage.foldername(name))[1] = 'import-backups'
+          and (storage.foldername(name))[2] = (select public.minha_loja_id()::text)
+        )
+      )
     );
 exception
   when insufficient_privilege or undefined_table then

@@ -24,6 +24,8 @@ import {
   uploadImportFileToBackupStorage,
 } from '../utils/mediaUpload'
 
+const ALLOWED_EXTERNAL_EXT_RE = /\.(csv|tsv|txt|json|ndjson|sql)$/i
+
 const CANONICAL_FIELDS = [
   { key: 'nome', label: 'Nome do Produto', required: true },
   { key: 'preco_venda', label: 'Preço de Venda', required: true },
@@ -100,6 +102,11 @@ export default function ImportarSistemaExterno({ onVoltar }) {
 
     setErro('')
     setDuplicadoInfo(null)
+    if (!ALLOWED_EXTERNAL_EXT_RE.test(String(file.name || ''))) {
+      setErro(`Formato não suportado em "${file.name}". Selecione um arquivo .csv, .tsv, .txt, .json, .ndjson ou .sql.`)
+      if (fileRef.current) fileRef.current.value = ''
+      return
+    }
     setAnalisando(true)
 
     try {
@@ -203,7 +210,14 @@ export default function ImportarSistemaExterno({ onVoltar }) {
 
           <button
             type="button"
-            onClick={() => void cancelarImportacao(jobSistemaAtual.id)}
+            onClick={async () => {
+              setErro('')
+              try {
+                await cancelarImportacao(jobSistemaAtual.id)
+              } catch (err) {
+                setErro(err?.message || 'Não foi possível interromper a importação.')
+              }
+            }}
             className="inline-flex items-center gap-1.5 rounded-xl border border-black/10 px-3 py-2 text-xs font-semibold text-[#1D1D1F] hover:bg-gray-50"
           >
             <Square size={12} fill="currentColor" />
@@ -280,9 +294,14 @@ export default function ImportarSistemaExterno({ onVoltar }) {
             </div>
             <button
               type="button"
-              onClick={() => {
-                void cancelarImportacao(analiseData.job.id)
-                setAnaliseData(null)
+              onClick={async () => {
+                setErro('')
+                try {
+                  await cancelarImportacao(analiseData.job.id)
+                  setAnaliseData(null)
+                } catch (err) {
+                  setErro(err?.message || 'Não foi possível cancelar a análise.')
+                }
               }}
               className="self-start rounded-xl border border-black/10 px-3.5 py-2 text-xs font-semibold text-[#6E6E73] hover:text-rose-600"
             >
@@ -533,7 +552,6 @@ export default function ImportarSistemaExterno({ onVoltar }) {
 
         <input
           type="file"
-          accept=".csv,.tsv,.txt,.json,.ndjson,.sql,text/csv,application/json,application/sql,text/plain"
           ref={fileRef}
           onChange={(e) => void handleSelecionarArquivo(e)}
           className="hidden"

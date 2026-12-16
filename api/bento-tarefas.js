@@ -595,27 +595,52 @@ export default async function handler(req, res) {
           }
 
           let mensagensHistorico = []
+          let convMetaRow = null
           if (claimed.conversa_id) {
+            let convRes = await dbWrite
+              .from('bento_conversas')
+              .select('id, metadados')
+              .eq('id', claimed.conversa_id)
+              .eq('loja_id', lojaId)
+              .maybeSingle()
+            if (convRes.error?.code === '42703') {
+              convRes = await dbWrite
+                .from('bento_conversas')
+                .select('id')
+                .eq('id', claimed.conversa_id)
+                .eq('loja_id', lojaId)
+                .maybeSingle()
+            }
+            convMetaRow = convRes.data || null
+
             const { data: msgsDb } = await supabase
               .from('bento_mensagens')
-              .select('id, role, conteudo')
+              .select('id, role, conteudo, proposed_action, action_status')
               .eq('conversa_id', claimed.conversa_id)
               .eq('loja_id', lojaId)
               .in('role', ['user', 'assistant'])
               .neq('status', 'interrompida')
               .order('criado_em', { ascending: true })
-              .limit(16)
-            mensagensHistorico = (msgsDb || []).map((m) => ({
-              role: m.role,
-              text:
-                textoTranscrito && payloadWorking.mensagem_usuario_id && m.id === payloadWorking.mensagem_usuario_id
-                  ? textoTranscrito
-                  : m.conteudo,
-            }))
+              .limit(24)
+
+            mensagensHistorico = (msgsDb || []).map((m) => {
+              const baseText = textoTranscrito && payloadWorking.mensagem_usuario_id && m.id === payloadWorking.mensagem_usuario_id
+                ? textoTranscrito
+                : m.conteudo
+              const actionNote = m.role === 'assistant' && m.proposed_action
+                ? `\n[Rascunho proposto nessa rodada (${m.action_status || 'pending'}): ${JSON.stringify(m.proposed_action.data || m.proposed_action)}]`
+                : ''
+              return {
+                role: m.role,
+                text: `${baseText || ''}${actionNote}`,
+              }
+            })
           }
           if (mensagensHistorico.length === 0 && (textoTranscrito || payloadWorking.texto)) {
             mensagensHistorico = [{ role: 'user', text: String(textoTranscrito || payloadWorking.texto) }]
           }
+
+          const draftMemory = convMetaRow?.metadados?.rascunho_ativo || null
 
           const out = claimed.tipo === 'financeiro'
             ? await runFinanceiroInference({
@@ -636,6 +661,7 @@ export default async function handler(req, res) {
                 profile,
                 messages: mensagensHistorico,
                 isCatalogoMode: claimed.tipo === 'catalogo',
+                draftMemory,
               })
 
           // Verifica se usuário interrompeu enquanto o modelo respondia
@@ -678,10 +704,26 @@ export default async function handler(req, res) {
             if (errInsMsg) throw errInsMsg
             mensagemAssistente = assistantRow
 
-            await dbWrite
+            const nextMeta = convMetaRow?.metadados && typeof convMetaRow.metadados === 'object'
+              ? { ...convMetaRow.metadados }
+              : {}
+            if (out.updatedDraft !== undefined) {
+              nextMeta.rascunho_ativo = out.updatedDraft || null
+            }
+
+            const updConvRes = await dbWrite
               .from('bento_conversas')
-              .update({ atualizado_em: new Date().toISOString() })
+              .update({
+                metadados: nextMeta,
+                atualizado_em: new Date().toISOString(),
+              })
               .eq('id', claimed.conversa_id)
+            if (updConvRes.error?.code === '42703') {
+              await dbWrite
+                .from('bento_conversas')
+                .update({ atualizado_em: new Date().toISOString() })
+                .eq('id', claimed.conversa_id)
+            }
           }
 
           const { data: doneRow } = await dbWrite
@@ -1144,10 +1186,56 @@ export default async function handler(req, res) {
     }
 
     // ========================================================================
-    // 5. LIMPAR ARQUIVOS TEMPORÁRIOS APÓS CONFIRMAÇÃO / DESCARTE DO MODAL
+    // 5. LIMPAR ARQUIVOS TEMPORÁRIOS / DESCARTAR TAREFA DEFINITIVAMENTE NO BANCO
     // ========================================================================
+    if (action === 'descartar_tarefa') {
+      const tarefaId = req.body?.tarefa_id
+      if (!tarefaId) {
+        return res.status(400).json({ error: 'Identificador da tarefa não informado.' })
+      }
+      const { data: tarefa, error: errFind } = await dbWrite
+        .from('bento_tarefas')
+        .select('*')
+        .eq('id', tarefaId)
+        .eq('loja_id', lojaId)
+        .eq('usuario_id', userId)
+        .maybeSingle()
+      if (errFind) throw errFind
+      if (!tarefa) {
+        return res.status(404).json({ error: 'Solicitação não encontrada.' })
+      }
+
+      await deleteStoragePaths({
+        supabaseAdmin,
+        supabaseUser: supabase,
+        bucket: tarefa.storage_bucket || TEMP_BUCKET,
+        paths: collectStoragePathsFromTask(tarefa),
+      })
+
+      const nowIso = new Date().toISOString()
+      const { data: discardedRow, error: errUpd } = await dbWrite
+        .from('bento_tarefas')
+        .update({
+          status: 'cancelada',
+          storage_path: null,
+          resultado: null,
+          erro_mensagem: null,
+          cancelado_em: nowIso,
+          atualizado_em: nowIso,
+        })
+        .eq('id', tarefa.id)
+        .eq('loja_id', lojaId)
+        .eq('usuario_id', userId)
+        .select('*')
+        .single()
+      if (errUpd) throw errUpd
+
+      return res.status(200).json({ ok: true, tarefa: discardedRow })
+    }
+
     if (action === 'limpar_temp') {
       const tarefaId = req.body?.tarefa_id
+      const marcarConsumida = Boolean(req.body?.marcar_consumida)
       if (!tarefaId) {
         return res.status(400).json({ error: 'Identificador da tarefa não informado.' })
       }
@@ -1159,6 +1247,7 @@ export default async function handler(req, res) {
         .eq('usuario_id', userId)
         .maybeSingle()
 
+      let updatedTask = tarefa || null
       if (tarefa) {
         await deleteStoragePaths({
           supabaseAdmin,
@@ -1166,13 +1255,28 @@ export default async function handler(req, res) {
           bucket: tarefa.storage_bucket || TEMP_BUCKET,
           paths: collectStoragePathsFromTask(tarefa),
         })
-        await dbWrite
+        const nowIso = new Date().toISOString()
+        const updFields = marcarConsumida
+          ? {
+              status: 'cancelada',
+              storage_path: null,
+              cancelado_em: nowIso,
+              atualizado_em: nowIso,
+            }
+          : {
+              storage_path: null,
+              atualizado_em: nowIso,
+            }
+        const { data: updRow } = await dbWrite
           .from('bento_tarefas')
-          .update({ storage_path: null, atualizado_em: new Date().toISOString() })
+          .update(updFields)
           .eq('id', tarefa.id)
+          .select('*')
+          .maybeSingle()
+        if (updRow) updatedTask = updRow
       }
 
-      return res.status(200).json({ ok: true })
+      return res.status(200).json({ ok: true, tarefa: updatedTask })
     }
 
     // ========================================================================
@@ -1194,6 +1298,25 @@ export default async function handler(req, res) {
         .select('*')
         .maybeSingle()
       if (errUpd) throw errUpd
+
+      if (actionStatus === 'confirmed' && updatedMsg?.conversa_id) {
+        try {
+          const { data: conv } = await dbWrite
+            .from('bento_conversas')
+            .select('id, metadados')
+            .eq('id', updatedMsg.conversa_id)
+            .maybeSingle()
+          if (conv?.id) {
+            const metaClean = { ...(conv.metadados || {}), rascunho_ativo: null }
+            await dbWrite
+              .from('bento_conversas')
+              .update({ metadados: metaClean, atualizado_em: new Date().toISOString() })
+              .eq('id', conv.id)
+          }
+        } catch {
+          // não bloqueante caso coluna metadados ainda não exista
+        }
+      }
 
       return res.status(200).json({ ok: true, mensagem: updatedMsg })
     }
@@ -1234,6 +1357,15 @@ export default async function handler(req, res) {
           .eq('conversa_id', conv.id)
           .eq('loja_id', lojaId)
           .eq('usuario_id', userId)
+
+        try {
+          await dbWrite
+            .from('bento_conversas')
+            .update({ metadados: {}, atualizado_em: new Date().toISOString() })
+            .eq('id', conv.id)
+        } catch {
+          // não bloqueante
+        }
       }
 
       return res.status(200).json({ ok: true })

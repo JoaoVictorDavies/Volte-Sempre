@@ -19,36 +19,10 @@ import { useAuth } from '../context/useAuth'
 import { useBentoJobs } from '../context/useBentoJobs'
 import { dispararNotificacao } from '../services/notificacoes'
 import { callIdempotentRpc } from '../services/idempotentRpc'
-import { formatFileSize, optimizeImageForUpload } from '../utils/mediaUpload'
+import { formatFileSize, generateSafeId, optimizeImageForUpload } from '../utils/mediaUpload'
 import LeitorCamera from './LeitorCamera'
 import { BentoAvatar, BentoBadge } from './BentoIdentity'
 import BentoWorkingScene from './BentoWorkingScene'
-
-const STORAGE_CONSUMED_FOTO_KEY = 'volte_bento_foto_consumed_v1'
-
-function getConsumedFotoIds() {
-  try {
-    const raw = sessionStorage.getItem(STORAGE_CONSUMED_FOTO_KEY)
-    const parsed = raw ? JSON.parse(raw) : []
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    return []
-  }
-}
-
-function markConsumedFotoId(tarefaId) {
-  if (!tarefaId) return
-  try {
-    const prev = getConsumedFotoIds()
-    if (prev.includes(tarefaId)) return
-    sessionStorage.setItem(
-      STORAGE_CONSUMED_FOTO_KEY,
-      JSON.stringify([tarefaId, ...prev].slice(0, 30)),
-    )
-  } catch {
-    // ignore storage errors
-  }
-}
 
 function normalizeText(value) {
   return String(value || '')
@@ -70,6 +44,7 @@ export default function CadastroPorFoto({
   const {
     iniciarAnaliseFoto,
     cancelarTarefa,
+    descartarTarefa,
     limparArquivosTemporarios,
     getTarefaAtivaPorTipo,
     getUltimaTarefaPorTipo,
@@ -158,8 +133,6 @@ export default function CadastroPorFoto({
     }
 
     if (!ultimaTarefaFoto) return undefined
-    const consumed = getConsumedFotoIds()
-    if (consumed.includes(ultimaTarefaFoto.id)) return undefined
     if (hydratedTaskRef.current === `${ultimaTarefaFoto.id}:${ultimaTarefaFoto.status}`) return undefined
 
     if (!['concluida', 'imagem_invalida', 'erro'].includes(ultimaTarefaFoto.status)) {
@@ -282,8 +255,11 @@ export default function CadastroPorFoto({
   const resetarFluxo = (proximaEtapa = 'escolha') => {
     pararStreamCamera()
     if (tarefaFotoAtual?.id) {
-      markConsumedFotoId(tarefaFotoAtual.id)
-      void limparArquivosTemporarios(tarefaFotoAtual.id)
+      if (proximaEtapa === 'sucesso') {
+        void limparArquivosTemporarios(tarefaFotoAtual.id, { marcarConsumida: true })
+      } else {
+        void descartarTarefa(tarefaFotoAtual.id)
+      }
     }
     if (fotoPreviewUrl && fotoPreviewUrl.startsWith('blob:')) {
       URL.revokeObjectURL(fotoPreviewUrl)
@@ -372,7 +348,7 @@ export default function CadastroPorFoto({
       setTamanhoFotoInfo(
         `${formatFileSize(otimizada.compressedSize)} (original ${formatFileSize(otimizada.originalSize)})`,
       )
-      setOperacaoKey(crypto.randomUUID())
+      setOperacaoKey(generateSafeId())
       setEtapa('analisando')
       setAvisoIA('')
       setErroFotoInvalida('')
@@ -403,7 +379,6 @@ export default function CadastroPorFoto({
     if (!alvoId || interrompendo) return
     setInterrompendo(true)
     try {
-      markConsumedFotoId(alvoId)
       await cancelarTarefa(alvoId)
       resetarFluxo('escolha')
     } finally {
@@ -507,7 +482,7 @@ export default function CadastroPorFoto({
     setSalvando(true)
 
     try {
-      const opId = operacaoKey || crypto.randomUUID()
+      const opId = operacaoKey || generateSafeId()
       const resolvedSetorId = await ensureSetor()
       const resolvedMarcaId = await ensureMarca(resolvedSetorId)
 
@@ -559,8 +534,7 @@ export default function CadastroPorFoto({
 
       setUltimoSalvoNome(nomeLimpo)
       if (tarefaFotoAtual?.id) {
-        markConsumedFotoId(tarefaFotoAtual.id)
-        void limparArquivosTemporarios(tarefaFotoAtual.id)
+        void limparArquivosTemporarios(tarefaFotoAtual.id, { marcarConsumida: true })
       }
       void dispararNotificacao({
         modulo: 'agente_ia',
@@ -630,6 +604,13 @@ export default function CadastroPorFoto({
               Fotografe a embalagem para o Bento ler nome, marca, setor e validade visíveis no rótulo, e finalize o cadastro na tela de conferência.
             </p>
           </div>
+
+          {cameraErro && (
+            <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-900 flex items-start gap-2.5">
+              <AlertTriangle size={16} className="text-rose-700 shrink-0 mt-0.5" />
+              <span>{cameraErro}</span>
+            </div>
+          )}
 
           {avisoDuplicado && (
             <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

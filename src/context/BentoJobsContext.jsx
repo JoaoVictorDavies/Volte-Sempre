@@ -161,9 +161,26 @@ export function BentoJobsProvider({ children }) {
   const cancelarImportacao = useCallback(async (jobId) => {
     if (!jobId) return null
     const res = await callBentoTarefasApi({ action: 'import_cancelar', job_id: jobId })
-    if (res?.job) upsertImportJobLocal(res.job)
+    setImportJobs((prev) => prev.filter((j) => j.id !== jobId))
+    void recarregarImportacoes()
     return res?.job || null
-  }, [upsertImportJobLocal])
+  }, [recarregarImportacoes])
+
+  const excluirItemImportacao = useCallback(async (jobId, itemId) => {
+    if (!jobId || !itemId) return null
+    const res = await callBentoTarefasApi({
+      action: 'import_excluir_item',
+      job_id: jobId,
+      item_id: itemId,
+    })
+    if (res?.job_canceled) {
+      setImportJobs((prev) => prev.filter((j) => j.id !== jobId))
+      void recarregarImportacoes()
+    } else if (res?.job) {
+      upsertImportJobLocal(res.job)
+    }
+    return res
+  }, [recarregarImportacoes, upsertImportJobLocal])
 
   const retentarErrosImportacao = useCallback(async (jobId) => {
     if (!jobId) return null
@@ -562,17 +579,46 @@ export function BentoJobsProvider({ children }) {
     return res?.tarefa || null
   }, [appendMensagemContexto, upsertTarefaLocal])
 
-  const limparArquivosTemporarios = useCallback(async (tarefaId) => {
+  const descartarTarefa = useCallback(async (tarefaId) => {
+    if (!tarefaId) return null
+    const controller = controllersRef.current.get(tarefaId)
+    if (controller) {
+      controller.abort()
+      controllersRef.current.delete(tarefaId)
+    }
+    inFlightExecRef.current.delete(tarefaId)
+
+    const res = await callBentoTarefasApi({
+      action: 'descartar_tarefa',
+      tarefa_id: tarefaId,
+    })
+    if (res?.tarefa) {
+      upsertTarefaLocal(res.tarefa)
+    }
+    return res?.tarefa || null
+  }, [upsertTarefaLocal])
+
+  const limparArquivosTemporarios = useCallback(async (tarefaId, { marcarConsumida = false } = {}) => {
     if (!tarefaId) return
     try {
-      await callBentoTarefasApi({ action: 'limpar_temp', tarefa_id: tarefaId })
-      setTarefas((prev) =>
-        prev.map((t) => (t.id === tarefaId ? { ...t, storage_path: null } : t)),
-      )
+      const res = await callBentoTarefasApi({
+        action: 'limpar_temp',
+        tarefa_id: tarefaId,
+        marcar_consumida: Boolean(marcarConsumida),
+      })
+      if (res?.tarefa) {
+        upsertTarefaLocal(res.tarefa)
+      } else {
+        setTarefas((prev) =>
+          prev.map((t) => (t.id === tarefaId
+            ? { ...t, storage_path: null, ...(marcarConsumida ? { status: 'cancelada' } : {}) }
+            : t)),
+        )
+      }
     } catch {
       // limpeza silenciosa
     }
-  }, [])
+  }, [upsertTarefaLocal])
 
   const atualizarStatusAcaoMensagem = useCallback(async (contexto, mensagemId, actionStatus) => {
     setMensagensPorContexto((prev) => ({
@@ -801,6 +847,7 @@ export function BentoJobsProvider({ children }) {
       iniciarAnaliseFoto,
       iniciarImportacaoLote,
       cancelarTarefa,
+      descartarTarefa,
       limparArquivosTemporarios,
       atualizarStatusAcaoMensagem,
       limparConversa,
@@ -814,6 +861,7 @@ export function BentoJobsProvider({ children }) {
       recarregarImportacoes,
       processarEtapaImportacao,
       cancelarImportacao,
+      excluirItemImportacao,
       retentarErrosImportacao,
     }),
     [
@@ -823,9 +871,11 @@ export function BentoJobsProvider({ children }) {
       carregarConversa,
       carregandoContexto,
       conversasCarregadas,
+      descartarTarefa,
       enviarAudioBento,
       enviarMensagemBento,
       erroContexto,
+      excluirItemImportacao,
       getTarefaAtivaPorTipo,
       getUltimaTarefaPorTipo,
       importArquivos,

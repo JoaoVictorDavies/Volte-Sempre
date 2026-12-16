@@ -25,8 +25,11 @@ import { BentoBadge } from './BentoIdentity'
 import {
   computeFileSha256,
   formatFileSize,
+  generateSafeId,
   uploadImportFileToBackupStorage,
 } from '../utils/mediaUpload'
+
+const ALLOWED_NOTE_EXT_RE = /\.(xml|pdf|jpe?g|png|webp|heic|heif|bmp)$/i
 
 async function callImportApi(body) {
   const response = await authorizedFetch('/api/bento-tarefas', {
@@ -57,6 +60,7 @@ export default function RegistroIALote({ onVoltar }) {
     upsertImportJobLocal,
     recarregarImportacoes,
     cancelarImportacao,
+    excluirItemImportacao,
     retentarErrosImportacao,
     setViewActive,
   } = useBentoJobs()
@@ -76,6 +80,8 @@ export default function RegistroIALote({ onVoltar }) {
   const [reviewJobId, setReviewJobId] = useState(null)
   const [reviewItens, setReviewItens] = useState([])
   const [carregandoRevisao, setCarregandoRevisao] = useState(false)
+  const [descartandoLote, setDescartandoLote] = useState(false)
+  const [excluindoItemId, setExcluindoItemId] = useState(null)
   const [markupLoteInput, setMarkupLoteInput] = useState('80')
   const [setorPadraoId, setSetorPadraoId] = useState('')
   const [marcaPadraoId, setMarcaPadraoId] = useState('')
@@ -142,6 +148,17 @@ export default function RegistroIALote({ onVoltar }) {
     try {
       const adicionados = []
       for (const file of files) {
+        const lowerName = String(file.name || '').toLowerCase()
+        const mime = String(file.type || '').toLowerCase()
+        const validFormat = ALLOWED_NOTE_EXT_RE.test(lowerName)
+          || mime.startsWith('image/')
+          || mime === 'application/pdf'
+          || mime.includes('xml')
+        if (!validFormat) {
+          setAvisoErro(`Formato não suportado em "${file.name}". Envie apenas XML de NF-e, PDF ou fotos da nota (JPG/PNG/WEBP).`)
+          continue
+        }
+
         const sha256 = await computeFileSha256(file)
         const check = await callImportApi({
           action: 'import_verificar_hash',
@@ -158,7 +175,7 @@ export default function RegistroIALote({ onVoltar }) {
           continue
         }
         adicionados.push({
-          id: crypto.randomUUID(),
+          id: generateSafeId(),
           file,
           sha256,
           name: file.name,
@@ -316,6 +333,43 @@ export default function RegistroIALote({ onVoltar }) {
     }
   }
 
+  const handleDescartarLote = async (jobIdOverride = null) => {
+    const targetId = jobIdOverride || reviewJobId || jobNotaAtual?.id
+    if (!targetId || descartandoLote) return
+    setAvisoErro('')
+    setDescartandoLote(true)
+    try {
+      await cancelarImportacao(targetId)
+      loadedReviewJobRef.current = null
+      setReviewItens([])
+      setReviewJobId(null)
+    } catch (err) {
+      setAvisoErro(err?.message || 'Não foi possível descartar o lote de importação.')
+    } finally {
+      setDescartandoLote(false)
+    }
+  }
+
+  const handleExcluirItemRevisao = async (itemId) => {
+    if (!reviewJobId || !itemId || excluindoItemId) return
+    setAvisoErro('')
+    setExcluindoItemId(itemId)
+    try {
+      const res = await excluirItemImportacao(reviewJobId, itemId)
+      if (res?.job_canceled) {
+        loadedReviewJobRef.current = null
+        setReviewItens([])
+        setReviewJobId(null)
+      } else {
+        setReviewItens((prev) => prev.filter((row) => row.id !== itemId))
+      }
+    } catch (err) {
+      setAvisoErro(err?.message || 'Não foi possível excluir este item do banco de dados.')
+    } finally {
+      setExcluindoItemId(null)
+    }
+  }
+
   const marcasFiltradasPadrao = setorPadraoId
     ? marcas.filter((m) => m.setor_id === setorPadraoId)
     : marcas
@@ -324,6 +378,7 @@ export default function RegistroIALote({ onVoltar }) {
   const emPersistencia = jobNotaAtual?.fase === 'persistencia'
   const emRevisao = jobNotaAtual?.fase === 'revisao' && reviewJobId === jobNotaAtual.id
   const concluidaNota = jobNotaAtual?.fase === 'concluida'
+  const erroNota = jobNotaAtual?.fase === 'erro'
 
   if (emExtracao || emPersistencia) {
     const totalEtapas = Math.max(1, Number(jobNotaAtual.total_etapas || 1))
@@ -349,11 +404,12 @@ export default function RegistroIALote({ onVoltar }) {
           </div>
           <button
             type="button"
-            onClick={() => void cancelarImportacao(jobNotaAtual.id)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-black/10 px-3 py-2 text-xs font-semibold text-[#1D1D1F] hover:bg-gray-50"
+            disabled={descartandoLote}
+            onClick={() => void handleDescartarLote(jobNotaAtual.id)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-black/10 px-3 py-2 text-xs font-semibold text-[#1D1D1F] hover:bg-gray-50 disabled:opacity-50"
           >
             <Square size={12} fill="currentColor" />
-            <span>Interromper</span>
+            <span>{descartandoLote ? 'Interrompendo...' : 'Interromper'}</span>
           </button>
         </div>
 
@@ -401,10 +457,11 @@ export default function RegistroIALote({ onVoltar }) {
             </div>
             <button
               type="button"
-              onClick={() => void cancelarImportacao(jobNotaAtual.id)}
-              className="self-start rounded-xl border border-black/10 px-3.5 py-2 text-xs font-semibold text-[#6E6E73] hover:text-rose-600"
+              disabled={descartandoLote}
+              onClick={() => void handleDescartarLote(jobNotaAtual?.id)}
+              className="self-start rounded-xl border border-black/10 px-3.5 py-2 text-xs font-semibold text-[#6E6E73] hover:text-rose-600 disabled:opacity-50"
             >
-              Descartar lote
+              {descartandoLote ? 'Descartando...' : 'Descartar lote'}
             </button>
           </div>
 
@@ -533,19 +590,35 @@ export default function RegistroIALote({ onVoltar }) {
                       )}
                     </div>
 
-                    <select
-                      value={row.modo_acao}
-                      onChange={(e) =>
-                        atualizarItemRevisao(row.id, (r) => ({ ...r, modo_acao: e.target.value }))
-                      }
-                      className="rounded-lg border border-black/15 bg-[#FAFAFA] px-2.5 py-1 text-xs font-bold text-[#1D1D1F]"
-                    >
-                      {row.produto_existente_id && (
-                        <option value="atualizar_estoque">Somar estoque / atualizar custo</option>
-                      )}
-                      <option value="criar">Criar novo item</option>
-                      <option value="ignorar">Ignorar item</option>
-                    </select>
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={row.modo_acao}
+                        onChange={(e) =>
+                          atualizarItemRevisao(row.id, (r) => ({ ...r, modo_acao: e.target.value }))
+                        }
+                        className="rounded-lg border border-black/15 bg-[#FAFAFA] px-2.5 py-1 text-xs font-bold text-[#1D1D1F]"
+                      >
+                        {row.produto_existente_id && (
+                          <option value="atualizar_estoque">Somar estoque / atualizar custo</option>
+                        )}
+                        <option value="criar">Criar novo item</option>
+                        <option value="ignorar">Ignorar item</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={excluindoItemId === row.id}
+                        onClick={() => void handleExcluirItemRevisao(row.id)}
+                        className="p-1.5 rounded-lg border border-black/10 text-[#6E6E73] hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 transition-colors disabled:opacity-50"
+                        title="Excluir item definitivamente"
+                        aria-label="Excluir item"
+                      >
+                        {excluindoItemId === row.id ? (
+                          <Loader2 size={14} className="animate-spin" />
+                        ) : (
+                          <Trash2 size={14} />
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
@@ -760,6 +833,31 @@ export default function RegistroIALote({ onVoltar }) {
 
   return (
     <div className="w-full max-w-2xl mx-auto space-y-4 pb-6">
+      {erroNota && (
+        <div className="rounded-3xl bg-white border border-rose-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
+          <div className="flex items-start gap-3">
+            <AlertTriangle size={22} className="text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm font-bold text-[#1D1D1F]">
+                Não foi possível concluir a leitura do lote
+              </p>
+              <p className="text-xs text-rose-700 mt-0.5">
+                {jobNotaAtual.erro_mensagem || 'Falha ao extrair os produtos do arquivo enviado.'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={descartandoLote}
+            onClick={() => void handleDescartarLote(jobNotaAtual.id)}
+            className="self-start sm:self-center inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-800 px-3.5 py-2 text-xs font-bold hover:bg-rose-100 disabled:opacity-50"
+          >
+            <Trash2 size={13} />
+            <span>{descartandoLote ? 'Removendo...' : 'Limpar aviso'}</span>
+          </button>
+        </div>
+      )}
+
       {concluidaNota && (
         <div className="rounded-3xl bg-white border border-emerald-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
           <div className="flex items-start gap-3">
@@ -834,7 +932,6 @@ export default function RegistroIALote({ onVoltar }) {
 
         <input
           type="file"
-          accept=".xml,application/xml,text/xml,application/pdf,.pdf,image/*"
           multiple
           ref={fileInputRef}
           onChange={(e) => void handleSelecionarArquivos(e)}
