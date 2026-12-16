@@ -9,9 +9,12 @@ import {
   History,
   Layers,
   Loader2,
+  Play,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Square,
+  Trash2,
   Upload,
 } from 'lucide-react'
 import { authorizedFetch } from '../services/apiAuth'
@@ -74,11 +77,16 @@ export default function ImportarSistemaExterno({ onVoltar }) {
   } = useBentoJobs()
 
   const fileRef = useRef(null)
+  const arquivoRetomadoRef = useRef(null)
   const [analisando, setAnalisando] = useState(false)
   const [statusLeitura, setStatusLeitura] = useState('')
   const [confirmando, setConfirmando] = useState(false)
+  const [descartandoJobId, setDescartandoJobId] = useState(null)
+  const [abrindoJobId, setAbrindoJobId] = useState(null)
   const [erro, setErro] = useState('')
   const [duplicadoInfo, setDuplicadoInfo] = useState(null)
+  const [arquivoDuplicadoConcluido, setArquivoDuplicadoConcluido] = useState(null)
+  const [retomadoAviso, setRetomadoAviso] = useState(false)
 
   const [analiseData, setAnaliseData] = useState(null)
   const [mapaColunas, setMapaColunas] = useState({})
@@ -92,38 +100,80 @@ export default function ImportarSistemaExterno({ onVoltar }) {
     [importJobs],
   )
 
+  const lotesPendentesSistema = useMemo(
+    () => (importJobs || []).filter((j) => j.tipo === 'sistema' && (j.fase === 'revisao' || j.fase === 'erro')),
+    [importJobs],
+  )
+
   const historicoSistema = useMemo(
     () => (importArquivos || []).filter((a) => String(a.tipo_origem || '').startsWith('sistema_')),
     [importArquivos],
   )
 
-  const handleSelecionarArquivo = async (event) => {
-    const file = event.target.files?.[0]
+  const abrirRevisaoSistema = async (jobId, { retomado = true, fileOverride = null } = {}) => {
+    if (!jobId) return
+    setErro('')
+    setAbrindoJobId(jobId)
+    try {
+      const res = await callImportApi({ action: 'import_obter_analise_sistema', job_id: jobId })
+      arquivoRetomadoRef.current = fileOverride
+      setRetomadoAviso(Boolean(retomado))
+      setAnaliseData(res)
+      setMapaColunas(res.mapa_colunas || {})
+      setAgruparGrade(Boolean(res.diagnostico?.grade_detected))
+      if (res?.job) upsertImportJobLocal(res.job)
+    } catch (err) {
+      setErro(err?.message || 'Não foi possível retomar a revisão deste arquivo.')
+    } finally {
+      setAbrindoJobId(null)
+    }
+  }
+
+  const processarArquivoSistema = async (file, { forcarReimportacao = false } = {}) => {
     if (!file || !profile?.loja_id || !user?.id) return
 
     setErro('')
     setDuplicadoInfo(null)
+    setArquivoDuplicadoConcluido(null)
+    setRetomadoAviso(false)
+
     if (!ALLOWED_EXTERNAL_EXT_RE.test(String(file.name || ''))) {
       setErro(`Formato não suportado em "${file.name}". Selecione um arquivo .csv, .tsv, .txt, .json, .ndjson ou .sql.`)
-      if (fileRef.current) fileRef.current.value = ''
       return
     }
+
     setAnalisando(true)
     setStatusLeitura(`Lendo arquivo "${file.name}"...`)
 
     try {
       const sha256 = await computeFileSha256(file)
-      setStatusLeitura('Verificando histórico anti-duplicidade...')
-      const dupRes = await callImportApi({
-        action: 'import_verificar_hash',
-        sha256_hash: sha256,
-      })
-      if (dupRes?.duplicado) {
-        setDuplicadoInfo(dupRes.importacao_anterior)
-        setErro(
-          `Este arquivo ("${file.name}") já foi importado em ${dupRes.importacao_anterior?.data_formatada || 'data anterior'}. Importação duplicada bloqueada.`,
-        )
-        return
+
+      if (!forcarReimportacao) {
+        setStatusLeitura('Verificando histórico do arquivo...')
+        const dupRes = await callImportApi({
+          action: 'import_verificar_hash',
+          sha256_hash: sha256,
+        })
+
+        if (dupRes?.estado === 'retomar_revisao' && dupRes?.job?.id) {
+          setStatusLeitura('Retomando revisão pendente deste arquivo...')
+          await abrirRevisaoSistema(dupRes.job.id, { retomado: true, fileOverride: file })
+          return
+        }
+
+        if (dupRes?.estado === 'em_persistencia' && dupRes?.job) {
+          upsertImportJobLocal(dupRes.job)
+          return
+        }
+
+        if (dupRes?.duplicado) {
+          setDuplicadoInfo(dupRes.importacao_anterior)
+          setArquivoDuplicadoConcluido(file)
+          setErro(
+            `O arquivo "${file.name}" já foi importado e gravado no estoque em ${dupRes.importacao_anterior?.data_formatada || 'data anterior'}.`,
+          )
+          return
+        }
       }
 
       setStatusLeitura('Enviando documento para o backup auxiliar...')
@@ -138,10 +188,18 @@ export default function ImportarSistemaExterno({ onVoltar }) {
       const res = await callImportApi({
         action: 'import_analisar_sistema',
         ...uploaded,
+        forcar_reimportacao: Boolean(forcarReimportacao),
         dispositivo_id: localDeviceId,
         onesignal_subscription_id: getCurrentOneSignalSubscriptionId(),
       })
 
+      if (res?.retomado && res?.em_persistencia && res?.job) {
+        upsertImportJobLocal(res.job)
+        return
+      }
+
+      arquivoRetomadoRef.current = file
+      setRetomadoAviso(Boolean(res?.retomado))
       setAnaliseData(res)
       setMapaColunas(res.mapa_colunas || {})
       setAgruparGrade(Boolean(res.diagnostico?.grade_detected))
@@ -150,12 +208,42 @@ export default function ImportarSistemaExterno({ onVoltar }) {
     } catch (err) {
       if (err?.data?.duplicado) {
         setDuplicadoInfo(err.data.importacao_anterior || null)
+        setArquivoDuplicadoConcluido(file)
       }
       setErro(err?.message || 'Não foi possível analisar o arquivo enviado.')
     } finally {
       setAnalisando(false)
       setStatusLeitura('')
       if (fileRef.current) fileRef.current.value = ''
+    }
+  }
+
+  const handleSelecionarArquivo = async (event) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+    await processarArquivoSistema(file, { forcarReimportacao: false })
+  }
+
+  const handleDescartarJobSistema = async (jobId, { recomecarArquivo = null } = {}) => {
+    if (!jobId || descartandoJobId) return
+    setErro('')
+    setDescartandoJobId(jobId)
+    try {
+      await cancelarImportacao(jobId)
+      if (analiseData?.job?.id === jobId) {
+        setAnaliseData(null)
+        setRetomadoAviso(false)
+      }
+      arquivoRetomadoRef.current = null
+    } catch (err) {
+      setErro(err?.message || 'Não foi possível descartar o lote.')
+      return
+    } finally {
+      setDescartandoJobId(null)
+    }
+
+    if (recomecarArquivo) {
+      await processarArquivoSistema(recomecarArquivo, { forcarReimportacao: true })
     }
   }
 
@@ -298,22 +386,45 @@ export default function ImportarSistemaExterno({ onVoltar }) {
                   : 'Mapeamento 100% determinístico (zero tokens de IA)'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={async () => {
-                setErro('')
-                try {
-                  await cancelarImportacao(analiseData.job.id)
-                  setAnaliseData(null)
-                } catch (err) {
-                  setErro(err?.message || 'Não foi possível cancelar a análise.')
+            <div className="flex flex-wrap items-center gap-2 self-start">
+              <button
+                type="button"
+                disabled={descartandoJobId === analiseData.job.id}
+                onClick={() =>
+                  void handleDescartarJobSistema(analiseData.job.id, {
+                    recomecarArquivo: arquivoRetomadoRef.current,
+                  })
                 }
-              }}
-              className="self-start rounded-xl border border-black/10 px-3.5 py-2 text-xs font-semibold text-[#6E6E73] hover:text-rose-600"
-            >
-              Cancelar análise
-            </button>
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+              >
+                <RotateCcw size={13} />
+                <span>
+                  {descartandoJobId === analiseData.job.id
+                    ? 'Descartando...'
+                    : 'Descartar e recomeçar do zero'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAnaliseData(null)
+                  setRetomadoAviso(false)
+                  arquivoRetomadoRef.current = null
+                }}
+                className="rounded-xl border border-black/10 px-3.5 py-2 text-xs font-semibold text-[#6E6E73] hover:text-[#1D1D1F]"
+              >
+                Voltar
+              </button>
+            </div>
           </div>
+
+          {retomadoAviso && (
+            <div className="rounded-2xl border border-[#F4D03F] bg-[#FFFDF2] px-4 py-2.5 text-xs text-[#17140A] flex items-center justify-between gap-2 flex-wrap">
+              <span>
+                Retomando a revisão pendente deste arquivo — os itens ainda não foram gravados no estoque.
+              </span>
+            </div>
+          )}
 
           {erro && (
             <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 flex items-start gap-2">
@@ -525,6 +636,83 @@ export default function ImportarSistemaExterno({ onVoltar }) {
         </div>
       )}
 
+      {lotesPendentesSistema.length > 0 && (
+        <div className="bg-white rounded-3xl border border-amber-200 p-4 sm:p-5 space-y-3 shadow-xs">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-amber-800">
+                Lotes pendentes ou com falha ({lotesPendentesSistema.length})
+              </p>
+              <p className="text-xs text-[#6E6E73]">
+                Arquivos enviados que aguardam confirmação no mapeamento ou falharam antes de gravar no estoque.
+              </p>
+            </div>
+          </div>
+          <div className="space-y-2">
+            {lotesPendentesSistema.map((job) => {
+              const isErro = job.fase === 'erro'
+              const isBusy = descartandoJobId === job.id || abrindoJobId === job.id
+              return (
+                <div
+                  key={job.id}
+                  className="rounded-2xl border border-black/[0.07] bg-[#FAFAFA] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                          isErro
+                            ? 'bg-rose-100 text-rose-800'
+                            : 'bg-[#FFF3BF] text-[#17140A]'
+                        }`}
+                      >
+                        {isErro ? 'Falhou' : 'Aguardando revisão'}
+                      </span>
+                      <p className="text-xs font-bold text-[#1D1D1F] truncate">{job.titulo}</p>
+                    </div>
+                    <p className="text-[11px] text-[#6E6E73] mt-0.5 truncate">
+                      {isErro
+                        ? (job.erro_mensagem || 'Erro durante o processamento deste arquivo.')
+                        : `${job.total_itens || 0} linha(s) prontas para mapear e importar`}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {!isErro && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void abrirRevisaoSistema(job.id, { retomado: true })}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#1D1D1F] hover:bg-black text-white px-3 py-2 text-xs font-bold disabled:opacity-50"
+                      >
+                        {abrindoJobId === job.id ? (
+                          <Loader2 size={13} className="animate-spin" />
+                        ) : (
+                          <Play size={12} fill="currentColor" />
+                        )}
+                        <span>Continuar revisão</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleDescartarJobSistema(job.id)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-black/10 bg-white hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-[#6E6E73] px-3 py-2 text-xs font-semibold disabled:opacity-50"
+                    >
+                      {descartandoJobId === job.id ? (
+                        <Loader2 size={13} className="animate-spin" />
+                      ) : (
+                        <Trash2 size={13} />
+                      )}
+                      <span>Descartar</span>
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+
       <div className="bg-white rounded-3xl p-6 sm:p-8 border border-black/[0.06] shadow-sm text-center space-y-5">
         <div className="w-14 h-14 bg-[#F5F5F7] rounded-2xl flex items-center justify-center text-[#1D1D1F] mx-auto">
           <Database size={28} />
@@ -543,7 +731,7 @@ export default function ImportarSistemaExterno({ onVoltar }) {
         </div>
 
         {erro && (
-          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-left text-xs text-amber-900 space-y-1">
+          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-left text-xs text-amber-900 space-y-2">
             <div className="flex items-start gap-2">
               <AlertTriangle size={16} className="text-amber-700 shrink-0 mt-0.5" />
               <span className="font-medium">{erro}</span>
@@ -552,6 +740,21 @@ export default function ImportarSistemaExterno({ onVoltar }) {
               <p className="text-[11px] font-mono text-amber-800 pl-6">
                 Hash SHA-256: {duplicadoInfo.sha256_hash.slice(0, 16)}…
               </p>
+            )}
+            {arquivoDuplicadoConcluido && (
+              <div className="pl-6 flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={analisando}
+                  onClick={() =>
+                    void processarArquivoSistema(arquivoDuplicadoConcluido, { forcarReimportacao: true })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#1D1D1F] hover:bg-black text-white px-3.5 py-2 text-xs font-bold disabled:opacity-50"
+                >
+                  <RefreshCw size={13} />
+                  <span>Reimportar mesmo assim</span>
+                </button>
+              </div>
             )}
           </div>
         )}

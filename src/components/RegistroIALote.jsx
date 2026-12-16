@@ -11,7 +11,9 @@ import {
   Layers,
   Loader2,
   Percent,
+  Play,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Square,
   Trash2,
@@ -69,6 +71,7 @@ export default function RegistroIALote({ onVoltar }) {
   const docFileInputRef = useRef(null)
   const photoFileInputRef = useRef(null)
   const loadedReviewJobRef = useRef(null)
+  const arquivoRetomadoRef = useRef(null)
 
   const [setores, setSetores] = useState([])
   const [marcas, setMarcas] = useState([])
@@ -79,6 +82,8 @@ export default function RegistroIALote({ onVoltar }) {
   const [confirmandoRevisao, setConfirmandoRevisao] = useState(false)
   const [avisoErro, setAvisoErro] = useState('')
   const [duplicadoInfo, setDuplicadoInfo] = useState(null)
+  const [arquivoDuplicadoConcluido, setArquivoDuplicadoConcluido] = useState(null)
+  const [retomadoAviso, setRetomadoAviso] = useState(false)
 
   const [reviewJobId, setReviewJobId] = useState(null)
   const [reviewItens, setReviewItens] = useState([])
@@ -112,11 +117,18 @@ export default function RegistroIALote({ onVoltar }) {
     [importJobs],
   )
 
-  const carregarItensRevisao = useCallback(async (jobId) => {
+  const lotesPendentesNota = useMemo(
+    () => (importJobs || []).filter((j) => j.tipo === 'nota' && (j.fase === 'revisao' || j.fase === 'erro')),
+    [importJobs],
+  )
+
+  const carregarItensRevisao = useCallback(async (jobId, { retomado = false } = {}) => {
     if (!jobId) return
     setCarregandoRevisao(true)
+    setRetomadoAviso(Boolean(retomado))
     try {
       const res = await callImportApi({ action: 'import_obter_revisao', job_id: jobId })
+      loadedReviewJobRef.current = jobId
       setReviewJobId(jobId)
       setReviewItens(Array.isArray(res?.itens) ? res.itens : [])
     } catch (err) {
@@ -130,7 +142,7 @@ export default function RegistroIALote({ onVoltar }) {
     if (!jobNotaAtual) return undefined
     if (jobNotaAtual.fase === 'revisao' && loadedReviewJobRef.current !== jobNotaAtual.id) {
       loadedReviewJobRef.current = jobNotaAtual.id
-      void Promise.resolve().then(() => carregarItensRevisao(jobNotaAtual.id))
+      void Promise.resolve().then(() => carregarItensRevisao(jobNotaAtual.id, { retomado: true }))
     }
     return undefined
   }, [carregarItensRevisao, jobNotaAtual])
@@ -147,6 +159,7 @@ export default function RegistroIALote({ onVoltar }) {
 
     setAvisoErro('')
     setDuplicadoInfo(null)
+    setArquivoDuplicadoConcluido(null)
     setVerificandoArquivo(true)
     setStatusLeitura('Lendo arquivo...')
 
@@ -171,10 +184,27 @@ export default function RegistroIALote({ onVoltar }) {
           action: 'import_verificar_hash',
           sha256_hash: sha256,
         })
+
+        if (check?.estado === 'retomar_revisao' && check?.job?.id) {
+          arquivoRetomadoRef.current = file
+          upsertImportJobLocal(check.job)
+          if (check.job.fase === 'revisao') {
+            setStatusLeitura('Retomando revisão pendente desta nota...')
+            await carregarItensRevisao(check.job.id, { retomado: true })
+          }
+          return
+        }
+
+        if (check?.estado === 'em_persistencia' && check?.job) {
+          upsertImportJobLocal(check.job)
+          return
+        }
+
         if (check?.duplicado) {
           setDuplicadoInfo(check.importacao_anterior)
+          setArquivoDuplicadoConcluido({ file, sha256 })
           setAvisoErro(
-            `O arquivo "${file.name}" já foi importado em ${check.importacao_anterior?.data_formatada || 'data anterior'}. Envio duplicado bloqueado.`,
+            `O arquivo "${file.name}" já foi importado e gravado no estoque em ${check.importacao_anterior?.data_formatada || 'data anterior'}.`,
           )
           continue
         }
@@ -204,15 +234,16 @@ export default function RegistroIALote({ onVoltar }) {
     }
   }
 
-  const handleIniciarExtracao = async () => {
-    if (arquivosFila.length === 0 || enviandoFila || !profile?.loja_id || !user?.id) return
+  const enviarArquivosParaExtracao = async (listaItens, { forcarReimportacao = false } = {}) => {
+    if (!Array.isArray(listaItens) || listaItens.length === 0 || enviandoFila || !profile?.loja_id || !user?.id) return
     setAvisoErro('')
     setDuplicadoInfo(null)
+    setArquivoDuplicadoConcluido(null)
     setEnviandoFila(true)
 
     try {
       const uploadedList = []
-      for (const item of arquivosFila) {
+      for (const item of listaItens) {
         const up = await uploadImportFileToBackupStorage({
           file: item.file,
           lojaId: profile.loja_id,
@@ -225,6 +256,9 @@ export default function RegistroIALote({ onVoltar }) {
       const res = await callImportApi({
         action: 'import_criar_nota',
         arquivos: uploadedList,
+        forcar_reimportacao: Boolean(
+          forcarReimportacao || listaItens.some((a) => a.forcarReimportacao),
+        ),
         dispositivo_id: localDeviceId,
         onesignal_subscription_id: getCurrentOneSignalSubscriptionId(),
       })
@@ -234,18 +268,52 @@ export default function RegistroIALote({ onVoltar }) {
         setArquivosFila([])
         if (res.job.fase === 'revisao') {
           loadedReviewJobRef.current = res.job.id
-          await carregarItensRevisao(res.job.id)
+          await carregarItensRevisao(res.job.id, { retomado: Boolean(res?.retomado) })
         }
       }
       void recarregarImportacoes()
     } catch (err) {
       if (err?.data?.duplicado) {
         setDuplicadoInfo(err.data.importacao_anterior || null)
+        if (listaItens.length === 1 && listaItens[0]?.file) {
+          setArquivoDuplicadoConcluido({ file: listaItens[0].file, sha256: listaItens[0].sha256 || '' })
+        }
       }
       setAvisoErro(err?.message || 'Erro ao enviar arquivos para a fila de extração.')
     } finally {
       setEnviandoFila(false)
     }
+  }
+
+  const handleIniciarExtracao = async () => {
+    await enviarArquivosParaExtracao(arquivosFila)
+  }
+
+  const handleAdicionarArquivoForcado = () => {
+    const alvo = arquivoDuplicadoConcluido
+    if (!alvo?.file) return
+    const f = alvo.file
+    setArquivosFila((prev) => {
+      if (prev.some((a) => a.sha256 && alvo.sha256 && a.sha256 === alvo.sha256)) {
+        return prev.map((a) => (a.sha256 === alvo.sha256 ? { ...a, forcarReimportacao: true } : a))
+      }
+      return [
+        ...prev,
+        {
+          id: generateSafeId(),
+          file: f,
+          sha256: alvo.sha256 || '',
+          name: f.name,
+          size: f.size,
+          isXml: f.name.toLowerCase().endsWith('.xml'),
+          isPdf: f.name.toLowerCase().endsWith('.pdf'),
+          forcarReimportacao: true,
+        },
+      ].slice(0, 20)
+    })
+    setAvisoErro('')
+    setDuplicadoInfo(null)
+    setArquivoDuplicadoConcluido(null)
   }
 
   const atualizarItemRevisao = (itemId, updater) => {
@@ -341,7 +409,7 @@ export default function RegistroIALote({ onVoltar }) {
     }
   }
 
-  const handleDescartarLote = async (jobIdOverride = null) => {
+  const handleDescartarLote = async (jobIdOverride = null, { recomecarArquivo = null } = {}) => {
     const targetId = jobIdOverride || reviewJobId || jobNotaAtual?.id
     if (!targetId || descartandoLote) return
     setAvisoErro('')
@@ -349,12 +417,33 @@ export default function RegistroIALote({ onVoltar }) {
     try {
       await cancelarImportacao(targetId)
       loadedReviewJobRef.current = null
+      arquivoRetomadoRef.current = null
+      setRetomadoAviso(false)
       setReviewItens([])
       setReviewJobId(null)
     } catch (err) {
       setAvisoErro(err?.message || 'Não foi possível descartar o lote de importação.')
+      return
     } finally {
       setDescartandoLote(false)
+    }
+
+    if (recomecarArquivo) {
+      await enviarArquivosParaExtracao(
+        [
+          {
+            id: generateSafeId(),
+            file: recomecarArquivo,
+            sha256: '',
+            name: recomecarArquivo.name,
+            size: recomecarArquivo.size,
+            isXml: recomecarArquivo.name.toLowerCase().endsWith('.xml'),
+            isPdf: recomecarArquivo.name.toLowerCase().endsWith('.pdf'),
+            forcarReimportacao: true,
+          },
+        ],
+        { forcarReimportacao: true },
+      )
     }
   }
 
@@ -384,9 +473,8 @@ export default function RegistroIALote({ onVoltar }) {
 
   const emExtracao = jobNotaAtual?.fase === 'extracao'
   const emPersistencia = jobNotaAtual?.fase === 'persistencia'
-  const emRevisao = jobNotaAtual?.fase === 'revisao' && reviewJobId === jobNotaAtual.id
+  const emRevisao = Boolean(reviewJobId) && (jobNotaAtual?.id !== reviewJobId || jobNotaAtual?.fase === 'revisao')
   const concluidaNota = jobNotaAtual?.fase === 'concluida'
-  const erroNota = jobNotaAtual?.fase === 'erro'
 
   if (emExtracao || emPersistencia) {
     const totalEtapas = Math.max(1, Number(jobNotaAtual.total_etapas || 1))
@@ -463,15 +551,43 @@ export default function RegistroIALote({ onVoltar }) {
                 {reviewItens.length} linha(s) • {qtdNovos} novo(s) • {qtdUpsert} já existente(s) • {qtdGrades} grade(s)
               </p>
             </div>
-            <button
-              type="button"
-              disabled={descartandoLote}
-              onClick={() => void handleDescartarLote(jobNotaAtual?.id)}
-              className="self-start rounded-xl border border-black/10 px-3.5 py-2 text-xs font-semibold text-[#6E6E73] hover:text-rose-600 disabled:opacity-50"
-            >
-              {descartandoLote ? 'Descartando...' : 'Descartar lote'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2 self-start">
+              <button
+                type="button"
+                disabled={descartandoLote}
+                onClick={() =>
+                  void handleDescartarLote(reviewJobId || jobNotaAtual?.id, {
+                    recomecarArquivo: arquivoRetomadoRef.current,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+              >
+                <RotateCcw size={13} />
+                <span>
+                  {descartandoLote ? 'Descartando...' : 'Descartar e recomeçar do zero'}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={descartandoLote}
+                onClick={() => {
+                  setReviewItens([])
+                  setReviewJobId(null)
+                  setRetomadoAviso(false)
+                  arquivoRetomadoRef.current = null
+                }}
+                className="rounded-xl border border-black/10 px-3.5 py-2 text-xs font-semibold text-[#6E6E73] hover:text-[#1D1D1F] disabled:opacity-50"
+              >
+                Voltar
+              </button>
+            </div>
           </div>
+
+          {retomadoAviso && (
+            <div className="rounded-2xl border border-[#F4D03F] bg-[#FFFDF2] px-4 py-2.5 text-xs text-[#17140A]">
+              Retomando a revisão pendente desta nota — os produtos ainda não foram gravados no estoque.
+            </div>
+          )}
 
           {avisoErro && (
             <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 flex items-start gap-2">
@@ -841,28 +957,77 @@ export default function RegistroIALote({ onVoltar }) {
 
   return (
     <div className="w-full max-w-2xl mx-auto space-y-4 pb-6">
-      {erroNota && (
-        <div className="rounded-3xl bg-white border border-rose-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
-          <div className="flex items-start gap-3">
-            <AlertTriangle size={22} className="text-rose-600 shrink-0 mt-0.5" />
-            <div>
-              <p className="text-sm font-bold text-[#1D1D1F]">
-                Não foi possível concluir a leitura do lote
-              </p>
-              <p className="text-xs text-rose-700 mt-0.5">
-                {jobNotaAtual.erro_mensagem || 'Falha ao extrair os produtos do arquivo enviado.'}
-              </p>
-            </div>
+      {lotesPendentesNota.length > 0 && (
+        <div className="bg-white rounded-3xl border border-amber-200 p-4 sm:p-5 space-y-3 shadow-xs">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wider text-amber-800">
+              Lotes pendentes ou com falha ({lotesPendentesNota.length})
+            </p>
+            <p className="text-xs text-[#6E6E73]">
+              Notas aguardando revisão antes da gravação no estoque ou que falharam durante a extração.
+            </p>
           </div>
-          <button
-            type="button"
-            disabled={descartandoLote}
-            onClick={() => void handleDescartarLote(jobNotaAtual.id)}
-            className="self-start sm:self-center inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-800 px-3.5 py-2 text-xs font-bold hover:bg-rose-100 disabled:opacity-50"
-          >
-            <Trash2 size={13} />
-            <span>{descartandoLote ? 'Removendo...' : 'Limpar aviso'}</span>
-          </button>
+          <div className="space-y-2">
+            {lotesPendentesNota.map((job) => {
+              const isErro = job.fase === 'erro'
+              return (
+                <div
+                  key={job.id}
+                  className="rounded-2xl border border-black/[0.07] bg-[#FAFAFA] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                          isErro
+                            ? 'bg-rose-100 text-rose-800'
+                            : 'bg-[#FFF3BF] text-[#17140A]'
+                        }`}
+                      >
+                        {isErro ? 'Falhou' : 'Aguardando revisão'}
+                      </span>
+                      <p className="text-xs font-bold text-[#1D1D1F] truncate">{job.titulo}</p>
+                    </div>
+                    <p className="text-[11px] text-[#6E6E73] mt-0.5 truncate">
+                      {isErro
+                        ? (job.erro_mensagem || 'Falha ao extrair os produtos do documento.')
+                        : `${job.total_itens || 0} item(ns) aguardando confirmação`}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {!isErro && (
+                      <button
+                        type="button"
+                        disabled={carregandoRevisao || descartandoLote}
+                        onClick={() => void carregarItensRevisao(job.id, { retomado: true })}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#1D1D1F] hover:bg-black text-white px-3 py-2 text-xs font-bold disabled:opacity-50"
+                      >
+                        {carregandoRevisao ? (
+                          <Loader2 size={13} className="animate-spin" />
+                        ) : (
+                          <Play size={12} fill="currentColor" />
+                        )}
+                        <span>Continuar revisão</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={descartandoLote}
+                      onClick={() => void handleDescartarLote(job.id)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-black/10 bg-white hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-[#6E6E73] px-3 py-2 text-xs font-semibold disabled:opacity-50"
+                    >
+                      {descartandoLote ? (
+                        <Loader2 size={13} className="animate-spin" />
+                      ) : (
+                        <Trash2 size={13} />
+                      )}
+                      <span>Descartar</span>
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
         </div>
       )}
 
@@ -925,7 +1090,7 @@ export default function RegistroIALote({ onVoltar }) {
         </div>
 
         {avisoErro && (
-          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-left text-xs text-amber-900 space-y-1">
+          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-left text-xs text-amber-900 space-y-2">
             <div className="flex items-start gap-2">
               <AlertTriangle size={16} className="text-amber-700 shrink-0 mt-0.5" />
               <span className="font-medium">{avisoErro}</span>
@@ -934,6 +1099,19 @@ export default function RegistroIALote({ onVoltar }) {
               <p className="text-[11px] font-mono text-amber-800 pl-6">
                 Hash SHA-256: {duplicadoInfo.sha256_hash.slice(0, 16)}…
               </p>
+            )}
+            {arquivoDuplicadoConcluido?.file && (
+              <div className="pl-6 flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={verificandoArquivo || enviandoFila}
+                  onClick={handleAdicionarArquivoForcado}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#1D1D1F] hover:bg-black text-white px-3.5 py-2 text-xs font-bold disabled:opacity-50"
+                >
+                  <RefreshCw size={13} />
+                  <span>Reimportar mesmo assim</span>
+                </button>
+              </div>
             )}
           </div>
         )}
