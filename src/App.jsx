@@ -12,6 +12,7 @@ import ApresentacaoPlanos from './pages/ApresentacaoPlanos'
 import { desconectarOneSignal, registrarOuvinteDePushEmSegundoPlano, syncOneSignalForUser } from './services/onesignal'
 import { unlockNotificationAudio } from './utils/notificationFeedback'
 import NotificationToastHost from './components/NotificationToastHost'
+import ImportQueueIndicator from './components/ImportQueueIndicator'
 import Layout from './components/Layout'
 import RequireAuth from './components/RequireAuth'
 import RequireLegalAcceptance from './components/RequireLegalAcceptance'
@@ -81,6 +82,7 @@ function AppRoutes() {
   return (
     <>
       <NotificationToastHost />
+      <ImportQueueIndicator />
       <AppUpdateBanner />
       <DemoPresenterBar />
       <DemoMerchantSignupModal />

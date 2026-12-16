@@ -3,10 +3,11 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { supabase } from '../services/supabase'
 import { motion } from 'framer-motion'
 import {
-  ArrowLeft, ArrowUp, Camera, FileSpreadsheet, Loader2, Mic, ShieldCheck, Sparkles, RefreshCw, Square, Trash2, X,
+  ArrowLeft, ArrowUp, Camera, Database, FileSpreadsheet, Loader2, Mic, ShieldCheck, Sparkles, RefreshCw, Square, Trash2, X,
 } from 'lucide-react'
 import RegistroIALote from '../components/RegistroIALote'
 import CadastroPorFoto from '../components/CadastroPorFoto'
+import ImportarSistemaExterno from '../components/ImportarSistemaExterno'
 import AgenteVolteActionCard from '../components/AgenteVolteActionCard'
 import { BentoAvatar, BentoBadge } from '../components/BentoIdentity'
 import BentoWorkingScene from '../components/BentoWorkingScene'
@@ -57,6 +58,7 @@ export default function RegistroIA() {
   const origemOnboarding = searchParams.get('origem') === 'onboarding'
   const [abaAtiva, setAbaAtiva] = useState(() => {
     if (abaParam === 'foto') return 'foto'
+    if (abaParam === 'sistema') return 'sistema'
     if (abaParam === 'lote' || abaParam === 'importar') return 'lote'
     return 'agente'
   })
@@ -118,6 +120,7 @@ export default function RegistroIA() {
   useEffect(() => {
     void Promise.resolve().then(() => {
       if (abaParam === 'foto') setAbaAtiva('foto')
+      else if (abaParam === 'sistema') setAbaAtiva('sistema')
       else if (abaParam === 'lote' || abaParam === 'importar') setAbaAtiva('lote')
       else if (abaParam === 'agente') setAbaAtiva('agente')
     })
@@ -651,7 +654,18 @@ export default function RegistroIA() {
                   : 'text-[#6E6E73] hover:text-[#1D1D1F]'
               }`}
             >
-              <FileSpreadsheet size={14} /> Importar nota / PDF
+              <FileSpreadsheet size={14} /> Importar nota / XML / PDF
+            </button>
+            <button
+              type="button"
+              onClick={() => setAbaAtiva('sistema')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                abaAtiva === 'sistema'
+                  ? 'bg-white text-[#1D1D1F] shadow-sm'
+                  : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+              }`}
+            >
+              <Database size={14} /> Importar estoque de outro sistema
             </button>
           </div>
         </header>
@@ -659,6 +673,10 @@ export default function RegistroIA() {
         {abaAtiva === 'lote' ? (
           <div className="flex-1 min-h-0 overflow-y-auto pt-1 pb-4 pr-0.5">
             <RegistroIALote onVoltar={() => { setAbaAtiva('agente'); void carregarContextoLoja() }} />
+          </div>
+        ) : abaAtiva === 'sistema' ? (
+          <div className="flex-1 min-h-0 overflow-y-auto pt-1 pb-4 pr-0.5">
+            <ImportarSistemaExterno onVoltar={() => { setAbaAtiva('agente'); void carregarContextoLoja() }} />
           </div>
         ) : abaAtiva === 'foto' ? (
           <div className="flex-1 min-h-0 overflow-y-auto pt-1 pb-4 pr-0.5">

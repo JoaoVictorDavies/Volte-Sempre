@@ -9,6 +9,7 @@ import {
   runMidiaAnalysisInference,
   transcribeAudioWithBento,
 } from '../lib/bentoCore.js'
+import { handleImportAction } from '../lib/importQueueEngine.js'
 
 const TIPOS_VALIDOS = new Set(['agente', 'catalogo', 'financeiro', 'foto', 'nota'])
 const CONTEXTOS_CHAT = new Set(['agente', 'catalogo', 'financeiro'])
@@ -186,6 +187,10 @@ export default async function handler(req, res) {
   const action = String(req.body?.action || '').trim()
 
   try {
+    if (typeof action === 'string' && action.startsWith('import_')) {
+      return await handleImportAction({ action, req, res, auth, env, geminiApiKey })
+    }
+
     const profile = await loadProfile(supabase, userId)
     if (!profile?.ativo || !profile?.loja_id) {
       return res.status(403).json({ error: 'Perfil ativo da loja não encontrado.' })

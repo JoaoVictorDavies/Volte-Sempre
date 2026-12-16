@@ -60,6 +60,8 @@ export function BentoJobsProvider({ children }) {
   const localDeviceId = useMemo(() => getOrCreateClientDeviceId(), [])
 
   const [tarefas, setTarefas] = useState([])
+  const [importJobs, setImportJobs] = useState([])
+  const [importArquivos, setImportArquivos] = useState([])
   const [mensagensPorContexto, setMensagensPorContexto] = useState({
     agente: [],
     catalogo: [],
@@ -82,7 +84,9 @@ export function BentoJobsProvider({ children }) {
   })
 
   const tarefasRef = useRef([])
+  const importJobsRef = useRef([])
   const inFlightExecRef = useRef(new Set())
+  const inFlightImportRef = useRef(new Set())
   const inFlightSyncRef = useRef(new Map())
   const conversasCarregadasRef = useRef({
     agente: false,
@@ -103,6 +107,70 @@ export function BentoJobsProvider({ children }) {
   useEffect(() => {
     tarefasRef.current = tarefas
   }, [tarefas])
+
+  useEffect(() => {
+    importJobsRef.current = importJobs
+  }, [importJobs])
+
+  const upsertImportJobLocal = useCallback((jobRow) => {
+    if (!jobRow?.id) return
+    setImportJobs((prev) => {
+      const exists = prev.some((j) => j.id === jobRow.id)
+      const next = exists
+        ? prev.map((j) => (j.id === jobRow.id ? { ...j, ...jobRow } : j))
+        : [jobRow, ...prev]
+      return next
+        .slice()
+        .sort((a, b) => new Date(b.atualizado_em || b.criado_em || 0).getTime() - new Date(a.atualizado_em || a.criado_em || 0).getTime())
+        .slice(0, 15)
+    })
+  }, [])
+
+  const recarregarImportacoes = useCallback(async () => {
+    if (!userId || !profileAtivo || !lojaId) return null
+    try {
+      const res = await callBentoTarefasApi({ action: 'import_historico' })
+      if (Array.isArray(res?.jobs)) setImportJobs(res.jobs)
+      if (Array.isArray(res?.arquivos)) setImportArquivos(res.arquivos)
+      return res
+    } catch {
+      return null
+    }
+  }, [lojaId, profileAtivo, userId])
+
+  const processarEtapaImportacao = useCallback(async (jobId) => {
+    if (!jobId || inFlightImportRef.current.has(jobId)) return null
+    inFlightImportRef.current.add(jobId)
+    try {
+      const res = await callBentoTarefasApi({ action: 'import_processar_etapa', job_id: jobId })
+      if (res?.job) {
+        upsertImportJobLocal(res.job)
+        if (res.job.fase === 'concluida' || res.job.fase === 'revisao') {
+          void recarregarImportacoes()
+        }
+      }
+      return res?.job || null
+    } catch (error) {
+      console.warn('Falha momentânea na fila de importação:', error?.message || error)
+      return null
+    } finally {
+      inFlightImportRef.current.delete(jobId)
+    }
+  }, [recarregarImportacoes, upsertImportJobLocal])
+
+  const cancelarImportacao = useCallback(async (jobId) => {
+    if (!jobId) return null
+    const res = await callBentoTarefasApi({ action: 'import_cancelar', job_id: jobId })
+    if (res?.job) upsertImportJobLocal(res.job)
+    return res?.job || null
+  }, [upsertImportJobLocal])
+
+  const retentarErrosImportacao = useCallback(async (jobId) => {
+    if (!jobId) return null
+    const res = await callBentoTarefasApi({ action: 'import_retentar_erros', job_id: jobId })
+    if (res?.job) upsertImportJobLocal(res.job)
+    return res?.job || null
+  }, [upsertImportJobLocal])
 
   const setViewActive = useCallback((tipo, isActive) => {
     if (!tipo) return
@@ -557,6 +625,8 @@ export function BentoJobsProvider({ children }) {
         inFlightSyncRef.current.clear()
         void Promise.resolve().then(() => {
           setTarefas([])
+          setImportJobs([])
+          setImportArquivos([])
           setMensagensPorContexto({ agente: [], catalogo: [], financeiro: [] })
           setConversasCarregadas({ agente: false, catalogo: false, financeiro: false })
           setCarregandoContexto({ agente: false, catalogo: false, financeiro: false })
@@ -574,7 +644,10 @@ export function BentoJobsProvider({ children }) {
     let active = true
     void Promise.resolve().then(async () => {
       if (!active) return
-      const data = await sincronizarEstado({ quiet: true })
+      const [data] = await Promise.all([
+        sincronizarEstado({ quiet: true }),
+        recarregarImportacoes(),
+      ])
       if (!active || !data?.tarefas) return
       // Marca tarefas antigas já concluídas para não disparar toast atrasado ao abrir o app
       for (const t of data.tarefas) {
@@ -587,7 +660,7 @@ export function BentoJobsProvider({ children }) {
     return () => {
       active = false
     }
-  }, [isLoading, lojaId, profileAtivo, sincronizarEstado, userId])
+  }, [isLoading, lojaId, profileAtivo, recarregarImportacoes, sincronizarEstado, userId])
 
   // Realtime em bento_tarefas isolado por loja_id
   useEffect(() => {
@@ -628,6 +701,34 @@ export function BentoJobsProvider({ children }) {
     () => tarefas.some((t) => ATIVO_STATUSES.has(t.status)),
     [tarefas],
   )
+
+  const temImportacoesAtivas = useMemo(
+    () => importJobs.some((j) => j.fase === 'extracao' || j.fase === 'persistencia'),
+    [importJobs],
+  )
+
+  const runActiveImportQueues = useCallback(() => {
+    const agora = Date.now()
+    for (const job of importJobsRef.current) {
+      if (job.fase !== 'extracao' && job.fase !== 'persistencia') continue
+      if (inFlightImportRef.current.has(job.id)) continue
+      if (job.proxima_tentativa_em) {
+        const nextTs = new Date(job.proxima_tentativa_em).getTime()
+        if (agora < nextTs) continue
+      }
+      void processarEtapaImportacao(job.id)
+    }
+  }, [processarEtapaImportacao])
+
+  useEffect(() => {
+    if (!temImportacoesAtivas) return undefined
+    const timer0 = window.setTimeout(() => runActiveImportQueues(), 120)
+    const interval = window.setInterval(() => runActiveImportQueues(), 1400)
+    return () => {
+      window.clearTimeout(timer0)
+      window.clearInterval(interval)
+    }
+  }, [runActiveImportQueues, temImportacoesAtivas])
 
   const runPendingOrDueTasks = useCallback(() => {
     const agora = Date.now()
@@ -706,9 +807,18 @@ export function BentoJobsProvider({ children }) {
       getTarefaAtivaPorTipo,
       getUltimaTarefaPorTipo,
       setViewActive,
+      importJobs,
+      importArquivos,
+      temImportacoesAtivas,
+      upsertImportJobLocal,
+      recarregarImportacoes,
+      processarEtapaImportacao,
+      cancelarImportacao,
+      retentarErrosImportacao,
     }),
     [
       atualizarStatusAcaoMensagem,
+      cancelarImportacao,
       cancelarTarefa,
       carregarConversa,
       carregandoContexto,
@@ -718,16 +828,23 @@ export function BentoJobsProvider({ children }) {
       erroContexto,
       getTarefaAtivaPorTipo,
       getUltimaTarefaPorTipo,
+      importArquivos,
+      importJobs,
       iniciarAnaliseFoto,
       iniciarImportacaoLote,
       limparArquivosTemporarios,
       limparConversa,
       localDeviceId,
       mensagensPorContexto,
+      processarEtapaImportacao,
+      recarregarImportacoes,
+      retentarErrosImportacao,
       setViewActive,
       sincronizarEstado,
       tarefas,
+      temImportacoesAtivas,
       temTarefasAtivas,
+      upsertImportJobLocal,
     ],
   )
 

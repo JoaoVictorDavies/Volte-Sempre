@@ -1,0 +1,635 @@
+import { useMemo, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  Database,
+  FileSpreadsheet,
+  History,
+  Layers,
+  Loader2,
+  RefreshCw,
+  ShieldCheck,
+  Square,
+  Upload,
+} from 'lucide-react'
+import { authorizedFetch } from '../services/apiAuth'
+import { useAuth } from '../context/useAuth'
+import { useBentoJobs } from '../context/useBentoJobs'
+import { getCurrentOneSignalSubscriptionId } from '../services/onesignal'
+import { BentoBadge } from './BentoIdentity'
+import {
+  computeFileSha256,
+  uploadImportFileToBackupStorage,
+} from '../utils/mediaUpload'
+
+const CANONICAL_FIELDS = [
+  { key: 'nome', label: 'Nome do Produto', required: true },
+  { key: 'preco_venda', label: 'Preço de Venda', required: true },
+  { key: 'preco_custo', label: 'Preço de Custo', required: false },
+  { key: 'estoque', label: 'Quantidade / Estoque', required: false },
+  { key: 'codigo_barras', label: 'Código de Barras (EAN)', required: false },
+  { key: 'sku', label: 'SKU / Cód. Interno', required: false },
+  { key: 'setor', label: 'Setor / Categoria', required: false },
+  { key: 'marca', label: 'Marca / Fabricante', required: false },
+  { key: 'ncm', label: 'NCM', required: false },
+  { key: 'data_validade', label: 'Data de Validade', required: false },
+  { key: 'produto_pai', label: 'Produto Pai (Grade)', required: false },
+  { key: 'tamanho', label: 'Tamanho / Numeração', required: false },
+  { key: 'cor', label: 'Cor / Acabamento', required: false },
+  { key: 'voltagem', label: 'Voltagem', required: false },
+  { key: 'variacao', label: 'Variação Genérica', required: false },
+]
+
+async function callImportApi(body) {
+  const response = await authorizedFetch('/api/bento-tarefas', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const err = new Error(data?.error || 'Falha ao processar arquivo de sistema externo.')
+    err.status = response.status
+    err.data = data
+    throw err
+  }
+  return data
+}
+
+export default function ImportarSistemaExterno({ onVoltar }) {
+  const navigate = useNavigate()
+  const { profile, user } = useAuth()
+  const {
+    localDeviceId,
+    importJobs,
+    importArquivos,
+    upsertImportJobLocal,
+    recarregarImportacoes,
+    cancelarImportacao,
+    retentarErrosImportacao,
+  } = useBentoJobs()
+
+  const fileRef = useRef(null)
+  const [analisando, setAnalisando] = useState(false)
+  const [confirmando, setConfirmando] = useState(false)
+  const [erro, setErro] = useState('')
+  const [duplicadoInfo, setDuplicadoInfo] = useState(null)
+
+  const [analiseData, setAnaliseData] = useState(null)
+  const [mapaColunas, setMapaColunas] = useState({})
+  const [agruparGrade, setAgruparGrade] = useState(true)
+  const [markupPct, setMarkupPct] = useState('0')
+  const [modoDuplicados, setModoDuplicados] = useState('atualizar_estoque')
+  const [historicoAberto, setHistoricoAberto] = useState(false)
+
+  const jobSistemaAtual = useMemo(
+    () => importJobs.find((j) => j.tipo === 'sistema' && j.fase !== 'cancelada') || null,
+    [importJobs],
+  )
+
+  const historicoSistema = useMemo(
+    () => (importArquivos || []).filter((a) => String(a.tipo_origem || '').startsWith('sistema_')),
+    [importArquivos],
+  )
+
+  const handleSelecionarArquivo = async (event) => {
+    const file = event.target.files?.[0]
+    if (!file || !profile?.loja_id || !user?.id) return
+
+    setErro('')
+    setDuplicadoInfo(null)
+    setAnalisando(true)
+
+    try {
+      const sha256 = await computeFileSha256(file)
+      const dupRes = await callImportApi({
+        action: 'import_verificar_hash',
+        sha256_hash: sha256,
+      })
+      if (dupRes?.duplicado) {
+        setDuplicadoInfo(dupRes.importacao_anterior)
+        setErro(
+          `Este arquivo ("${file.name}") já foi importado em ${dupRes.importacao_anterior?.data_formatada || 'data anterior'}. Importação duplicada bloqueada.`,
+        )
+        return
+      }
+
+      const uploaded = await uploadImportFileToBackupStorage({
+        file,
+        lojaId: profile.loja_id,
+        userId: user.id,
+        optimizeIfImage: false,
+      })
+
+      const res = await callImportApi({
+        action: 'import_analisar_sistema',
+        ...uploaded,
+        dispositivo_id: localDeviceId,
+        onesignal_subscription_id: getCurrentOneSignalSubscriptionId(),
+      })
+
+      setAnaliseData(res)
+      setMapaColunas(res.mapa_colunas || {})
+      setAgruparGrade(Boolean(res.diagnostico?.grade_detected))
+      if (res?.job) upsertImportJobLocal(res.job)
+      void recarregarImportacoes()
+    } catch (err) {
+      if (err?.data?.duplicado) {
+        setDuplicadoInfo(err.data.importacao_anterior || null)
+      }
+      setErro(err?.message || 'Não foi possível analisar o arquivo enviado.')
+    } finally {
+      setAnalisando(false)
+      if (fileRef.current) fileRef.current.value = ''
+    }
+  }
+
+  const handleIniciarCargaEmFila = async () => {
+    const targetJobId = analiseData?.job?.id
+    if (!targetJobId || confirmando) return
+    if (!mapaColunas.nome) {
+      setErro('Selecione qual coluna do arquivo representa o Nome do Produto antes de continuar.')
+      return
+    }
+
+    setErro('')
+    setConfirmando(true)
+    try {
+      const res = await callImportApi({
+        action: 'import_confirmar_sistema',
+        job_id: targetJobId,
+        mapa_colunas: mapaColunas,
+        agrupar_grade: agruparGrade,
+        markup_pct: Math.max(0, Number(String(markupPct || 0).replace(',', '.')) || 0),
+        modo_duplicados: modoDuplicados,
+      })
+      if (res?.job) {
+        upsertImportJobLocal(res.job)
+      }
+      setAnaliseData(null)
+    } catch (err) {
+      setErro(err?.message || 'Erro ao iniciar a fila de importação em lotes.')
+    } finally {
+      setConfirmando(false)
+    }
+  }
+
+  // =========================================================================
+  // TELA DE PROGRESSO DA FILA DE CARGA (+2.000 ITENS)
+  // =========================================================================
+  if (jobSistemaAtual?.fase === 'persistencia') {
+    const pct = Math.min(
+      99,
+      Math.round(((jobSistemaAtual.itens_processados || 0) / Math.max(1, jobSistemaAtual.total_itens || 1)) * 100),
+    )
+
+    return (
+      <div className="bg-white rounded-3xl border border-black/[0.06] p-6 sm:p-8 max-w-xl mx-auto shadow-sm space-y-5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-[#FFD60A] text-[#17140A] flex items-center justify-center shrink-0">
+              <Loader2 size={20} className="animate-spin" />
+            </div>
+            <div>
+              <BentoBadge>Migração em Fila Progressiva</BentoBadge>
+              <h2 className="text-lg font-bold text-[#1D1D1F] mt-1">
+                Importando estoque em lotes seguros...
+              </h2>
+              <p className="text-xs text-[#6E6E73]">{jobSistemaAtual.titulo}</p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void cancelarImportacao(jobSistemaAtual.id)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-black/10 px-3 py-2 text-xs font-semibold text-[#1D1D1F] hover:bg-gray-50"
+          >
+            <Square size={12} fill="currentColor" />
+            <span>Interromper</span>
+          </button>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex justify-between text-xs font-semibold text-[#1D1D1F]">
+            <span>
+              {jobSistemaAtual.itens_processados || 0} de {jobSistemaAtual.total_itens || 0} registros
+            </span>
+            <span className="tabular-nums">{pct}%</span>
+          </div>
+          <div className="w-full h-2.5 rounded-full bg-[#F5F5F7] overflow-hidden">
+            <div
+              className="h-full bg-[#FFD60A] transition-all duration-300"
+              style={{ width: `${Math.max(4, pct)}%` }}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2.5 text-center">
+          <div className="rounded-xl bg-[#F5F5F7] p-2.5">
+            <p className="text-[10px] font-bold uppercase text-[#6E6E73]">Salvos</p>
+            <p className="text-base font-extrabold text-emerald-700 tabular-nums">
+              {jobSistemaAtual.itens_sucesso || 0}
+            </p>
+          </div>
+          <div className="rounded-xl bg-[#F5F5F7] p-2.5">
+            <p className="text-[10px] font-bold uppercase text-[#6E6E73]">P/ Revisar</p>
+            <p className="text-base font-extrabold text-amber-700 tabular-nums">
+              {jobSistemaAtual.itens_pendentes_revisao || 0}
+            </p>
+          </div>
+          <div className="rounded-xl bg-[#F5F5F7] p-2.5">
+            <p className="text-[10px] font-bold uppercase text-[#6E6E73]">Falhas isoladas</p>
+            <p className="text-base font-extrabold text-rose-700 tabular-nums">
+              {jobSistemaAtual.itens_erro || 0}
+            </p>
+          </div>
+        </div>
+
+        <p className="text-xs text-[#6E6E73] leading-relaxed">
+          O arquivo original e todas as colunas excedentes já estão salvos no Backup Auxiliar. A carga continua rodando mesmo se você trocar de tela ou fechar a aba.
+        </p>
+      </div>
+    )
+  }
+
+  // =========================================================================
+  // TELA DE DIAGNÓSTICO POR AMOSTRA + MAPA DE CONVERSÃO
+  // =========================================================================
+  if (analiseData?.job) {
+    const diag = analiseData.diagnostico || {}
+    const mappedSet = new Set(Object.values(mapaColunas).filter(Boolean))
+    const unmappedNow = (analiseData.headers || []).filter((h) => !mappedSet.has(h))
+
+    return (
+      <div className="space-y-4 pb-8">
+        <div className="bg-white rounded-3xl border border-black/[0.06] p-5 sm:p-6 shadow-sm space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <BentoBadge>Diagnóstico por Amostra</BentoBadge>
+              <h2 className="text-xl font-bold text-[#1D1D1F] mt-1">
+                {analiseData.arquivo?.nome_arquivo}
+              </h2>
+              <p className="text-xs text-[#6E6E73]">
+                {diag.total_linhas || 0} linha(s) detectadas •{' '}
+                {diag.usado_ia_amostra
+                  ? 'Mapeamento auxiliado por IA em amostra de 12 linhas'
+                  : 'Mapeamento 100% determinístico (zero tokens de IA)'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void cancelarImportacao(analiseData.job.id)
+                setAnaliseData(null)
+              }}
+              className="self-start rounded-xl border border-black/10 px-3.5 py-2 text-xs font-semibold text-[#6E6E73] hover:text-rose-600"
+            >
+              Cancelar análise
+            </button>
+          </div>
+
+          {erro && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 flex items-start gap-2">
+              <AlertTriangle size={15} className="shrink-0 mt-0.5" />
+              <span>{erro}</span>
+            </div>
+          )}
+
+          {(!mapaColunas.nome || !mapaColunas.preco_venda) && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900 space-y-1">
+              <p className="font-bold flex items-center gap-1.5">
+                <AlertTriangle size={14} /> Campos obrigatórios ausentes ou não detectados automaticamente
+              </p>
+              <p>
+                {!mapaColunas.nome && '• Nome do produto ainda não foi vinculado a nenhuma coluna. '}
+                {!mapaColunas.preco_venda && '• Preço de venda ausente: você pode vincular abaixo, definir um markup sobre o custo ou deixar marcado em "Pendências pós-importação".'}
+              </p>
+            </div>
+          )}
+
+          {unmappedNow.length > 0 && (
+            <div className="rounded-2xl border border-black/[0.08] bg-[#F5F5F7] p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-xs font-bold text-[#1D1D1F] flex items-center gap-1.5">
+                  <ShieldCheck size={14} className="text-emerald-700" />
+                  Colunas preservadas no Backup Auxiliar (fora do cadastro principal)
+                </span>
+                <span className="text-[11px] font-semibold text-[#6E6E73]">Zero perda de dados</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {unmappedNow.map((col) => (
+                  <span
+                    key={col}
+                    className="px-2.5 py-0.5 rounded-full bg-white border border-black/[0.08] text-[11px] font-mono text-[#6E6E73]"
+                  >
+                    {col}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Grid de Mapeamento de Colunas */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {CANONICAL_FIELDS.map((field) => (
+              <div key={field.key} className="rounded-xl border border-black/[0.07] bg-[#FAFAFA] p-2.5">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[#6E6E73] mb-1">
+                  {field.label} {field.required ? '*' : ''}
+                </label>
+                <select
+                  value={mapaColunas[field.key] || ''}
+                  onChange={(e) => {
+                    const val = e.target.value
+                    setMapaColunas((prev) => ({
+                      ...prev,
+                      [field.key]: val || null,
+                    }))
+                  }}
+                  className="w-full rounded-lg border border-black/10 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1D1D1F]"
+                >
+                  <option value="">Não importar</option>
+                  {(analiseData.headers || []).map((h) => (
+                    <option key={h} value={h}>{h}</option>
+                  ))}
+                </select>
+              </div>
+            ))}
+          </div>
+
+          {/* Configurações de Grade, Markup e Cruzamento */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-[#F5F5F7] rounded-2xl p-3.5 text-xs">
+            <label className="flex items-center gap-2.5 cursor-pointer font-semibold text-[#1D1D1F]">
+              <input
+                type="checkbox"
+                checked={agruparGrade}
+                onChange={(e) => setAgruparGrade(e.target.checked)}
+                className="rounded"
+              />
+              <span className="inline-flex items-center gap-1">
+                <Layers size={14} /> Agrupar Grade (Pai + SKUs)
+              </span>
+            </label>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-[#6E6E73] mb-1">
+                Markup (%) caso venda = 0
+              </label>
+              <input
+                type="number"
+                min="0"
+                value={markupPct}
+                onChange={(e) => setMarkupPct(e.target.value)}
+                className="w-full rounded-lg border border-black/10 bg-white px-2.5 py-1.5 text-xs font-bold"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-[#6E6E73] mb-1">
+                Itens já cadastrados
+              </label>
+              <select
+                value={modoDuplicados}
+                onChange={(e) => setModoDuplicados(e.target.value)}
+                className="w-full rounded-lg border border-black/10 bg-white px-2.5 py-1.5 text-xs font-semibold"
+              >
+                <option value="atualizar_estoque">Somar estoque / atualizar custo</option>
+                <option value="ignorar">Pular duplicados (manter atual)</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Prévia da Amostra */}
+          {Array.isArray(analiseData.sample_rows) && analiseData.sample_rows.length > 0 && (
+            <div className="rounded-2xl border border-black/[0.08] overflow-hidden">
+              <div className="px-3.5 py-2 bg-[#FAFAFA] border-b border-black/[0.06] text-[11px] font-bold text-[#1D1D1F]">
+                Amostra original (primeiras {Math.min(5, analiseData.sample_rows.length)} linhas)
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-[11px]">
+                  <thead className="bg-[#F5F5F7] text-[#6E6E73]">
+                    <tr>
+                      {(analiseData.headers || []).slice(0, 7).map((h) => (
+                        <th key={h} className="px-3 py-1.5 font-semibold whitespace-nowrap">{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-black/[0.05]">
+                    {analiseData.sample_rows.slice(0, 5).map((r, rIdx) => (
+                      <tr key={rIdx}>
+                        {(analiseData.headers || []).slice(0, 7).map((h) => (
+                          <td key={h} className="px-3 py-1.5 text-[#1D1D1F] max-w-[160px] truncate">
+                            {String(r[h] ?? '')}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={confirmando}
+            onClick={() => void handleIniciarCargaEmFila()}
+            className="w-full py-4 rounded-2xl bg-[#1D1D1F] hover:bg-black text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg disabled:opacity-50"
+          >
+            {confirmando ? (
+              <>
+                <Loader2 size={16} className="animate-spin" />
+                <span>Montando fila de {diag.total_linhas || 0} itens...</span>
+              </>
+            ) : (
+              <>
+                <CheckCircle2 size={17} />
+                <span>Iniciar Importação em Fila ({diag.total_linhas || 0} linhas)</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  // =========================================================================
+  // TELA INICIAL: UPLOAD + RESULTADO + HISTÓRICO SHA-256
+  // =========================================================================
+  return (
+    <div className="w-full max-w-2xl mx-auto space-y-4 pb-6">
+      {jobSistemaAtual?.fase === 'concluida' && (
+        <div className="rounded-3xl bg-white border border-emerald-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
+          <div className="flex items-start gap-3">
+            <CheckCircle2 size={22} className="text-emerald-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm font-bold text-[#1D1D1F]">
+                Migração concluída: {jobSistemaAtual.itens_sucesso || 0} item(ns) importado(s)
+              </p>
+              <p className="text-xs text-[#6E6E73] mt-0.5">
+                {jobSistemaAtual.itens_erro > 0
+                  ? `${jobSistemaAtual.itens_erro} item(ns) falharam isoladamente.`
+                  : 'Carga finalizada sem falhas.'}
+                {jobSistemaAtual.itens_pendentes_revisao > 0
+                  ? ` • ${jobSistemaAtual.itens_pendentes_revisao} com pendências pós-importação.`
+                  : ''}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {jobSistemaAtual.itens_erro > 0 && (
+              <button
+                type="button"
+                onClick={() => void retentarErrosImportacao(jobSistemaAtual.id)}
+                className="inline-flex items-center gap-1 rounded-xl bg-amber-100 text-amber-900 px-3 py-2 text-xs font-bold"
+              >
+                <RefreshCw size={13} /> Retentar falhas
+              </button>
+            )}
+            {jobSistemaAtual.itens_pendentes_revisao > 0 && (
+              <button
+                type="button"
+                onClick={() => navigate('/cadastro-produto?pendencias=1')}
+                className="inline-flex items-center gap-1 rounded-xl bg-[#FFD60A] text-[#17140A] px-3 py-2 text-xs font-bold"
+              >
+                Pendências pós-importação <ArrowRight size={13} />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="bg-white rounded-3xl p-6 sm:p-8 border border-black/[0.06] shadow-sm text-center space-y-5">
+        <div className="w-14 h-14 bg-[#F5F5F7] rounded-2xl flex items-center justify-center text-[#1D1D1F] mx-auto">
+          <Database size={28} />
+        </div>
+
+        <div>
+          <div className="flex justify-center mb-2">
+            <BentoBadge>Migração Massiva (+2.000 itens)</BentoBadge>
+          </div>
+          <h2 className="text-2xl font-bold text-[#1D1D1F] tracking-tight">
+            Importar estoque de outro sistema
+          </h2>
+          <p className="text-xs sm:text-sm text-[#6E6E73] mt-1.5 max-w-lg mx-auto">
+            Suporta arquivos <strong>.csv, .json, .sql e tabulares</strong> com milhares de produtos e grades. O arquivo original e colunas extras ficam salvos em backup auxiliar privado com assinatura SHA-256.
+          </p>
+        </div>
+
+        {erro && (
+          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-left text-xs text-amber-900 space-y-1">
+            <div className="flex items-start gap-2">
+              <AlertTriangle size={16} className="text-amber-700 shrink-0 mt-0.5" />
+              <span className="font-medium">{erro}</span>
+            </div>
+            {duplicadoInfo?.sha256_hash && (
+              <p className="text-[11px] font-mono text-amber-800 pl-6">
+                Hash SHA-256: {duplicadoInfo.sha256_hash.slice(0, 16)}…
+              </p>
+            )}
+          </div>
+        )}
+
+        <input
+          type="file"
+          accept=".csv,.tsv,.txt,.json,.ndjson,.sql,text/csv,application/json,application/sql,text/plain"
+          ref={fileRef}
+          onChange={(e) => void handleSelecionarArquivo(e)}
+          className="hidden"
+        />
+
+        <div className="flex flex-col sm:flex-row gap-2.5 justify-center">
+          <button
+            type="button"
+            disabled={analisando}
+            onClick={() => fileRef.current?.click()}
+            className="flex-1 py-3.5 px-5 rounded-2xl bg-[#1D1D1F] hover:bg-black text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+          >
+            {analisando ? (
+              <>
+                <Loader2 size={16} className="animate-spin" />
+                <span>Analisando amostra e backup...</span>
+              </>
+            ) : (
+              <>
+                <Upload size={17} />
+                <span>Enviar CSV, JSON, SQL ou Tabular</span>
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={onVoltar}
+            className="py-3.5 px-5 rounded-2xl bg-[#F5F5F7] hover:bg-[#EBEBED] text-[#1D1D1F] font-semibold text-sm"
+          >
+            Voltar ao Chat
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-left pt-2">
+          <div className="rounded-2xl bg-[#F5F5F7] p-3">
+            <p className="text-[11px] font-bold text-[#1D1D1F] flex items-center gap-1.5">
+              <FileSpreadsheet size={13} /> Análise por amostra
+            </p>
+            <p className="text-[11px] text-[#6E6E73] mt-1">
+              Detecta Setor, Marca, Grade e colunas ausentes sem estourar limites.
+            </p>
+          </div>
+          <div className="rounded-2xl bg-[#F5F5F7] p-3">
+            <p className="text-[11px] font-bold text-[#1D1D1F] flex items-center gap-1.5">
+              <ShieldCheck size={13} /> Zero perda de dados
+            </p>
+            <p className="text-[11px] text-[#6E6E73] mt-1">
+              Campos extras ficam no backup auxiliar vinculados aos itens.
+            </p>
+          </div>
+          <div className="rounded-2xl bg-[#F5F5F7] p-3">
+            <p className="text-[11px] font-bold text-[#1D1D1F] flex items-center gap-1.5">
+              <Layers size={13} /> Filas em segundo plano
+            </p>
+            <p className="text-[11px] text-[#6E6E73] mt-1">
+              Progresso persistido por lotes isolados de 50 itens.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {historicoSistema.length > 0 && (
+        <div className="bg-white rounded-3xl border border-black/[0.06] overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setHistoricoAberto((p) => !p)}
+            className="w-full px-5 py-3.5 flex items-center justify-between text-xs font-bold text-[#1D1D1F] hover:bg-[#FAFAFA]"
+          >
+            <span className="inline-flex items-center gap-2">
+              <History size={15} /> Backups e migrações anteriores ({historicoSistema.length})
+            </span>
+            <span className="text-[#6E6E73]">{historicoAberto ? 'Ocultar' : 'Exibir'}</span>
+          </button>
+
+          {historicoAberto && (
+            <div className="border-t border-black/[0.06] divide-y divide-black/[0.05]">
+              {historicoSistema.map((arq) => (
+                <div key={arq.id} className="px-5 py-3 flex items-center justify-between gap-3 text-xs">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-[#1D1D1F] truncate">{arq.nome_arquivo}</p>
+                    <p className="text-[11px] font-mono text-[#86868B] truncate">
+                      {new Date(arq.criado_em).toLocaleString('pt-BR')} • SHA {String(arq.sha256_hash || '').slice(0, 12)}
+                    </p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <span className="inline-block rounded-full bg-[#F5F5F7] px-2.5 py-0.5 text-[10px] font-bold uppercase text-[#1D1D1F]">
+                      {arq.status}
+                    </span>
+                    <p className="text-[11px] text-[#6E6E73] mt-0.5">{arq.total_itens} item(ns)</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

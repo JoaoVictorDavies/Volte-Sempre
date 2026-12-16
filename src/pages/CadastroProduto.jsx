@@ -1,8 +1,8 @@
-import { useState, useEffect, useRef } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useState, useEffect, useRef, useCallback } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { supabase } from '../services/supabase'
 import { motion, AnimatePresence } from 'framer-motion'
-import { ArrowLeft, ArrowRight, CheckCircle, Tag, FileText, Barcode, DollarSign, Hash, ChevronRight, PackagePlus, Camera, Check, X, Calendar, Layers, Plus, Sparkles, Trash2 } from 'lucide-react'
+import { ArrowLeft, ArrowRight, CheckCircle, Tag, FileText, Barcode, DollarSign, Hash, ChevronRight, PackagePlus, Camera, Check, X, Calendar, Layers, Plus, Sparkles, Trash2, AlertTriangle, Search } from 'lucide-react'
 import LeitorCamera from '../components/LeitorCamera'
 import { useAuth } from '../context/useAuth'
 import { callIdempotentRpc } from '../services/idempotentRpc'
@@ -128,7 +128,19 @@ function StyledInput({ icon: Icon, label, ...props }) {
 
 export default function CadastroProduto() {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   const { profile } = useAuth()
+
+  // Controle de modo: Novo Cadastro vs Pendências pós-importação
+  const [modoTela, setModoTela] = useState(() => (
+    searchParams.get('pendencias') === '1' ? 'pendencias' : 'novo'
+  ))
+  const [itensPendentes, setItensPendentes] = useState([])
+  const [carregandoPendentes, setCarregandoPendentes] = useState(false)
+  const [buscaPendente, setBuscaPendente] = useState('')
+  const [itemEditandoPend, setItemEditandoPend] = useState(null)
+  const [salvandoPend, setSalvandoPend] = useState(false)
+  const [todasMarcasLoja, setTodasMarcasLoja] = useState([])
 
   // Controle de Fluxo
   const [etapa, setEtapa] = useState(1)
@@ -182,14 +194,18 @@ export default function CadastroProduto() {
   useEffect(() => {
     if (!profile) return
     async function buscarSetoresELoja() {
-      const [resSetores, resLoja] = await Promise.all([
+      const [resSetores, resLoja, resTodasMarcas] = await Promise.all([
         supabase.from('setores').select('*').eq('loja_id', profile.loja_id).order('nome'),
         supabase.from('lojas').select('usa_grade_variacoes, nicho').eq('id', profile.loja_id).maybeSingle(),
+        supabase.from('marcas').select('id, nome, setor_id').eq('loja_id', profile.loja_id).order('nome'),
       ])
       if (resSetores.error) {
         console.error('Erro ao carregar setores:', resSetores.error)
       } else if (resSetores.data) {
         setSetoresDoBanco(resSetores.data)
+      }
+      if (!resTodasMarcas.error && resTodasMarcas.data) {
+        setTodasMarcasLoja(resTodasMarcas.data)
       }
       if (!resLoja.error && resLoja.data) {
         setLojaConfig({
@@ -200,6 +216,73 @@ export default function CadastroProduto() {
     }
     buscarSetoresELoja()
   }, [profile])
+
+  const lojaId = profile?.loja_id || null
+
+  const carregarPendenciasImportacao = useCallback(async () => {
+    if (!lojaId) return
+    setCarregandoPendentes(true)
+    try {
+      const { data, error } = await supabase
+        .from('produtos')
+        .select('id, nome, codigo_barras, sku, ncm, marca_id, preco_custo, preco_venda, estoque, motivo_revisao_importacao, dados_extras_importacao, variacao_label')
+        .eq('loja_id', lojaId)
+        .eq('ativo', true)
+        .eq('eh_produto_pai', false)
+        .eq('pendente_revisao_importacao', true)
+        .order('criado_em', { ascending: false })
+        .limit(200)
+
+      if (error && error.code !== '42703') throw error
+      setItensPendentes(data || [])
+    } catch (err) {
+      console.error('Erro ao carregar pendências pós-importação:', err)
+    } finally {
+      setCarregandoPendentes(false)
+    }
+  }, [lojaId])
+
+  useEffect(() => {
+    void Promise.resolve().then(carregarPendenciasImportacao)
+  }, [carregarPendenciasImportacao])
+
+  const salvarPendenciaResolvida = async (e) => {
+    e.preventDefault()
+    if (!itemEditandoPend || !profile?.loja_id) return
+    const nomeLimpo = String(itemEditandoPend.nome || '').trim()
+    const vendaNum = parseFloat(String(itemEditandoPend.preco_venda || '0').replace(',', '.'))
+    const custoNum = parseFloat(String(itemEditandoPend.preco_custo || '0').replace(',', '.'))
+    if (!nomeLimpo || Number.isNaN(vendaNum) || vendaNum < 0) {
+      alert('Informe um nome e preço de venda válidos para concluir a revisão.')
+      return
+    }
+
+    setSalvandoPend(true)
+    try {
+      const { error } = await supabase
+        .from('produtos')
+        .update({
+          nome: nomeLimpo,
+          codigo_barras: String(itemEditandoPend.codigo_barras || '').trim() || null,
+          marca_id: itemEditandoPend.marca_id || null,
+          preco_custo: Number((Number.isNaN(custoNum) || custoNum < 0 ? 0 : custoNum).toFixed(2)),
+          preco_venda: Number(vendaNum.toFixed(2)),
+          pendente_revisao_importacao: false,
+          motivo_revisao_importacao: null,
+          atualizado_em: new Date().toISOString(),
+        })
+        .eq('id', itemEditandoPend.id)
+        .eq('loja_id', profile.loja_id)
+      if (error) throw error
+
+      setItensPendentes((prev) => prev.filter((item) => item.id !== itemEditandoPend.id))
+      setItemEditandoPend(null)
+    } catch (err) {
+      alert('Erro ao salvar revisão: ' + err.message)
+    } finally {
+      setSalvandoPend(false)
+    }
+  }
 
   useEffect(() => {
     if (dados.setorId && profile) {
@@ -539,10 +622,198 @@ export default function CadastroProduto() {
   return (
     <div className="min-h-screen bg-[#F5F5F7] flex flex-col items-center px-4 py-10 relative">
 
-      <motion.div initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} className="w-full max-w-sm mb-4 px-1">
+      <motion.div initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} className="w-full max-w-xl mb-4 px-1 flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs font-semibold tracking-widest text-[#86868B] uppercase">Cadastro Manual</p>
+        {(itensPendentes.length > 0 || modoTela === 'pendencias') && (
+          <div className="inline-flex rounded-full bg-white border border-black/[0.08] p-1 gap-1 shadow-2xs">
+            <button
+              type="button"
+              onClick={() => setModoTela('novo')}
+              className={`px-3 py-1 rounded-full text-xs font-semibold transition-colors ${
+                modoTela === 'novo' ? 'bg-[#1D1D1F] text-white' : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+              }`}
+            >
+              Novo Cadastro
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setModoTela('pendencias')
+                void carregarPendenciasImportacao()
+              }}
+              className={`px-3 py-1 rounded-full text-xs font-bold transition-colors flex items-center gap-1.5 ${
+                modoTela === 'pendencias'
+                  ? 'bg-[#FFD60A] text-[#17140A]'
+                  : 'text-[#1D1D1F] hover:bg-[#F5F5F7]'
+              }`}
+            >
+              <AlertTriangle size={12} />
+              Pendências pós-importação ({itensPendentes.length})
+            </button>
+          </div>
+        )}
       </motion.div>
 
+      {modoTela === 'pendencias' ? (
+        <div className="w-full max-w-xl bg-white rounded-3xl p-6 shadow-sm border border-black/[0.06] space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-[#1D1D1F]">Pendências pós-importação</h2>
+              <p className="text-xs text-[#6E6E73]">
+                Itens importados sem preço de venda, código de barras ou setor/marca definidos.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setModoTela('novo')}
+              className="rounded-xl bg-[#F5F5F7] px-3 py-2 text-xs font-semibold text-[#1D1D1F]"
+            >
+              Voltar
+            </button>
+          </div>
+
+          <div className="relative">
+            <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#86868B]" />
+            <input
+              type="text"
+              value={buscaPendente}
+              onChange={(e) => setBuscaPendente(e.target.value)}
+              placeholder="Filtrar pendência por nome, código ou motivo..."
+              className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#F5F5F7] text-xs font-medium text-[#1D1D1F] outline-none"
+            />
+          </div>
+
+          {itemEditandoPend && (
+            <form onSubmit={salvarPendenciaResolvida} className="rounded-2xl border border-[#FFD60A] bg-[#FFFDF2] p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-bold text-[#1D1D1F]">Revisar item importado</p>
+                <button type="button" onClick={() => setItemEditandoPend(null)} className="text-[#6E6E73] hover:text-[#1D1D1F]">
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="sm:col-span-2">
+                  <label className="block text-[10px] font-bold uppercase text-[#6E6E73] mb-1">Nome</label>
+                  <input
+                    type="text"
+                    value={itemEditandoPend.nome || ''}
+                    onChange={(e) => setItemEditandoPend((p) => ({ ...p, nome: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-xl border border-black/10 bg-white text-xs font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-[#6E6E73] mb-1">Custo (R$)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={itemEditandoPend.preco_custo ?? 0}
+                    onChange={(e) => setItemEditandoPend((p) => ({ ...p, preco_custo: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-xl border border-black/10 bg-white text-xs font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-[#6E6E73] mb-1">Preço Venda (R$)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={itemEditandoPend.preco_venda ?? 0}
+                    onChange={(e) => setItemEditandoPend((p) => ({ ...p, preco_venda: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-xl border border-black/10 bg-white text-xs font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-[#6E6E73] mb-1">Código de Barras</label>
+                  <input
+                    type="text"
+                    value={itemEditandoPend.codigo_barras || ''}
+                    onChange={(e) => setItemEditandoPend((p) => ({ ...p, codigo_barras: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-xl border border-black/10 bg-white text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-[#6E6E73] mb-1">Marca</label>
+                  <select
+                    value={itemEditandoPend.marca_id || ''}
+                    onChange={(e) => setItemEditandoPend((p) => ({ ...p, marca_id: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-xl border border-black/10 bg-white text-xs font-semibold"
+                  >
+                    <option value="">Sem marca...</option>
+                    {todasMarcasLoja.map((m) => (
+                      <option key={m.id} value={m.id}>{m.nome}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {itemEditandoPend.dados_extras_importacao && Object.keys(itemEditandoPend.dados_extras_importacao).length > 0 && (
+                <div className="rounded-xl bg-white border border-black/[0.06] p-2.5 text-[11px] text-[#6E6E73] max-h-28 overflow-y-auto">
+                  <span className="font-bold text-[#1D1D1F] block mb-1">Campos preservados do arquivo original:</span>
+                  <div className="grid grid-cols-2 gap-1">
+                    {Object.entries(itemEditandoPend.dados_extras_importacao).slice(0, 8).map(([k, v]) => (
+                      <div key={k} className="truncate">
+                        <span className="font-mono text-[#86868B]">{k}:</span> {String(v)}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={salvandoPend}
+                className="w-full py-3 rounded-xl bg-[#1D1D1F] hover:bg-black text-white text-xs font-bold disabled:opacity-50"
+              >
+                {salvandoPend ? 'Salvando...' : 'Salvar e concluir revisão'}
+              </button>
+            </form>
+          )}
+
+          {carregandoPendentes ? (
+            <p className="py-10 text-center text-xs text-[#6E6E73]">Carregando pendências...</p>
+          ) : itensPendentes.length === 0 ? (
+            <div className="py-10 text-center space-y-2">
+              <CheckCircle size={28} className="mx-auto text-emerald-600" />
+              <p className="text-sm font-bold text-[#1D1D1F]">Nenhuma pendência pós-importação</p>
+              <p className="text-xs text-[#6E6E73]">Todos os produtos importados estão revisados.</p>
+            </div>
+          ) : (
+            <div className="divide-y divide-black/[0.06] max-h-[60vh] overflow-y-auto">
+              {itensPendentes
+                .filter((p) => {
+                  const q = buscaPendente.trim().toLowerCase()
+                  if (!q) return true
+                  return (
+                    String(p.nome || '').toLowerCase().includes(q)
+                    || String(p.codigo_barras || '').toLowerCase().includes(q)
+                    || String(p.motivo_revisao_importacao || '').toLowerCase().includes(q)
+                  )
+                })
+                .map((item) => (
+                  <div key={item.id} className="py-3 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-[#1D1D1F] truncate">{item.nome}</p>
+                      <p className="text-[11px] text-amber-800 truncate">
+                        {item.motivo_revisao_importacao || 'Revisar dados'}
+                      </p>
+                      <p className="text-[10px] font-mono text-[#86868B] mt-0.5">
+                        Venda: R$ {Number(item.preco_venda || 0).toFixed(2)} • Custo: R$ {Number(item.preco_custo || 0).toFixed(2)} • Qtd: {item.estoque || 0}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setItemEditandoPend({ ...item })}
+                      className="px-3 py-1.5 rounded-xl bg-[#F5F5F7] hover:bg-[#1D1D1F] hover:text-white text-xs font-bold text-[#1D1D1F] transition-colors shrink-0"
+                    >
+                      Corrigir
+                    </button>
+                  </div>
+                ))}
+            </div>
+          )}
+        </div>
+      ) : (
       <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.45 }}
         className="w-full max-w-sm bg-white rounded-3xl px-7 pt-8 pb-7" style={{ boxShadow: '0 4px 40px rgba(0,0,0,0.08)' }}
       >
@@ -610,7 +881,7 @@ export default function CadastroProduto() {
                     </motion.div>
                   ) : dados.codigoBarras.length >= 4 ? (
                     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="bg-blue-50 p-5 rounded-2xl border border-blue-100">
-                      <p className="font-bold text-blue-800 mb-2">✨ Código Novo!</p>
+                      <p className="font-bold text-blue-800 mb-2">Código Novo</p>
                       <p className="text-sm text-blue-600 mb-4">Este produto ainda não existe no sistema.</p>
                       <PrimaryButton onClick={iniciarModoManual}>Cadastrar Produto</PrimaryButton>
                     </motion.div>
@@ -1002,6 +1273,7 @@ export default function CadastroProduto() {
           </AnimatePresence>
         </div>
       </motion.div>
+      )}
 
       {/* =========================================
           MODAL DA CÂMERA DE CADASTRO

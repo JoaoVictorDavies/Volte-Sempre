@@ -2,10 +2,12 @@ import imageCompression from 'browser-image-compression'
 import { supabase } from '../services/supabase'
 
 export const TEMP_STORAGE_BUCKET = 'produtos'
+export const IMPORT_BACKUP_BUCKET = 'importacoes-backup'
 export const TEMP_STORAGE_PREFIX = 'bento-temp'
 export const MAX_RAW_IMAGE_BYTES = 25 * 1024 * 1024
 export const MAX_DOCUMENT_PDF_BYTES = 15 * 1024 * 1024
 export const MAX_AUDIO_BYTES = 10 * 1024 * 1024
+export const MAX_IMPORT_FILE_BYTES = 50 * 1024 * 1024
 
 export const IMAGE_OPTIMIZATION_PROFILES = {
   produto: {
@@ -268,5 +270,98 @@ export async function uploadTempAudioToStorage({ blob, lojaId, userId }) {
     storage_path: storagePath,
     mime_type: contentType,
     size_bytes: Number(blob.size || 0),
+  }
+}
+
+export async function computeFileSha256(file) {
+  if (!file || typeof file.arrayBuffer !== 'function') {
+    throw new Error('Arquivo inválido para cálculo de assinatura SHA-256.')
+  }
+  const buffer = await file.arrayBuffer()
+  const digest = await window.crypto.subtle.digest('SHA-256', buffer)
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+export async function uploadImportFileToBackupStorage({
+  file,
+  lojaId,
+  userId,
+  optimizeIfImage = true,
+}) {
+  if (!file || !lojaId || !userId) {
+    throw new Error('Sessão ou arquivo inválido para importação.')
+  }
+  if (Number(file.size || 0) <= 0) {
+    throw new Error(`O arquivo "${file.name}" está vazio.`)
+  }
+  if (Number(file.size || 0) > MAX_IMPORT_FILE_BYTES) {
+    throw new Error(`O arquivo "${file.name}" excede o limite de 50 MB.`)
+  }
+
+  const sha256Hash = await computeFileSha256(file)
+  const lowerName = String(file.name || '').toLowerCase()
+  const isImage = (String(file.type || '').startsWith('image/')
+    || /\.(jpe?g|png|webp|heic|heif|bmp)$/i.test(lowerName))
+
+  let uploadFile = file
+  if (isImage && optimizeIfImage) {
+    const opt = await optimizeImageForUpload(file, { profile: 'documento' })
+    uploadFile = opt.file
+  }
+
+  const fallbackExt = lowerName.includes('.') ? lowerName.split('.').pop() : 'dat'
+  const safeName = sanitizeFileName(file.name, fallbackExt)
+  const contentType = uploadFile.type
+    || (lowerName.endsWith('.xml') ? 'application/xml'
+      : lowerName.endsWith('.pdf') ? 'application/pdf'
+        : lowerName.endsWith('.json') || lowerName.endsWith('.ndjson') ? 'application/json'
+          : lowerName.endsWith('.csv') ? 'text/csv'
+            : lowerName.endsWith('.sql') ? 'application/sql'
+              : 'text/plain')
+
+  const backupPath = `${lojaId}/${sha256Hash.slice(0, 16)}_${crypto.randomUUID().slice(0, 8)}_${safeName}`
+
+  const { error: errBackup } = await supabase.storage
+    .from(IMPORT_BACKUP_BUCKET)
+    .upload(backupPath, uploadFile, {
+      upsert: false,
+      cacheControl: '3600',
+      contentType,
+    })
+
+  if (!errBackup) {
+    return {
+      storage_bucket: IMPORT_BACKUP_BUCKET,
+      storage_path: backupPath,
+      file_name: file.name || safeName,
+      mime_type: contentType,
+      size_bytes: Number(uploadFile.size || 0),
+      sha256_hash: sha256Hash,
+    }
+  }
+
+  // Fallback seguro caso o bucket privado ainda não tenha sido criado no Supabase
+  const fallbackPath = `import-backups/${lojaId}/${userId}/${sha256Hash.slice(0, 16)}_${crypto.randomUUID().slice(0, 8)}_${safeName}`
+  const { error: errFallback } = await supabase.storage
+    .from(TEMP_STORAGE_BUCKET)
+    .upload(fallbackPath, uploadFile, {
+      upsert: false,
+      cacheControl: '3600',
+      contentType,
+    })
+
+  if (errFallback) {
+    throw new Error(`Não foi possível enviar "${file.name}" ao Storage: ${errFallback.message || errBackup.message}`)
+  }
+
+  return {
+    storage_bucket: TEMP_STORAGE_BUCKET,
+    storage_path: fallbackPath,
+    file_name: file.name || safeName,
+    mime_type: contentType,
+    size_bytes: Number(uploadFile.size || 0),
+    sha256_hash: sha256Hash,
   }
 }

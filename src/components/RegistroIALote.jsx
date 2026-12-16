@@ -1,701 +1,966 @@
-import { useState, useRef, useEffect } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  FileCode2,
+  FileText,
+  History,
+  Layers,
+  Loader2,
+  Percent,
+  RefreshCw,
+  ShieldCheck,
+  Square,
+  Trash2,
+  Upload,
+} from 'lucide-react'
 import { supabase } from '../services/supabase'
-import { motion } from 'framer-motion'
-import { AlertTriangle, FileText, Trash2, CheckCircle, PackagePlus, Sparkles, DollarSign, Hash, Layers, Barcode, Calendar } from 'lucide-react'
+import { authorizedFetch } from '../services/apiAuth'
 import { useAuth } from '../context/useAuth'
 import { useBentoJobs } from '../context/useBentoJobs'
-import { callIdempotentRpc } from '../services/idempotentRpc'
+import { getCurrentOneSignalSubscriptionId } from '../services/onesignal'
 import { BentoBadge } from './BentoIdentity'
-import BentoWorkingScene from './BentoWorkingScene'
-import { dispararNotificacao } from '../services/notificacoes'
-import { formatFileSize, prepareDocumentForUpload } from '../utils/mediaUpload'
+import {
+  computeFileSha256,
+  formatFileSize,
+  uploadImportFileToBackupStorage,
+} from '../utils/mediaUpload'
 
-const STORAGE_CONSUMED_NOTA_KEY = 'volte_bento_nota_consumed_v1'
-
-function getConsumedNotaIds() {
-  try {
-    const raw = sessionStorage.getItem(STORAGE_CONSUMED_NOTA_KEY)
-    const parsed = raw ? JSON.parse(raw) : []
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    return []
+async function callImportApi(body) {
+  const response = await authorizedFetch('/api/bento-tarefas', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const err = new Error(data?.error || 'Falha na importação da nota.')
+    err.status = response.status
+    err.data = data
+    throw err
   }
+  return data
 }
 
-function markConsumedNotaId(tarefaId) {
-  if (!tarefaId) return
-  try {
-    const prev = getConsumedNotaIds()
-    if (prev.includes(tarefaId)) return
-    sessionStorage.setItem(
-      STORAGE_CONSUMED_NOTA_KEY,
-      JSON.stringify([tarefaId, ...prev].slice(0, 30)),
-    )
-  } catch {
-    // ignore storage errors
-  }
-}
-
-const parseNumber = (value) => {
-  if (!value) return 0
-  const stringValue = String(value).replace(',', '.')
-  return parseFloat(stringValue) || 0
-}
-
-const normalize = (str) => str ? str.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim() : ''
-
-function normalizeDateInput(raw) {
-  if (!raw || typeof raw !== 'string') return ''
-  const value = raw.trim()
-  if (!value) return ''
-
-  let year
-  let month
-  let day
-  const isoMatch = value.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/)
-  const brMatch = value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/)
-  const monthYearMatch = value.match(/^(\d{1,2})\/(\d{4})$/)
-  const yearMonthMatch = value.match(/^(\d{4})-(\d{1,2})$/)
-
-  if (isoMatch) {
-    [, year, month, day] = isoMatch
-  } else if (brMatch) {
-    [, day, month, year] = brMatch
-  } else if (monthYearMatch) {
-    [, month, year] = monthYearMatch
-    day = '01'
-  } else if (yearMonthMatch) {
-    [, year, month] = yearMonthMatch
-    day = '01'
-  } else {
-    return ''
-  }
-
-  const y = Number(year)
-  const m = Number(month)
-  const d = Number(day)
-  if (!y || m < 1 || m > 12 || d < 1 || d > 31) return ''
-  const dt = new Date(y, m - 1, d)
-  if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return ''
-  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`
-}
+const formatBRL = (v) =>
+  Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
 
 export default function RegistroIALote({ onVoltar }) {
+  const navigate = useNavigate()
   const { profile, user } = useAuth()
   const {
-    iniciarImportacaoLote,
-    cancelarTarefa,
-    getTarefaAtivaPorTipo,
-    getUltimaTarefaPorTipo,
+    localDeviceId,
+    importJobs,
+    importArquivos,
+    upsertImportJobLocal,
+    recarregarImportacoes,
+    cancelarImportacao,
+    retentarErrosImportacao,
     setViewActive,
   } = useBentoJobs()
 
-  const [setoresDoBanco, setSetoresDoBanco] = useState([])
-  const [marcasDoBanco, setMarcasDoBanco] = useState([])
+  const fileInputRef = useRef(null)
+  const loadedReviewJobRef = useRef(null)
 
-  const [etapa, setEtapa] = useState(1)
-  const [carregando, setCarregando] = useState(false)
-  const [statusIA, setStatusIA] = useState('')
-  const [enviandoLote, setEnviandoLote] = useState(false)
-  const [interrompendo, setInterrompendo] = useState(false)
-  const [erroLoteAviso, setErroLoteAviso] = useState('')
-  const [totalSalvos, setTotalSalvos] = useState(0)
-  const [tarefaNotaAtualId, setTarefaNotaAtualId] = useState(null)
+  const [setores, setSetores] = useState([])
+  const [marcas, setMarcas] = useState([])
+  const [arquivosFila, setArquivosFila] = useState([])
+  const [verificandoArquivo, setVerificandoArquivo] = useState(false)
+  const [enviandoFila, setEnviandoFila] = useState(false)
+  const [confirmandoRevisao, setConfirmandoRevisao] = useState(false)
+  const [avisoErro, setAvisoErro] = useState('')
+  const [duplicadoInfo, setDuplicadoInfo] = useState(null)
 
-  // Referências
-  const galeriaFotoRef = useRef(null)
-  const localFilesRef = useRef(new Map())
-  const hydratedNotaRef = useRef(null)
-
-  // Fila e Revisão
-  const [filaFotos, setFilaFotos] = useState([])
-  const [produtosLote, setProdutosLote] = useState([])
+  const [reviewJobId, setReviewJobId] = useState(null)
+  const [reviewItens, setReviewItens] = useState([])
+  const [carregandoRevisao, setCarregandoRevisao] = useState(false)
+  const [markupLoteInput, setMarkupLoteInput] = useState('80')
+  const [setorPadraoId, setSetorPadraoId] = useState('')
+  const [marcaPadraoId, setMarcaPadraoId] = useState('')
+  const [historicoAberto, setHistoricoAberto] = useState(false)
 
   useEffect(() => {
     setViewActive('nota', true)
     return () => setViewActive('nota', false)
   }, [setViewActive])
 
-  const tarefaNotaAtiva = getTarefaAtivaPorTipo('nota')
-  const ultimaTarefaNota = getUltimaTarefaPorTipo('nota') 
+  useEffect(() => {
+    if (!profile?.loja_id) return
+    void Promise.resolve().then(async () => {
+      const [resS, resM] = await Promise.all([
+        supabase.from('setores').select('id, nome').eq('loja_id', profile.loja_id).order('nome'),
+        supabase.from('marcas').select('id, nome, setor_id').eq('loja_id', profile.loja_id).order('nome'),
+      ])
+      if (resS.data) setSetores(resS.data)
+      if (resM.data) setMarcas(resM.data)
+    })
+  }, [profile?.loja_id])
+
+  const jobNotaAtual = useMemo(
+    () => importJobs.find((j) => j.tipo === 'nota' && j.fase !== 'cancelada') || null,
+    [importJobs],
+  )
+
+  const carregarItensRevisao = useCallback(async (jobId) => {
+    if (!jobId) return
+    setCarregandoRevisao(true)
+    try {
+      const res = await callImportApi({ action: 'import_obter_revisao', job_id: jobId })
+      setReviewJobId(jobId)
+      setReviewItens(Array.isArray(res?.itens) ? res.itens : [])
+    } catch (err) {
+      setAvisoErro(err?.message || 'Não foi possível carregar os itens extraídos para revisão.')
+    } finally {
+      setCarregandoRevisao(false)
+    }
+  }, [])
 
   useEffect(() => {
-    if (!profile) return
-    async function carregarEstrutura() {
-      try {
-        const [resSetores, resMarcas] = await Promise.all([
-          supabase.from('setores').select('*').eq('loja_id', profile.loja_id),
-          supabase.from('marcas').select('*').eq('loja_id', profile.loja_id)
-        ])
-        if (resSetores.data) setSetoresDoBanco(resSetores.data)
-        if (resMarcas.data) setMarcasDoBanco(resMarcas.data)
-      } catch (error) {
-        console.error("Erro ao carregar banco:", error)
-      }
+    if (!jobNotaAtual) return undefined
+    if (jobNotaAtual.fase === 'revisao' && loadedReviewJobRef.current !== jobNotaAtual.id) {
+      loadedReviewJobRef.current = jobNotaAtual.id
+      void Promise.resolve().then(() => carregarItensRevisao(jobNotaAtual.id))
     }
-    carregarEstrutura()
-  }, [profile])
+    return undefined
+  }, [carregarItensRevisao, jobNotaAtual])
 
-  useEffect(() => {
-    if (tarefaNotaAtiva) return undefined
-    if (!ultimaTarefaNota) return undefined
-    if (getConsumedNotaIds().includes(ultimaTarefaNota.id)) return undefined
-    if (hydratedNotaRef.current === `${ultimaTarefaNota.id}:${ultimaTarefaNota.status}`) return undefined
+  const historicoNotas = useMemo(
+    () => (importArquivos || []).filter((a) => String(a.tipo_origem || '').startsWith('nota_')),
+    [importArquivos],
+  )
 
-    if (!['concluida', 'imagem_invalida', 'erro'].includes(ultimaTarefaNota.status)) {
-      return undefined
-    }
+  const handleSelecionarArquivos = async (event) => {
+    const files = Array.from(event.target.files || [])
+    if (files.length === 0) return
 
-    hydratedNotaRef.current = `${ultimaTarefaNota.id}:${ultimaTarefaNota.status}`
+    setAvisoErro('')
+    setDuplicadoInfo(null)
+    setVerificandoArquivo(true)
 
-    void Promise.resolve().then(() => {
-      setTarefaNotaAtualId(ultimaTarefaNota.id)
-
-      if (ultimaTarefaNota.status === 'imagem_invalida') {
-        setErroLoteAviso(
-          ultimaTarefaNota.erro_mensagem
-            || 'Os arquivos enviados estão borrados ou não mostram produtos identificáveis.',
-        )
-        markConsumedNotaId(ultimaTarefaNota.id)
-        setEtapa(1)
-        return
-      }
-
-      if (ultimaTarefaNota.status === 'erro') {
-        setErroLoteAviso(
-          ultimaTarefaNota.erro_mensagem || 'Não foi possível concluir a leitura do lote agora.',
-        )
-        markConsumedNotaId(ultimaTarefaNota.id)
-        setEtapa(1)
-        return
-      }
-
-      const itens = Array.isArray(ultimaTarefaNota.resultado?.itens)
-        ? ultimaTarefaNota.resultado.itens
-        : []
-
-      const mapeados = itens.map((item) => {
-        const jsonIA = item.dados || {}
-        let matchedSetorId = jsonIA.setor_id_sugerido || ''
-        let matchedMarcaId = jsonIA.marca_id_sugerida || ''
-
-        if (!matchedSetorId && jsonIA.setor) {
-          const iaSetor = normalize(jsonIA.setor)
-          const iaMarca = normalize(jsonIA.marca)
-          const setorEncontrado = setoresDoBanco.find(
-            (s) => normalize(s.nome).includes(iaSetor) || iaSetor.includes(normalize(s.nome)),
+    try {
+      const adicionados = []
+      for (const file of files) {
+        const sha256 = await computeFileSha256(file)
+        const check = await callImportApi({
+          action: 'import_verificar_hash',
+          sha256_hash: sha256,
+        })
+        if (check?.duplicado) {
+          setDuplicadoInfo(check.importacao_anterior)
+          setAvisoErro(
+            `O arquivo "${file.name}" já foi importado em ${check.importacao_anterior?.data_formatada || 'data anterior'}. Envio duplicado bloqueado.`,
           )
-          if (setorEncontrado) {
-            matchedSetorId = setorEncontrado.id
-            if (!matchedMarcaId && iaMarca) {
-              const marcaEncontrada = marcasDoBanco.find(
-                (m) => m.setor_id === matchedSetorId
-                  && (normalize(m.nome).includes(iaMarca) || iaMarca.includes(normalize(m.nome))),
-              )
-              if (marcaEncontrada) matchedMarcaId = marcaEncontrada.id
-            }
-          }
+          continue
         }
-
-        const localMeta = localFilesRef.current.get(item.id)
-        const dataValidadeDetectada = normalizeDateInput(jsonIA.data_validade || '')
-
-        return {
-          idUnico: item.id || crypto.randomUUID(),
-          arquivoOriginal: localMeta?.file || null,
-          isPdf: Boolean(item.isPdf),
-          fileName: item.fileName || localMeta?.file?.name || 'Documento',
-          previewUrl: localMeta?.previewUrl || null,
-          codigoBarras: item.codigoBarras || null,
-          imagemInvalida: Boolean(item.imagem_invalida),
-          motivoInvalida: item.motivo_invalida || '',
-          nome: jsonIA.nome || '',
-          setorId: matchedSetorId,
-          marcaId: matchedMarcaId,
-          estoque: '',
-          precoCusto: '',
-          precoVenda: '',
-          dataValidade: dataValidadeDetectada,
-          dataValidadeIA: Boolean(dataValidadeDetectada),
+        if (arquivosFila.some((a) => a.sha256 === sha256) || adicionados.some((a) => a.sha256 === sha256)) {
+          continue
         }
+        adicionados.push({
+          id: crypto.randomUUID(),
+          file,
+          sha256,
+          name: file.name,
+          size: file.size,
+          isXml: file.name.toLowerCase().endsWith('.xml'),
+          isPdf: file.name.toLowerCase().endsWith('.pdf'),
+        })
+      }
+
+      if (adicionados.length > 0) {
+        setArquivosFila((prev) => [...prev, ...adicionados].slice(0, 20))
+      }
+    } catch (err) {
+      setAvisoErro(err?.message || 'Não foi possível validar os arquivos selecionados.')
+    } finally {
+      setVerificandoArquivo(false)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+    }
+  }
+
+  const handleIniciarExtracao = async () => {
+    if (arquivosFila.length === 0 || enviandoFila || !profile?.loja_id || !user?.id) return
+    setAvisoErro('')
+    setDuplicadoInfo(null)
+    setEnviandoFila(true)
+
+    try {
+      const uploadedList = []
+      for (const item of arquivosFila) {
+        const up = await uploadImportFileToBackupStorage({
+          file: item.file,
+          lojaId: profile.loja_id,
+          userId: user.id,
+          optimizeIfImage: true,
+        })
+        uploadedList.push(up)
+      }
+
+      const res = await callImportApi({
+        action: 'import_criar_nota',
+        arquivos: uploadedList,
+        dispositivo_id: localDeviceId,
+        onesignal_subscription_id: getCurrentOneSignalSubscriptionId(),
       })
 
-      setProdutosLote(mapeados)
-      setEtapa(2)
-    })
-
-    return undefined
-  }, [marcasDoBanco, setoresDoBanco, tarefaNotaAtiva, ultimaTarefaNota])
-
-  // === PASSO 1: ADICIONAR PDF OU FOTOS DE DOCUMENTOS ===
-  const handleAdicionarFotos = async (event) => {
-    const files = Array.from(event.target.files)
-    if (!files.length) return
-
-    setCarregando(true)
-    setStatusIA('Otimizando arquivos no dispositivo...')
-
-    try {
-      const novasFotos = []
-      for (const file of files) {
-        const prepared = await prepareDocumentForUpload(file)
-
-        const itemObj = {
-          id: crypto.randomUUID(),
-          file: prepared.file,
-          fileName: prepared.fileName,
-          isPdf: prepared.isPdf,
-          alreadyOptimized: !prepared.isPdf,
-          compressedSize: prepared.compressedSize,
-          mimeType: prepared.mimeType,
-          previewUrl: prepared.isPdf ? null : URL.createObjectURL(prepared.file),
-          codigoBarras: null,
+      if (res?.job) {
+        upsertImportJobLocal(res.job)
+        setArquivosFila([])
+        if (res.job.fase === 'revisao') {
+          loadedReviewJobRef.current = res.job.id
+          await carregarItensRevisao(res.job.id)
         }
-        localFilesRef.current.set(itemObj.id, itemObj)
-        novasFotos.push(itemObj)
       }
-
-      setErroLoteAviso('')
-      setFilaFotos((prev) => [...prev, ...novasFotos])
-    } catch (error) {
-      alert('Erro ao preparar o arquivo: ' + error.message)
-    } finally {
-      setCarregando(false)
-      setStatusIA('')
-      if (galeriaFotoRef.current) galeriaFotoRef.current.value = ''
-    }
-  }
-
-  const removerFotoFila = (idParaRemover) => {
-    setFilaFotos(prev => prev.filter(foto => foto.id !== idParaRemover))
-  }
-
-  // === PASSO 2: PROCESSAR LOTE EM SEGUNDO PLANO COM O BENTO ===
-  const processarLoteIA = async () => {
-    if (filaFotos.length === 0 || enviandoLote || tarefaNotaAtiva) return
-
-    setErroLoteAviso('')
-    setEnviandoLote(true)
-    setStatusIA('Enviando arquivos para o Bento trabalhar em segundo plano...')
-
-    try {
-      const tarefaCriada = await iniciarImportacaoLote({ arquivos: filaFotos })
-      if (tarefaCriada?.id) {
-        setTarefaNotaAtualId(tarefaCriada.id)
+      void recarregarImportacoes()
+    } catch (err) {
+      if (err?.data?.duplicado) {
+        setDuplicadoInfo(err.data.importacao_anterior || null)
       }
-      setFilaFotos([])
-    } catch (error) {
-      setErroLoteAviso(error?.message || 'Não foi possível iniciar o processamento do lote.')
+      setAvisoErro(err?.message || 'Erro ao enviar arquivos para a fila de extração.')
     } finally {
-      setEnviandoLote(false)
-      setStatusIA('')
+      setEnviandoFila(false)
     }
   }
 
-  const handleInterromperLote = async () => {
-    const alvoId = tarefaNotaAtiva?.id || tarefaNotaAtualId
-    if (!alvoId || interrompendo) return
-    setInterrompendo(true)
-    try {
-      markConsumedNotaId(alvoId)
-      await cancelarTarefa(alvoId)
-      setErroLoteAviso('Importação interrompida por você.')
-      setEtapa(1)
-    } finally {
-      setInterrompendo(false)
-    }
+  const atualizarItemRevisao = (itemId, updater) => {
+    setReviewItens((prev) =>
+      prev.map((row) => (row.id === itemId ? updater(row) : row)),
+    )
   }
 
-  // === PASSO 3: GERENCIAR O FORMULÁRIO EM LOTE ===
-  const atualizarProduto = (idUnico, campo, valor) => {
-    setProdutosLote(prev => prev.map(prod => 
-      prod.idUnico === idUnico ? { ...prod, [campo]: valor } : prod
-    ))
-  }
+  const aplicarMarkupEmLote = (pctOverride = null) => {
+    const pct = Number(pctOverride ?? String(markupLoteInput || '').replace(',', '.'))
+    if (!Number.isFinite(pct) || pct < 0) return
+    const fatorMarkup = 1 + (pct / 100)
 
-  const removerProdutoDaRevisao = (idUnico) => {
-    setProdutosLote(prev => prev.filter(prod => prod.idUnico !== idUnico))
-    if (produtosLote.length <= 1) {
-      setFilaFotos([])
-      setEtapa(1)
-    }
-  }
+    setReviewItens((prev) =>
+      prev.map((row) => {
+        const fatorConv = Math.max(0.0001, Number(row.fator_conversao || 1))
+        const dn = row.dados_normalizados || {}
+        const custoUnitBase = Number(dn.preco_custo || 0) / fatorConv
+        const precoCalc = custoUnitBase > 0
+          ? Math.round((custoUnitBase * fatorMarkup + Number.EPSILON) * 100) / 100
+          : Number(dn.preco_venda || 0)
 
-  // === PASSO 4: SALVAMENTO EM MASSA NO BANCO ===
-  const salvarLoteFinal = async () => {
-    const itensValidos = produtosLote.filter((p) => !p.imagemInvalida)
-    if (itensValidos.length === 0) {
-      alert('Remova os itens marcados como ilegíveis ou volte para enviar novas fotos.')
-      return
-    }
-    for (const prod of itensValidos) {
-      if (!prod.nome || prod.estoque === '' || prod.precoVenda === '' || !prod.setorId || !prod.marcaId) {
-        alert(`Atenção! Verifique se todos os campos do produto "${prod.nome || 'Sem Nome'}" estão preenchidos.`)
-        return
-      }
-    }
+        const vars = Array.isArray(dn.variacoes)
+          ? dn.variacoes.map((v) => {
+            const fVar = Math.max(0.0001, Number(v.fator_conversao || fatorConv || 1))
+            const cVar = Number(v.preco_custo || 0) / fVar
+            return {
+              ...v,
+              preco_venda: cVar > 0
+                ? Math.round((cVar * fatorMarkup + Number.EPSILON) * 100) / 100
+                : Number(v.preco_venda || precoCalc || 0),
+            }
+          })
+          : []
 
-    setCarregando(true)
-    const totalInicial = itensValidos.length
-    let concluidos = 0
-
-    try {
-      for (let i = 0; i < itensValidos.length; i++) {
-        const prod = itensValidos[i]
-        setStatusIA(`Salvando item ${i + 1} de ${itensValidos.length}...`)
-        
-        let imageUrlFinal = null
-        if (prod.arquivoOriginal && !prod.isPdf) {
-          const fileName = `ia_lote_${user.id}_${prod.idUnico}.jpg`
-          const { error: uploadError } = await supabase.storage.from('produtos').upload(fileName, prod.arquivoOriginal, { upsert: true })
-          if (uploadError) throw uploadError
-          const { data: publicData } = supabase.storage.from('produtos').getPublicUrl(fileName)
-          imageUrlFinal = publicData.publicUrl
-        }
-
-        await callIdempotentRpc({
-          userId: user.id,
-          operation: `registro_ia_${prod.idUnico}`,
-          functionName: 'registrar_entrada_estoque',
-          payload: {
-            name: prod.nome,
-            codigo_barras: prod.codigoBarras || null,
-            marca_id: prod.marcaId,
-            unit_price: parseNumber(prod.precoVenda),
-            unit_cost: parseNumber(prod.precoCusto),
-            quantity: parseInt(prod.estoque, 10) || 0,
-            data_validade: prod.dataValidade || null,
-            imagem_url: imageUrlFinal,
-            tipo: 'solo',
+        return {
+          ...row,
+          dados_normalizados: {
+            ...dn,
+            preco_venda: precoCalc,
+            variacoes: vars,
           },
-        })
-        setProdutosLote((pendentes) => pendentes.filter((item) => item.idUnico !== prod.idUnico))
-        concluidos += 1
-      }
+        }
+      }),
+    )
+  }
 
-      setTotalSalvos(concluidos)
-      if (tarefaNotaAtualId) markConsumedNotaId(tarefaNotaAtualId)
-      setEtapa(3)
-      if (concluidos > 0) {
-        void dispararNotificacao({
-          modulo: 'agente_ia',
-          categoria: 'bento',
-          tone: 'bento',
-          subtitulo: 'Bento IA • Importação em lote',
-          titulo: `Lote cadastrado: ${concluidos} produto(s)`,
-          mensagem: `${profile?.nome?.split(' ')[0] || 'Operador'} concluiu o cadastro em lote via nota/PDF com o Bento.`,
-          url: '/estoque',
-        })
+  const aplicarCategoriaPadrao = () => {
+    const setorNome = setores.find((s) => s.id === setorPadraoId)?.nome || ''
+    const marcaNome = marcas.find((m) => m.id === marcaPadraoId)?.nome || ''
+    setReviewItens((prev) =>
+      prev.map((row) => {
+        const dn = row.dados_normalizados || {}
+        return {
+          ...row,
+          dados_normalizados: {
+            ...dn,
+            setor_id: dn.setor_id || setorPadraoId || null,
+            setor: dn.setor || setorNome,
+            marca_id: dn.marca_id || marcaPadraoId || null,
+            marca: dn.marca || marcaNome,
+          },
+        }
+      }),
+    )
+  }
+
+  const enviarParaFilaCadastro = async () => {
+    if (!reviewJobId || reviewItens.length === 0 || confirmandoRevisao) return
+    setAvisoErro('')
+    setConfirmandoRevisao(true)
+    try {
+      const res = await callImportApi({
+        action: 'import_confirmar_revisao',
+        job_id: reviewJobId,
+        itens: reviewItens.map((row) => ({
+          id: row.id,
+          modo_acao: row.modo_acao,
+          fator_conversao: row.fator_conversao,
+          produto_existente_id: row.produto_existente_id,
+          dados_normalizados: row.dados_normalizados,
+        })),
+      })
+      if (res?.job) {
+        upsertImportJobLocal(res.job)
       }
-    } catch (error) {
-      alert(
-        `${concluidos} de ${totalInicial} produtos foram confirmados. Os itens restantes permanecem na lista; tente novamente para repetir a operação pendente sem duplicar registros. ${error.message}`,
-      )
+      setReviewItens([])
+      setReviewJobId(null)
+    } catch (err) {
+      setAvisoErro(err?.message || 'Erro ao enviar revisão para a fila de cadastro.')
     } finally {
-      setCarregando(false)
-      setStatusIA('')
+      setConfirmandoRevisao(false)
     }
   }
 
+  const marcasFiltradasPadrao = setorPadraoId
+    ? marcas.filter((m) => m.setor_id === setorPadraoId)
+    : marcas
 
-  // ================= RENDERIZAÇÕES CONDICIONAIS =================
+  const emExtracao = jobNotaAtual?.fase === 'extracao'
+  const emPersistencia = jobNotaAtual?.fase === 'persistencia'
+  const emRevisao = jobNotaAtual?.fase === 'revisao' && reviewJobId === jobNotaAtual.id
+  const concluidaNota = jobNotaAtual?.fase === 'concluida'
 
-  if (carregando || enviandoLote || tarefaNotaAtiva) {
+  if (emExtracao || emPersistencia) {
+    const totalEtapas = Math.max(1, Number(jobNotaAtual.total_etapas || 1))
+    const doneEtapas = Number(jobNotaAtual.etapas_concluidas || 0)
+    const pct = emExtracao
+      ? Math.min(95, Math.round((doneEtapas / totalEtapas) * 100))
+      : Math.min(99, Math.round(((jobNotaAtual.itens_processados || 0) / Math.max(1, jobNotaAtual.total_itens || 1)) * 100))
+
     return (
-      <div className="flex flex-col items-center justify-center py-10 px-4">
-        <BentoWorkingScene
-          variant="nota"
-          layout="card"
-          statusText={statusIA}
-          subtitle="Conferindo nomes, marcas e validades de cada item do lote."
-          tentativaAtual={tarefaNotaAtiva?.tentativas || 0}
-          onStop={tarefaNotaAtiva ? () => void handleInterromperLote() : null}
-          stopLoading={interrompendo}
-        />
+      <div className="bg-white rounded-3xl border border-black/[0.06] p-6 sm:p-8 max-w-xl mx-auto shadow-sm space-y-5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-[#FFD60A] text-[#17140A] flex items-center justify-center shrink-0">
+              <Loader2 size={20} className="animate-spin" />
+            </div>
+            <div>
+              <BentoBadge>Fila em Segundo Plano</BentoBadge>
+              <h2 className="text-lg font-bold text-[#1D1D1F] mt-1">
+                {emExtracao ? 'Extraindo itens da nota...' : 'Gravando produtos e lotes no estoque...'}
+              </h2>
+              <p className="text-xs text-[#6E6E73]">{jobNotaAtual.titulo}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void cancelarImportacao(jobNotaAtual.id)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-black/10 px-3 py-2 text-xs font-semibold text-[#1D1D1F] hover:bg-gray-50"
+          >
+            <Square size={12} fill="currentColor" />
+            <span>Interromper</span>
+          </button>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex justify-between text-xs font-semibold text-[#1D1D1F]">
+            <span>
+              {emExtracao
+                ? `Etapa ${doneEtapas} de ${totalEtapas} • ${jobNotaAtual.total_itens || 0} item(ns) extraídos`
+                : `${jobNotaAtual.itens_processados || 0} de ${jobNotaAtual.total_itens || 0} itens processados`}
+            </span>
+            <span className="tabular-nums">{pct}%</span>
+          </div>
+          <div className="w-full h-2.5 rounded-full bg-[#F5F5F7] overflow-hidden">
+            <div
+              className="h-full bg-[#FFD60A] transition-all duration-300"
+              style={{ width: `${Math.max(5, pct)}%` }}
+            />
+          </div>
+        </div>
+
+        <p className="text-xs text-[#6E6E73] leading-relaxed">
+          Você pode navegar pelo sistema ou atender no caixa normalmente. Quando finalizar, o indicador discreto no canto da tela e a notificação avisarão.
+        </p>
       </div>
     )
   }
 
-  if (etapa === 3) {
+  if (emRevisao || carregandoRevisao) {
+    const qtdNovos = reviewItens.filter((i) => i.modo_acao === 'criar').length
+    const qtdUpsert = reviewItens.filter((i) => i.modo_acao === 'atualizar_estoque').length
+    const qtdGrades = reviewItens.filter((i) => i.dados_normalizados?.tipo === 'grade').length
+
     return (
-      <div className="flex flex-col items-center justify-center py-10 px-4">
-        <motion.div initial={{ opacity: 0, scale: 0.94 }} animate={{ opacity: 1, scale: 1 }} className="w-full max-w-sm bg-white rounded-3xl p-10 text-center shadow-xl">
-          <div className="flex justify-center mb-6">
-            <div className="w-16 h-16 rounded-full bg-green-50 flex items-center justify-center">
-              <CheckCircle size={34} className="text-green-500" />
+      <div className="space-y-4 pb-8">
+        <div className="bg-white rounded-3xl border border-black/[0.06] p-5 shadow-sm space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <BentoBadge>Revisão pré-cadastro</BentoBadge>
+              <h2 className="text-lg sm:text-xl font-bold text-[#1D1D1F] mt-1">
+                {jobNotaAtual?.titulo || 'Itens extraídos da nota'}
+              </h2>
+              <p className="text-xs text-[#6E6E73]">
+                {reviewItens.length} linha(s) • {qtdNovos} novo(s) • {qtdUpsert} já existente(s) • {qtdGrades} grade(s)
+              </p>
             </div>
-          </div>
-          <h2 className="font-bold text-[#1D1D1F] text-2xl mb-2">Lote Registrado!</h2>
-          <p className="text-[#86868B] text-sm mb-10">Os {totalSalvos || 1} produto(s) foram cadastrados no sistema com sucesso.</p>
-          <div className="flex flex-col gap-3">
-            <button onClick={onVoltar} className="w-full py-4 bg-[#1D1D1F] text-white font-bold rounded-2xl shadow-lg hover:bg-black transition-colors">
-              Voltar ao Menu
-            </button>
-          </div>
-        </motion.div>
-      </div>
-    )
-  }
-
-  if (etapa === 1) {
-    return (
-      <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="w-full max-w-md mx-auto">
-        <div className="bg-white rounded-3xl p-6 shadow-sm border border-gray-100 mb-6 text-center">
-          <div className="w-16 h-16 bg-blue-50 rounded-2xl flex items-center justify-center text-blue-500 mx-auto mb-4 shadow-inner">
-            <Layers size={32} />
-          </div>
-          <div className="flex justify-center mb-3">
-            <BentoBadge>Pede para o Bento</BentoBadge>
-          </div>
-          <h2 className="text-2xl font-bold text-gray-800 mb-2">Importar nota / PDF</h2>
-          <p className="text-gray-500 text-sm mb-6">
-            Selecione arquivos PDF de notas ou imagens de catálogo para cadastrar múltiplos itens em lote.
-          </p>
-
-          {erroLoteAviso && (
-            <div className="mb-5 rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-left text-xs text-amber-900 flex items-start gap-2.5">
-              <AlertTriangle size={16} className="text-amber-700 shrink-0 mt-0.5" />
-              <span>{erroLoteAviso}</span>
-            </div>
-          )}
-
-          <input
-            type="file"
-            accept="image/*,application/pdf,.pdf"
-            multiple
-            ref={galeriaFotoRef}
-            onChange={handleAdicionarFotos}
-            className="hidden"
-          />
-
-          <div className="flex flex-col gap-3 mb-6">
             <button
               type="button"
-              onClick={() => galeriaFotoRef.current?.click()}
-              className="w-full py-4 font-bold text-white bg-[#1D1D1F] rounded-2xl hover:bg-black transition-colors flex items-center justify-center gap-2 text-base"
+              onClick={() => void cancelarImportacao(jobNotaAtual.id)}
+              className="self-start rounded-xl border border-black/10 px-3.5 py-2 text-xs font-semibold text-[#6E6E73] hover:text-rose-600"
             >
-              <FileText size={20} /> Selecionar PDF ou Imagens
+              Descartar lote
             </button>
-            <p className="text-xs text-gray-400">
-              Para cadastrar um produto avulso bipando e fotografando, use a aba <strong>Cadastro por foto</strong> acima.
-            </p>
           </div>
 
-          {/* LISTA DA FILA */}
-          {filaFotos.length > 0 ? (
-            <div className="bg-gray-50 rounded-2xl p-4 border border-gray-100 text-left">
-              <h3 className="text-xs font-bold text-gray-400 uppercase tracking-widest mb-3">Fila de Processamento ({filaFotos.length})</h3>
-              <div className="flex gap-3 overflow-x-auto pb-2 scrollbar-thin">
-                {filaFotos.map((foto, index) => (
-                  <div key={foto.id} className="relative shrink-0 w-20 h-20 rounded-xl overflow-hidden border-2 border-white shadow-sm bg-gray-200 group">
-                    {foto.isPdf ? (
-                      <div className="flex h-full flex-col items-center justify-center gap-2 bg-rose-50 text-rose-600">
-                        <FileText size={28} />
-                        <span className="max-w-[90%] truncate text-[9px] font-semibold">{foto.file.name}</span>
-                      </div>
-                    ) : (
-                      <img src={foto.previewUrl} alt={`Arquivo ${index + 1}`} className="w-full h-full object-cover" />
-                    )}
-                    
-                    {foto.compressedSize > 0 && (
-                      <div className="absolute bottom-1 right-1 bg-black/65 text-white px-1.5 py-0.5 rounded text-[9px] font-semibold backdrop-blur-sm">
-                        {formatFileSize(foto.compressedSize)}
-                      </div>
-                    )}
-
-                    {/* Indicador Visual se tem Código de Barras */}
-                    {foto.codigoBarras && (
-                      <div className="absolute bottom-1 left-1 bg-black/60 text-white p-1 rounded backdrop-blur-sm" title={`Código: ${foto.codigoBarras}`}>
-                        <Barcode size={12} />
-                      </div>
-                    )}
-                    
-                    <button onClick={() => removerFotoFila(foto.id)} className="absolute top-1 right-1 bg-red-500/80 text-white p-1 rounded-lg backdrop-blur-sm hover:bg-red-600">
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-              
-              <button
-                onClick={processarLoteIA}
-                className="w-full mt-4 py-4 font-bold text-[#17140A] bg-[#FFD60A] hover:bg-[#F5CA00] border border-[#E6B800] rounded-xl shadow-sm transition-colors flex items-center justify-center gap-2"
-              >
-                <Sparkles size={18} /> Pede para o Bento processar ({filaFotos.length})
-              </button>
+          {avisoErro && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 flex items-start gap-2">
+              <AlertTriangle size={15} className="shrink-0 mt-0.5" />
+              <span>{avisoErro}</span>
             </div>
-          ) : (
-            <div className="py-6 px-4 bg-gray-50 rounded-2xl border border-dashed border-gray-300 text-gray-400 text-sm font-medium">
-              A fila está vazia. Selecione um PDF ou imagens acima.
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 bg-[#F5F5F7] rounded-2xl p-3.5">
+            <div className="space-y-1.5">
+              <label className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">
+                <Percent size={12} /> Margem / Markup em lote sobre custo
+              </label>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {['50', '80', '100'].map((pct) => (
+                  <button
+                    key={pct}
+                    type="button"
+                    onClick={() => {
+                      setMarkupLoteInput(pct)
+                      aplicarMarkupEmLote(pct)
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-white border border-black/[0.08] hover:border-[#1D1D1F] text-xs font-bold text-[#1D1D1F]"
+                  >
+                    +{pct}%
+                  </button>
+                ))}
+                <input
+                  type="number"
+                  min="0"
+                  value={markupLoteInput}
+                  onChange={(e) => setMarkupLoteInput(e.target.value)}
+                  className="w-16 px-2 py-1.5 rounded-lg bg-white border border-black/[0.08] text-xs font-bold text-center"
+                />
+                <button
+                  type="button"
+                  onClick={() => aplicarMarkupEmLote()}
+                  className="px-3 py-1.5 rounded-lg bg-[#1D1D1F] text-white text-xs font-bold hover:bg-black"
+                >
+                  Aplicar %
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73] block">
+                Setor / Marca para itens sem categoria
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                <select
+                  value={setorPadraoId}
+                  onChange={(e) => {
+                    setSetorPadraoId(e.target.value)
+                    setMarcaPadraoId('')
+                  }}
+                  className="flex-1 min-w-[110px] px-2.5 py-1.5 rounded-lg bg-white border border-black/[0.08] text-xs font-medium"
+                >
+                  <option value="">Setor...</option>
+                  {setores.map((s) => (
+                    <option key={s.id} value={s.id}>{s.nome}</option>
+                  ))}
+                </select>
+                <select
+                  value={marcaPadraoId}
+                  onChange={(e) => setMarcaPadraoId(e.target.value)}
+                  className="flex-1 min-w-[110px] px-2.5 py-1.5 rounded-lg bg-white border border-black/[0.08] text-xs font-medium"
+                >
+                  <option value="">Marca...</option>
+                  {marcasFiltradasPadrao.map((m) => (
+                    <option key={m.id} value={m.id}>{m.nome}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={aplicarCategoriaPadrao}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-black/15 text-xs font-bold text-[#1D1D1F] hover:bg-gray-50"
+                >
+                  Preencher
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {carregandoRevisao ? (
+          <div className="bg-white rounded-3xl p-10 text-center text-xs text-[#6E6E73]">
+            <Loader2 size={20} className="animate-spin mx-auto mb-2" />
+            Carregando itens para revisão...
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {reviewItens.map((row) => {
+              const dn = row.dados_normalizados || {}
+              const isGrade = dn.tipo === 'grade'
+              const fator = Math.max(0.0001, Number(row.fator_conversao || 1))
+              const qtdConvertida = Math.round(Number(dn.quantidade || 0) * fator)
+              const custoConvertido = Number(dn.preco_custo || 0) / fator
+
+              return (
+                <div
+                  key={row.id}
+                  className={`bg-white rounded-2xl border p-4 space-y-3 shadow-2xs ${
+                    row.modo_acao === 'ignorar' ? 'opacity-55 border-black/[0.06]' : 'border-black/[0.08]'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {isGrade && (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-[#1D1D1F] text-white px-2 py-0.5 text-[10px] font-bold uppercase">
+                          <Layers size={11} /> Grade · {dn.variacoes?.length || 0}
+                        </span>
+                      )}
+                      {row.produto_existente_id ? (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                          Encontrado no catálogo ({dn.cruzamento_via || 'cadastro'}): {dn.produto_existente_nome}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center rounded-md bg-[#F5F5F7] px-2 py-0.5 text-[11px] font-semibold text-[#6E6E73]">
+                          Novo item no catálogo
+                        </span>
+                      )}
+                      {dn.ncm && (
+                        <span className="text-[11px] font-mono text-[#86868B]">NCM {dn.ncm}</span>
+                      )}
+                    </div>
+
+                    <select
+                      value={row.modo_acao}
+                      onChange={(e) =>
+                        atualizarItemRevisao(row.id, (r) => ({ ...r, modo_acao: e.target.value }))
+                      }
+                      className="rounded-lg border border-black/15 bg-[#FAFAFA] px-2.5 py-1 text-xs font-bold text-[#1D1D1F]"
+                    >
+                      {row.produto_existente_id && (
+                        <option value="atualizar_estoque">Somar estoque / atualizar custo</option>
+                      )}
+                      <option value="criar">Criar novo item</option>
+                      <option value="ignorar">Ignorar item</option>
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                    <div className="sm:col-span-4">
+                      <label className="block text-[10px] font-bold uppercase text-[#6E6E73] mb-1">
+                        {isGrade ? 'Produto Pai' : 'Nome do Produto'}
+                      </label>
+                      <input
+                        type="text"
+                        value={isGrade ? (dn.nome_pai || dn.nome || '') : (dn.nome || '')}
+                        onChange={(e) => {
+                          const v = e.target.value
+                          atualizarItemRevisao(row.id, (r) => ({
+                            ...r,
+                            dados_normalizados: { ...r.dados_normalizados, nome: v, nome_pai: v },
+                          }))
+                        }}
+                        className="w-full px-3 py-2 rounded-xl border border-black/10 text-xs font-semibold text-[#1D1D1F]"
+                      />
+                    </div>
+
+                    {!isGrade && (
+                      <>
+                        <div className="sm:col-span-2">
+                          <label className="block text-[10px] font-bold uppercase text-[#6E6E73] mb-1">
+                            Qtd ({dn.unidade_comercial || 'UN'})
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            value={dn.quantidade ?? 0}
+                            onChange={(e) => {
+                              const v = Number(e.target.value || 0)
+                              atualizarItemRevisao(row.id, (r) => ({
+                                ...r,
+                                dados_normalizados: { ...r.dados_normalizados, quantidade: v },
+                              }))
+                            }}
+                            className="w-full px-2.5 py-2 rounded-xl border border-black/10 text-xs font-semibold text-center"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-2">
+                          <label className="block text-[10px] font-bold uppercase text-[#6E6E73] mb-1">
+                            Fator CX → UN
+                          </label>
+                          <input
+                            type="number"
+                            min="1"
+                            step="1"
+                            value={row.fator_conversao ?? 1}
+                            onChange={(e) => {
+                              const f = Math.max(1, Number(e.target.value || 1))
+                              atualizarItemRevisao(row.id, (r) => ({ ...r, fator_conversao: f }))
+                            }}
+                            className="w-full px-2.5 py-2 rounded-xl border border-black/10 bg-[#FFFDF2] text-xs font-bold text-center"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-2">
+                          <label className="block text-[10px] font-bold uppercase text-[#6E6E73] mb-1">
+                            Custo bruto
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={dn.preco_custo ?? 0}
+                            onChange={(e) => {
+                              const v = Number(e.target.value || 0)
+                              atualizarItemRevisao(row.id, (r) => ({
+                                ...r,
+                                dados_normalizados: { ...r.dados_normalizados, preco_custo: v },
+                              }))
+                            }}
+                            className="w-full px-2.5 py-2 rounded-xl border border-black/10 text-xs font-semibold text-right"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-2">
+                          <label className="block text-[10px] font-bold uppercase text-[#6E6E73] mb-1">
+                            Venda UN (R$)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={dn.preco_venda ?? 0}
+                            onChange={(e) => {
+                              const v = Number(e.target.value || 0)
+                              atualizarItemRevisao(row.id, (r) => ({
+                                ...r,
+                                dados_normalizados: { ...r.dados_normalizados, preco_venda: v },
+                              }))
+                            }}
+                            className="w-full px-2.5 py-2 rounded-xl border border-black/10 text-xs font-bold text-right"
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  {!isGrade && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6E6E73] bg-[#F5F5F7] rounded-xl px-3 py-1.5">
+                      <span>
+                        Entrada convertida: <strong className="text-[#1D1D1F]">{qtdConvertida} UN</strong> • Custo unitário real:{' '}
+                        <strong className="text-[#1D1D1F]">{formatBRL(custoConvertido)}</strong>
+                      </span>
+                      <span className="font-mono">{dn.codigo_barras || dn.sku || 'Sem EAN'}</span>
+                    </div>
+                  )}
+
+                  {isGrade && Array.isArray(dn.variacoes) && (
+                    <div className="rounded-xl border border-black/[0.06] divide-y divide-black/[0.05] overflow-hidden">
+                      {dn.variacoes.map((v, vIdx) => (
+                        <div key={vIdx} className="px-3 py-2 grid grid-cols-12 gap-2 items-center text-xs bg-[#FAFAFA]">
+                          <span className="col-span-4 font-bold text-[#1D1D1F] truncate">
+                            {v.variacao_label}
+                          </span>
+                          <input
+                            type="number"
+                            min="0"
+                            value={v.quantidade ?? 0}
+                            onChange={(e) => {
+                              const q = Number(e.target.value || 0)
+                              atualizarItemRevisao(row.id, (r) => ({
+                                ...r,
+                                dados_normalizados: {
+                                  ...r.dados_normalizados,
+                                  variacoes: r.dados_normalizados.variacoes.map((vr, i) =>
+                                    i === vIdx ? { ...vr, quantidade: q } : vr,
+                                  ),
+                                },
+                              }))
+                            }}
+                            className="col-span-2 px-2 py-1 rounded-lg border border-black/10 bg-white text-center font-semibold"
+                            title="Quantidade"
+                          />
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={v.preco_custo ?? 0}
+                            onChange={(e) => {
+                              const c = Number(e.target.value || 0)
+                              atualizarItemRevisao(row.id, (r) => ({
+                                ...r,
+                                dados_normalizados: {
+                                  ...r.dados_normalizados,
+                                  variacoes: r.dados_normalizados.variacoes.map((vr, i) =>
+                                    i === vIdx ? { ...vr, preco_custo: c } : vr,
+                                  ),
+                                },
+                              }))
+                            }}
+                            className="col-span-3 px-2 py-1 rounded-lg border border-black/10 bg-white text-right font-medium"
+                            title="Custo (R$)"
+                          />
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={v.preco_venda ?? 0}
+                            onChange={(e) => {
+                              const pv = Number(e.target.value || 0)
+                              atualizarItemRevisao(row.id, (r) => ({
+                                ...r,
+                                dados_normalizados: {
+                                  ...r.dados_normalizados,
+                                  variacoes: r.dados_normalizados.variacoes.map((vr, i) =>
+                                    i === vIdx ? { ...vr, preco_venda: pv } : vr,
+                                  ),
+                                },
+                              }))
+                            }}
+                            className="col-span-3 px-2 py-1 rounded-lg border border-black/10 bg-white text-right font-bold"
+                            title="Venda (R$)"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+
+        <div className="sticky bottom-0 pt-2">
+          <button
+            type="button"
+            disabled={confirmandoRevisao || reviewItens.length === 0}
+            onClick={() => void enviarParaFilaCadastro()}
+            className="w-full py-4 rounded-2xl bg-[#1D1D1F] hover:bg-black text-white font-bold text-sm flex items-center justify-center gap-2 shadow-xl disabled:opacity-50"
+          >
+            {confirmandoRevisao ? (
+              <>
+                <Loader2 size={16} className="animate-spin" />
+                <span>Enfileirando cadastro...</span>
+              </>
+            ) : (
+              <>
+                <CheckCircle2 size={17} />
+                <span>Enviar para Fila de Cadastro ({reviewItens.filter((i) => i.modo_acao !== 'ignorar').length})</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="w-full max-w-2xl mx-auto space-y-4 pb-6">
+      {concluidaNota && (
+        <div className="rounded-3xl bg-white border border-emerald-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
+          <div className="flex items-start gap-3">
+            <CheckCircle2 size={22} className="text-emerald-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm font-bold text-[#1D1D1F]">
+                Último lote concluído: {jobNotaAtual.itens_sucesso || 0} item(ns) gravado(s)
+              </p>
+              <p className="text-xs text-[#6E6E73] mt-0.5">
+                {jobNotaAtual.itens_erro > 0
+                  ? `${jobNotaAtual.itens_erro} item(ns) falharam isoladamente.`
+                  : 'Todos os produtos estão no estoque.'}
+                {jobNotaAtual.itens_pendentes_revisao > 0
+                  ? ` (${jobNotaAtual.itens_pendentes_revisao} marcado(s) como pendência pós-importação)`
+                  : ''}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {jobNotaAtual.itens_erro > 0 && (
+              <button
+                type="button"
+                onClick={() => void retentarErrosImportacao(jobNotaAtual.id)}
+                className="inline-flex items-center gap-1 rounded-xl bg-amber-100 text-amber-900 px-3 py-2 text-xs font-bold"
+              >
+                <RefreshCw size={13} /> Retentar falhas
+              </button>
+            )}
+            {jobNotaAtual.itens_pendentes_revisao > 0 && (
+              <button
+                type="button"
+                onClick={() => navigate('/cadastro-produto?pendencias=1')}
+                className="inline-flex items-center gap-1 rounded-xl bg-[#FFD60A] text-[#17140A] px-3 py-2 text-xs font-bold"
+              >
+                Revisar pendências <ArrowRight size={13} />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="bg-white rounded-3xl p-6 sm:p-8 border border-black/[0.06] shadow-sm text-center space-y-5">
+        <div className="w-14 h-14 bg-[#F5F5F7] rounded-2xl flex items-center justify-center text-[#1D1D1F] mx-auto">
+          <FileCode2 size={28} />
+        </div>
+
+        <div>
+          <div className="flex justify-center mb-2">
+            <BentoBadge>Code-First XML + Fila Dupla</BentoBadge>
+          </div>
+          <h2 className="text-2xl font-bold text-[#1D1D1F] tracking-tight">
+            Importar nota / XML / PDF
+          </h2>
+          <p className="text-xs sm:text-sm text-[#6E6E73] mt-1.5 max-w-md mx-auto">
+            XML de NF-e é lido instantaneamente por código (zero IA). PDFs multipáginas e fotos passam por fila fatiada com proteção anti-duplicidade SHA-256.
+          </p>
+        </div>
+
+        {avisoErro && (
+          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-left text-xs text-amber-900 space-y-1">
+            <div className="flex items-start gap-2">
+              <AlertTriangle size={16} className="text-amber-700 shrink-0 mt-0.5" />
+              <span className="font-medium">{avisoErro}</span>
+            </div>
+            {duplicadoInfo?.sha256_hash && (
+              <p className="text-[11px] font-mono text-amber-800 pl-6">
+                Hash SHA-256: {duplicadoInfo.sha256_hash.slice(0, 16)}…
+              </p>
+            )}
+          </div>
+        )}
+
+        <input
+          type="file"
+          accept=".xml,application/xml,text/xml,application/pdf,.pdf,image/*"
+          multiple
+          ref={fileInputRef}
+          onChange={(e) => void handleSelecionarArquivos(e)}
+          className="hidden"
+        />
+
+        <div className="flex flex-col sm:flex-row gap-2.5 justify-center">
+          <button
+            type="button"
+            disabled={verificandoArquivo || enviandoFila}
+            onClick={() => fileInputRef.current?.click()}
+            className="flex-1 py-3.5 px-5 rounded-2xl bg-[#1D1D1F] hover:bg-black text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+          >
+            {verificandoArquivo ? (
+              <>
+                <Loader2 size={16} className="animate-spin" />
+                <span>Validando hash SHA-256...</span>
+              </>
+            ) : (
+              <>
+                <Upload size={17} />
+                <span>Selecionar XML, PDF ou Imagens</span>
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={onVoltar}
+            className="py-3.5 px-5 rounded-2xl bg-[#F5F5F7] hover:bg-[#EBEBED] text-[#1D1D1F] font-semibold text-sm"
+          >
+            Voltar ao Chat
+          </button>
+        </div>
+
+        {arquivosFila.length > 0 && (
+          <div className="rounded-2xl border border-black/[0.08] bg-[#F5F5F7] p-4 text-left space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-[#6E6E73]">
+                Prontos para fila ({arquivosFila.length})
+              </span>
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                <ShieldCheck size={13} /> Verificado contra duplicidade
+              </span>
+            </div>
+
+            <div className="space-y-2 max-h-48 overflow-y-auto">
+              {arquivosFila.map((item) => (
+                <div
+                  key={item.id}
+                  className="bg-white rounded-xl px-3 py-2 border border-black/[0.06] flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <FileText size={16} className="text-[#1D1D1F] shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[#1D1D1F] truncate">{item.name}</p>
+                      <p className="text-[10px] font-mono text-[#86868B] truncate">
+                        {item.isXml ? 'XML NF-e' : item.isPdf ? 'PDF' : 'Imagem'} • {formatFileSize(item.size)} • SHA {item.sha256.slice(0, 10)}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setArquivosFila((prev) => prev.filter((a) => a.id !== item.id))}
+                    className="p-1 text-[#86868B] hover:text-rose-600 shrink-0"
+                    aria-label="Remover arquivo"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              disabled={enviandoFila}
+              onClick={() => void handleIniciarExtracao()}
+              className="w-full py-3.5 rounded-xl bg-[#FFD60A] hover:bg-[#F5CA00] text-[#17140A] font-bold text-sm flex items-center justify-center gap-2 disabled:opacity-50"
+            >
+              {enviandoFila ? (
+                <>
+                  <Loader2 size={16} className="animate-spin" />
+                  <span>Iniciando fila de extração...</span>
+                </>
+              ) : (
+                <span>Iniciar Extração e Revisão ({arquivosFila.length})</span>
+              )}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {historicoNotas.length > 0 && (
+        <div className="bg-white rounded-3xl border border-black/[0.06] overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setHistoricoAberto((p) => !p)}
+            className="w-full px-5 py-3.5 flex items-center justify-between text-xs font-bold text-[#1D1D1F] hover:bg-[#FAFAFA]"
+          >
+            <span className="inline-flex items-center gap-2">
+              <History size={15} /> Notas importadas e tags SHA-256 ({historicoNotas.length})
+            </span>
+            <span className="text-[#6E6E73]">{historicoAberto ? 'Ocultar' : 'Exibir'}</span>
+          </button>
+
+          {historicoAberto && (
+            <div className="border-t border-black/[0.06] divide-y divide-black/[0.05]">
+              {historicoNotas.map((arq) => (
+                <div key={arq.id} className="px-5 py-3 flex items-center justify-between gap-3 text-xs">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-[#1D1D1F] truncate">{arq.nome_arquivo}</p>
+                    <p className="text-[11px] font-mono text-[#86868B] truncate">
+                      {new Date(arq.criado_em).toLocaleString('pt-BR')} • SHA {String(arq.sha256_hash || '').slice(0, 12)}
+                    </p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <span className="inline-block rounded-full bg-[#F5F5F7] px-2.5 py-0.5 text-[10px] font-bold uppercase text-[#1D1D1F]">
+                      {arq.status}
+                    </span>
+                    <p className="text-[11px] text-[#6E6E73] mt-0.5">{arq.total_itens} item(ns)</p>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </div>
-      </motion.div>
-    )
-  }
-
-  if (etapa === 2) {
-    return (
-      <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} className="w-full max-w-lg mx-auto pb-20">
-        
-        <div className="flex justify-between items-end mb-6">
-          <div>
-            <h2 className="text-2xl font-bold text-gray-800 tracking-tight">Revisão do Lote</h2>
-            <p className="text-gray-500 text-sm mt-1">Preencha os valores para os {produtosLote.length} itens capturados.</p>
-          </div>
-        </div>
-
-        <div className="space-y-6">
-          {produtosLote.map((produto, index) => {
-            const marcasDisponiveisCard = marcasDoBanco.filter(m => m.setor_id === produto.setorId)
-
-            return (
-              <div key={produto.idUnico} className="bg-white rounded-3xl p-5 shadow-sm border border-gray-200 relative overflow-hidden">
-                
-                {/* Etiqueta de Código de Barras (Visual) */}
-                {produto.codigoBarras && (
-                  <div className="absolute top-0 right-0 bg-blue-50 text-blue-600 text-[10px] font-bold px-3 py-1 rounded-bl-xl border-b border-l border-blue-100 flex items-center gap-1">
-                    <Barcode size={10} /> {produto.codigoBarras}
-                  </div>
-                )}
-
-                <div className="flex gap-4 mb-5 mt-2">
-                  <div className="w-20 h-20 shrink-0">
-                    {produto.isPdf ? (
-                      <div className="flex h-full min-h-20 flex-col items-center justify-center gap-1 rounded-xl border border-rose-100 bg-rose-50 p-2 text-center text-rose-600">
-                        <FileText size={24} />
-                        <span className="max-w-full truncate text-[9px] font-semibold">{produto.fileName}</span>
-                      </div>
-                    ) : produto.previewUrl ? (
-                      <img src={produto.previewUrl} alt="Prévia do produto" className="w-full h-full rounded-xl border border-gray-100 object-cover shadow-sm" />
-                    ) : (
-                      <div className="flex h-full flex-col items-center justify-center gap-1 rounded-xl border border-gray-200 bg-gray-50 p-2 text-center text-gray-500">
-                        <Layers size={22} />
-                        <span className="max-w-full truncate text-[9px] font-medium">{produto.fileName}</span>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex-1 min-w-0 flex flex-col justify-center relative pr-8">
-                    <p className="text-[10px] font-bold text-blue-500 uppercase tracking-widest mb-0.5">Produto {index + 1}</p>
-                    <input
-                      type="text"
-                      placeholder="Nome do Produto"
-                      value={produto.nome}
-                      onChange={e => atualizarProduto(produto.idUnico, 'nome', e.target.value)}
-                      className="w-full font-bold text-gray-800 text-sm bg-transparent border-b-2 border-gray-100 focus:border-blue-400 outline-none pb-1"
-                    />
-                    <button
-                      onClick={() => removerProdutoDaRevisao(produto.idUnico)}
-                      className="absolute right-0 top-1/2 -translate-y-1/2 text-gray-300 hover:text-red-500 transition-colors p-2"
-                      title="Remover deste lote"
-                    >
-                      <Trash2 size={18} />
-                    </button>
-                  </div>
-                </div>
-
-                {produto.imagemInvalida && (
-                  <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 flex items-start gap-2">
-                    <AlertTriangle size={15} className="text-amber-700 shrink-0 mt-0.5" />
-                    <span>
-                      <strong>Imagem não reconhecida:</strong> {produto.motivoInvalida || 'Arquivo borrado ou sem produto identificável.'} Remova este item na lixeira acima.
-                    </span>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-2 gap-3 mb-4">
-                  <select 
-                    value={produto.setorId} 
-                    onChange={e => {
-                      atualizarProduto(produto.idUnico, 'setorId', e.target.value)
-                      atualizarProduto(produto.idUnico, 'marcaId', '') 
-                    }} 
-                    className="w-full h-11 bg-gray-50 border border-gray-200 rounded-xl text-gray-800 px-3 font-semibold text-xs outline-none focus:bg-white focus:border-blue-400"
-                  >
-                    <option value="">Setor...</option>
-                    {setoresDoBanco.map(s => <option key={s.id} value={s.id}>{s.nome}</option>)}
-                  </select>
-
-                  <select 
-                    value={produto.marcaId} 
-                    onChange={e => atualizarProduto(produto.idUnico, 'marcaId', e.target.value)}
-                    disabled={!produto.setorId}
-                    className="w-full h-11 bg-gray-50 border border-gray-200 rounded-xl text-gray-800 px-3 font-semibold text-xs outline-none focus:bg-white focus:border-blue-400 disabled:opacity-50"
-                  >
-                    <option value="">Marca...</option>
-                    {marcasDisponiveisCard.map(m => <option key={m.id} value={m.id}>{m.nome}</option>)}
-                  </select>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2">
-                  <div className="relative">
-                    <div className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400"><Hash size={12} /></div>
-                    <input type="number" inputMode="numeric" placeholder="Qtd" value={produto.estoque} onChange={e => atualizarProduto(produto.idUnico, 'estoque', e.target.value)}
-                      className="w-full h-10 bg-gray-50 border border-gray-200 rounded-lg text-gray-800 pl-6 pr-1 font-bold text-xs outline-none focus:bg-white focus:border-blue-400"
-                    />
-                  </div>
-                  <div className="relative">
-                    <div className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400"><DollarSign size={12} /></div>
-                    <input type="text" inputMode="decimal" placeholder="Custo" value={produto.precoCusto} onChange={e => atualizarProduto(produto.idUnico, 'precoCusto', e.target.value)}
-                      className="w-full h-10 bg-gray-50 border border-gray-200 rounded-lg text-gray-800 pl-6 pr-1 font-bold text-xs outline-none focus:bg-white focus:border-blue-400"
-                    />
-                  </div>
-                  <div className="relative">
-                    <div className="absolute left-2 top-1/2 -translate-y-1/2 text-green-500"><DollarSign size={12} /></div>
-                    <input type="text" inputMode="decimal" placeholder="Venda" value={produto.precoVenda} onChange={e => atualizarProduto(produto.idUnico, 'precoVenda', e.target.value)}
-                      className="w-full h-10 bg-green-50 border border-green-200 rounded-lg text-gray-800 pl-6 pr-1 font-bold text-xs outline-none focus:bg-white focus:border-green-400"
-                    />
-                  </div>
-                </div>
-
-                <div className="mt-3">
-                  <div className="flex items-center justify-between mb-1 pl-0.5">
-                    <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">
-                      Validade (Opcional)
-                    </label>
-                    {produto.dataValidadeIA && (
-                      <span className="text-[10px] font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full">
-                        Identificada pela IA — confira
-                      </span>
-                    )}
-                  </div>
-                  <div className="relative">
-                    <div className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400"><Calendar size={13} /></div>
-                    <input
-                      type="date"
-                      value={produto.dataValidade || ''}
-                      onChange={e => atualizarProduto(produto.idUnico, 'dataValidade', e.target.value)}
-                      className="w-full h-10 bg-gray-50 border border-gray-200 rounded-lg text-gray-800 pl-8 pr-2 font-semibold text-xs outline-none focus:bg-white focus:border-blue-400"
-                    />
-                  </div>
-                </div>
-
-              </div>
-            )
-          })}
-        </div>
-
-        <div className="fixed bottom-0 left-0 right-0 p-4 bg-white/80 backdrop-blur-md border-t border-gray-200 z-50">
-          <div className="max-w-lg mx-auto flex gap-3">
-            <button
-              onClick={() => {
-                if (tarefaNotaAtualId) markConsumedNotaId(tarefaNotaAtualId)
-                setEtapa(1)
-              }}
-              className="px-5 py-4 bg-gray-100 text-gray-600 font-bold rounded-2xl hover:bg-gray-200 transition-colors"
-            >
-              Adicionar Mais
-            </button>
-            <button onClick={salvarLoteFinal} className="flex-1 py-4 font-bold text-white bg-[#1D1D1F] rounded-2xl shadow-xl hover:bg-black transition-transform active:scale-95 flex items-center justify-center gap-2">
-              <PackagePlus size={20} /> Salvar Tudo ({produtosLote.filter((p) => !p.imagemInvalida).length})
-            </button>
-          </div>
-        </div>
-
-      </motion.div>
-    )
-  }
-
-  return null
+      )}
+    </div>
+  )
 }
