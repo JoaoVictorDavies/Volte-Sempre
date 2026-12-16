@@ -554,6 +554,55 @@ export default function RegistroIA() {
             },
           })
         }
+      } else if (type === 'atualizar_grade_produtos') {
+        const variacoes = Array.isArray(data.variacoes) ? data.variacoes : []
+        if (variacoes.length === 0) {
+          throw new Error('Nenhuma variação encontrada para atualizar nesta grade.')
+        }
+
+        const codigosNoCard = new Set()
+        for (const v of variacoes) {
+          if (!v?.produto_id) {
+            throw new Error(`Variação "${v?.variacao_label || 'desconhecida'}" sem identificador de produto.`)
+          }
+          const precoV = Number(String(v.preco_venda ?? '').replace(',', '.'))
+          const precoC = Number(String(v.preco_custo ?? '').replace(',', '.'))
+          if (!Number.isFinite(precoV) || precoV < 0) {
+            throw new Error(`Preço de venda inválido na variação "${v.variacao_label}".`)
+          }
+          if (!Number.isFinite(precoC) || precoC < 0) {
+            throw new Error(`Preço de custo inválido na variação "${v.variacao_label}".`)
+          }
+          const barcode = (v.codigo_barras || '').trim()
+          if (barcode) {
+            if (codigosNoCard.has(barcode)) {
+              throw new Error(`Código de barras repetido no formulário: ${barcode}`)
+            }
+            const colisaoLoja = produtosAtivos.find(
+              (p) => p.id !== v.produto_id && p.codigo_barras && normalizeText(p.codigo_barras) === normalizeText(barcode),
+            )
+            if (colisaoLoja) {
+              throw new Error(`O código "${barcode}" já pertence a "${colisaoLoja.nome}".`)
+            }
+            codigosNoCard.add(barcode)
+          }
+        }
+
+        for (const v of variacoes) {
+          const precoV = Number(String(v.preco_venda ?? '').replace(',', '.'))
+          const precoC = Number(String(v.preco_custo ?? '').replace(',', '.'))
+          const barcode = (v.codigo_barras || '').trim() || null
+          const { error } = await supabase
+            .from('produtos')
+            .update({
+              codigo_barras: barcode,
+              preco_venda: Number(precoV.toFixed(2)),
+              preco_custo: Number(precoC.toFixed(2)),
+            })
+            .eq('id', v.produto_id)
+            .eq('loja_id', profile.loja_id)
+          if (error) throw error
+        }
       }
 
       await carregarContextoLoja()
@@ -566,6 +615,7 @@ export default function RegistroIA() {
         cadastrar_produto_grade: `Grade cadastrada pelo Bento: ${data.nome_pai || ''}`,
         cadastrar_lote_produtos: `Lote cadastrado pelo Bento (${(data.itens || []).length} itens)`,
         atualizar_produto: `Produto atualizado pelo Bento: ${data.nome || ''}`,
+        atualizar_grade_produtos: `Grade atualizada pelo Bento: ${data.nome_pai || ''}`,
       }
       void dispararNotificacao({
         modulo: 'agente_ia',
@@ -574,7 +624,7 @@ export default function RegistroIA() {
         subtitulo: 'Bento IA • Alteração aplicada',
         titulo: (acaoTituloMap[type] || 'Ação concluída pelo Bento').slice(0, 110),
         mensagem: `${profile?.nome?.split(' ')[0] || 'Operador'} confirmou a alteração assistida pelo Bento.`,
-        url: ['cadastrar_produto', 'cadastrar_produto_grade', 'cadastrar_lote_produtos', 'atualizar_produto'].includes(type)
+        url: ['cadastrar_produto', 'cadastrar_produto_grade', 'cadastrar_lote_produtos', 'atualizar_produto', 'atualizar_grade_produtos'].includes(type)
           ? '/estoque'
           : '/registro-ia',
       })

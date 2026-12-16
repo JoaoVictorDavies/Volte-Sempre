@@ -627,9 +627,17 @@ export default async function handler(req, res) {
               const baseText = textoTranscrito && payloadWorking.mensagem_usuario_id && m.id === payloadWorking.mensagem_usuario_id
                 ? textoTranscrito
                 : m.conteudo
-              const actionNote = m.role === 'assistant' && m.proposed_action
-                ? `\n[Rascunho proposto nessa rodada (${m.action_status || 'pending'}): ${JSON.stringify(m.proposed_action.data || m.proposed_action)}]`
-                : ''
+              let actionNote = ''
+              if (m.role === 'assistant' && m.proposed_action) {
+                if (m.action_status === 'confirmed') {
+                  const targetNome = m.proposed_action.data?.nome_pai || m.proposed_action.data?.nome || ''
+                  actionNote = `\n[Ação JÁ APLICADA com sucesso no banco — não recriar como novo cadastro: ${m.proposed_action.type}${targetNome ? ` (${targetNome})` : ''}]`
+                } else if (m.action_status === 'cancelled') {
+                  actionNote = '\n[Proposta anterior cancelada pelo usuário]'
+                } else {
+                  actionNote = `\n[Rascunho pendente nessa rodada: ${JSON.stringify(m.proposed_action.data || m.proposed_action)}]`
+                }
+              }
               return {
                 role: m.role,
                 text: `${baseText || ''}${actionNote}`,
@@ -1299,7 +1307,7 @@ export default async function handler(req, res) {
         .maybeSingle()
       if (errUpd) throw errUpd
 
-      if (actionStatus === 'confirmed' && updatedMsg?.conversa_id) {
+      if ((actionStatus === 'confirmed' || actionStatus === 'cancelled') && updatedMsg?.conversa_id) {
         try {
           const { data: conv } = await dbWrite
             .from('bento_conversas')

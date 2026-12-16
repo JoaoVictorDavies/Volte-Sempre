@@ -8,6 +8,7 @@ const TYPE_LABELS = {
   cadastrar_produto_grade: 'Novo Produto com Grade',
   cadastrar_lote_produtos: 'Cadastro em Lote',
   atualizar_produto: 'Atualização Pontual',
+  atualizar_grade_produtos: 'Atualizar Variações da Grade',
 }
 
 export default function AgenteVolteActionCard({
@@ -508,6 +509,95 @@ export default function AgenteVolteActionCard({
                           <Trash2 size={13} />
                         </button>
                       )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {action.type === 'atualizar_grade_produtos' && (
+          <div className="space-y-3">
+            <div className="bg-white border border-black/[0.06] rounded-xl px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-[#6E6E73]">
+                Grade alvo: <strong className="text-[#1D1D1F]">{draft.nome_pai}</strong>
+              </span>
+              {draft.gerar_codigos_barras && (
+                <span className="inline-flex items-center rounded-full bg-[#FFF3BF] border border-[#F4D03F] px-2 py-0.5 text-[10px] font-bold text-[#17140A]">
+                  EAN-13 gerados para etiquetas
+                </span>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-black/[0.08] bg-white overflow-hidden">
+              <div className="px-3 py-2 bg-[#F5F5F7] border-b border-black/[0.06] grid grid-cols-12 gap-1.5 text-[10px] font-bold uppercase tracking-wider text-[#6E6E73]">
+                <span className="col-span-3">Variação</span>
+                <span className="col-span-5">Código de Barras (EAN)</span>
+                <span className="col-span-2 text-right">Venda</span>
+                <span className="col-span-2 text-right">Custo</span>
+              </div>
+              <div className="max-h-60 overflow-y-auto divide-y divide-black/[0.06]">
+                {(draft.variacoes || []).map((v, idx) => (
+                  <div key={v.produto_id || idx} className="p-2 grid grid-cols-12 gap-1.5 items-center">
+                    <div className="col-span-3 font-bold text-[#1D1D1F] truncate" title={v.variacao_label}>
+                      {v.variacao_label}
+                    </div>
+                    <div className="col-span-5">
+                      <input
+                        type="text"
+                        disabled={isLocked}
+                        value={v.codigo_barras || ''}
+                        onChange={(e) => {
+                          const val = e.target.value
+                          setDraft((prev) => ({
+                            ...prev,
+                            variacoes: (prev.variacoes || []).map((row, i) =>
+                              i === idx ? { ...row, codigo_barras: val } : row,
+                            ),
+                          }))
+                        }}
+                        placeholder="EAN-13"
+                        className="w-full px-2 py-1.5 rounded-lg border border-black/10 bg-white font-mono text-[11px] font-semibold text-[#1D1D1F] disabled:bg-gray-50"
+                      />
+                    </div>
+                    <div className="col-span-2">
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        disabled={isLocked}
+                        value={v.preco_venda ?? ''}
+                        onChange={(e) => {
+                          const val = e.target.value
+                          setDraft((prev) => ({
+                            ...prev,
+                            variacoes: (prev.variacoes || []).map((row, i) =>
+                              i === idx ? { ...row, preco_venda: val } : row,
+                            ),
+                          }))
+                        }}
+                        className="w-full px-1.5 py-1.5 rounded-lg border border-black/10 bg-white text-right font-semibold disabled:bg-gray-50"
+                      />
+                    </div>
+                    <div className="col-span-2">
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        disabled={isLocked}
+                        value={v.preco_custo ?? ''}
+                        onChange={(e) => {
+                          const val = e.target.value
+                          setDraft((prev) => ({
+                            ...prev,
+                            variacoes: (prev.variacoes || []).map((row, i) =>
+                              i === idx ? { ...row, preco_custo: val } : row,
+                            ),
+                          }))
+                        }}
+                        className="w-full px-1.5 py-1.5 rounded-lg border border-black/10 bg-white text-right font-medium disabled:bg-gray-50"
+                      />
                     </div>
                   </div>
                 ))}
