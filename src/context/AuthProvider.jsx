@@ -11,6 +11,18 @@ function isMissingColumnError(error, columnName) {
     || msg.includes(columnName.toLowerCase())
 }
 
+function withTimeout(promise, ms, timeoutMessage = 'Tempo limite excedido.') {
+  let timerId = null
+  const timeoutPromise = new Promise((_, reject) => {
+    timerId = window.setTimeout(() => {
+      reject(new Error(timeoutMessage))
+    }, ms)
+  })
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timerId !== null) window.clearTimeout(timerId)
+  })
+}
+
 export function AuthProvider({ children }) {
   const [session, setSession] = useState(null)
   const [profile, setProfile] = useState(null)
@@ -33,7 +45,11 @@ export function AuthProvider({ children }) {
     }
     setIsSubscriptionLoading(true)
     try {
-      const { data, error } = await supabase.rpc('obter_status_assinatura_loja')
+      const { data, error } = await withTimeout(
+        supabase.rpc('obter_status_assinatura_loja'),
+        7000,
+        'Tempo limite ao consultar status da assinatura.',
+      )
       if (requestId !== subscriptionRequestId.current) return null
       if (error) {
         console.warn('Status de assinatura indisponível (fallback liberado):', error.message || error.code)
@@ -43,7 +59,7 @@ export function AuthProvider({ children }) {
       setSubscriptionStatus(data && typeof data === 'object' ? data : null)
       return data || null
     } catch (error) {
-      console.warn('Não foi possível consultar o status do plano:', error)
+      console.warn('Não foi possível consultar o status do plano:', error?.message || error)
       if (requestId === subscriptionRequestId.current) {
         setSubscriptionStatus(null)
       }
@@ -55,7 +71,7 @@ export function AuthProvider({ children }) {
     }
   }, [])
 
-  const loadProfile = useCallback(async (user) => {
+  const loadProfile = useCallback(async (user, { silent = false } = {}) => {
     const requestId = ++profileRequestId.current
 
     if (!user) {
@@ -66,46 +82,79 @@ export function AuthProvider({ children }) {
       return null
     }
 
-    setProfileError(null)
-    let result = await supabase
-      .from('usuarios')
-      .select('id, loja_id, nome, email, role, ativo, permissoes')
-      .eq('id', user.id)
-      .maybeSingle()
-
-    // Fallback seguro caso a migration de permissões ainda não tenha sido aplicada
-    if (result.error && isMissingColumnError(result.error, 'permissoes')) {
-      result = await supabase
-        .from('usuarios')
-        .select('id, loja_id, nome, email, role, ativo')
-        .eq('id', user.id)
-        .maybeSingle()
+    if (!silent) {
+      setProfileError(null)
     }
 
-    if (requestId !== profileRequestId.current) return null
+    try {
+      let result = await withTimeout(
+        supabase
+          .from('usuarios')
+          .select('id, loja_id, nome, email, role, ativo, permissoes')
+          .eq('id', user.id)
+          .maybeSingle(),
+        8000,
+        'Tempo limite ao carregar seu perfil de acesso.',
+      )
 
-    if (result.error) {
-      profileRef.current = null
-      setProfile(null)
-      setSubscriptionStatus(null)
-      setProfileError(result.error)
-      throw result.error
-    }
+      // Fallback seguro caso a migration de permissões ainda não tenha sido aplicada
+      if (result.error && isMissingColumnError(result.error, 'permissoes')) {
+        result = await withTimeout(
+          supabase
+            .from('usuarios')
+            .select('id, loja_id, nome, email, role, ativo')
+            .eq('id', user.id)
+            .maybeSingle(),
+          8000,
+          'Tempo limite ao carregar seu perfil de acesso.',
+        )
+      }
 
-    const loadedProfile = result.data || null
-    profileRef.current = loadedProfile
-    setProfile(loadedProfile)
-    if (loadedProfile?.ativo) {
-      void refreshSubscriptionStatus(loadedProfile)
-    } else {
-      subscriptionRequestId.current += 1
-      setSubscriptionStatus(null)
+      if (requestId !== profileRequestId.current) return profileRef.current
+
+      if (result.error) {
+        if (silent && profileRef.current?.id === user.id) {
+          console.warn('Revalidação silenciosa de perfil falhou, mantendo sessão ativa:', result.error)
+          return profileRef.current
+        }
+        profileRef.current = null
+        setProfile(null)
+        setSubscriptionStatus(null)
+        setProfileError(result.error)
+        throw result.error
+      }
+
+      const loadedProfile = result.data || null
+      profileRef.current = loadedProfile
+      setProfile(loadedProfile)
+      setProfileError(null)
+      if (loadedProfile?.ativo) {
+        void refreshSubscriptionStatus(loadedProfile)
+      } else {
+        subscriptionRequestId.current += 1
+        setSubscriptionStatus(null)
+      }
+      return loadedProfile
+    } catch (error) {
+      if (silent && profileRef.current?.id === user.id) {
+        console.warn('Falha na revalidação silenciosa de perfil (mantendo UI montada):', error?.message || error)
+        return profileRef.current
+      }
+      if (requestId === profileRequestId.current) {
+        setProfileError(error)
+      }
+      throw error
     }
-    return loadedProfile
   }, [refreshSubscriptionStatus])
 
   useEffect(() => {
     let active = true
+
+    const bootSafetyTimer = window.setTimeout(() => {
+      if (active) {
+        setIsLoading(false)
+      }
+    }, 10000)
 
     const {
       data: { subscription },
@@ -125,7 +174,13 @@ export function AuthProvider({ children }) {
         return
       }
 
-      if (event === 'TOKEN_REFRESHED' && profileRef.current?.id === nextSession.user.id) {
+      // Nunca desmonta a UI quando o mesmo usuário já tem perfil carregado
+      // (evita perder estado/arquivos ao voltar do segundo plano/seletor no Android).
+      if (profileRef.current?.id === nextSession.user.id) {
+        if (event === 'TOKEN_REFRESHED') {
+          return
+        }
+        void loadProfile(nextSession.user, { silent: true }).catch(() => {})
         return
       }
 
@@ -142,7 +197,11 @@ export function AuthProvider({ children }) {
     })
 
     const initialRequestId = ++authRequestId.current
-    supabase.auth.getSession()
+    withTimeout(
+      supabase.auth.getSession(),
+      6000,
+      'Tempo limite ao recuperar sessão local.',
+    )
       .then(async ({ data, error }) => {
         if (!active || authRequestId.current !== initialRequestId) return
         if (error) {
@@ -152,30 +211,43 @@ export function AuthProvider({ children }) {
 
         let activeSession = data.session || null
         if (activeSession?.access_token) {
-          const { error: userCheckError } = await supabase.auth.getUser()
-          if (!active || authRequestId.current !== initialRequestId) return
+          try {
+            const { error: userCheckError } = await withTimeout(
+              supabase.auth.getUser(),
+              5500,
+              'Tempo limite ao revalidar token.',
+            )
+            if (!active || authRequestId.current !== initialRequestId) return
 
-          if (userCheckError) {
-            const msg = String(userCheckError.message || '').toLowerCase()
-            const isDeadSession =
-              userCheckError.status === 401
-              || userCheckError.status === 403
-              || userCheckError.name === 'AuthSessionMissingError'
-              || /session_not_found|jwt|expired|invalid/i.test(msg)
+            if (userCheckError) {
+              const msg = String(userCheckError.message || '').toLowerCase()
+              const isDeadSession =
+                userCheckError.status === 401
+                || userCheckError.status === 403
+                || userCheckError.name === 'AuthSessionMissingError'
+                || /session_not_found|jwt|expired|invalid/i.test(msg)
 
-            if (isDeadSession) {
-              const { data: refreshed, error: refreshError } = await supabase.auth.refreshSession()
-              if (!active || authRequestId.current !== initialRequestId) return
-              if (!refreshError && refreshed?.session?.access_token) {
-                activeSession = refreshed.session
-              } else {
-                await supabase.auth.signOut({ scope: 'local' }).catch(() => {})
-                activeSession = null
+              if (isDeadSession) {
+                const { data: refreshed, error: refreshError } = await withTimeout(
+                  supabase.auth.refreshSession(),
+                  5500,
+                  'Tempo limite ao renovar sessão.',
+                )
+                if (!active || authRequestId.current !== initialRequestId) return
+                if (!refreshError && refreshed?.session?.access_token) {
+                  activeSession = refreshed.session
+                } else {
+                  await supabase.auth.signOut({ scope: 'local' }).catch(() => {})
+                  activeSession = null
+                }
               }
             }
+          } catch {
+            // Mantém sessão local em oscilação/retomada de rede mobile; falhas reais de 401 serão tratadas nas chamadas
           }
         }
 
+        if (!active || authRequestId.current !== initialRequestId) return
         setSession(activeSession)
         await loadProfile(activeSession?.user ?? null)
       })
@@ -185,6 +257,7 @@ export function AuthProvider({ children }) {
         }
       })
       .finally(() => {
+        window.clearTimeout(bootSafetyTimer)
         if (active && authRequestId.current === initialRequestId) {
           setIsLoading(false)
         }
@@ -192,6 +265,7 @@ export function AuthProvider({ children }) {
 
     return () => {
       active = false
+      window.clearTimeout(bootSafetyTimer)
       subscription.unsubscribe()
     }
   }, [loadProfile])

@@ -7,6 +7,7 @@ import {
   FileCode2,
   FileText,
   History,
+  ImagePlus,
   Layers,
   Loader2,
   Percent,
@@ -65,13 +66,15 @@ export default function RegistroIALote({ onVoltar }) {
     setViewActive,
   } = useBentoJobs()
 
-  const fileInputRef = useRef(null)
+  const docFileInputRef = useRef(null)
+  const photoFileInputRef = useRef(null)
   const loadedReviewJobRef = useRef(null)
 
   const [setores, setSetores] = useState([])
   const [marcas, setMarcas] = useState([])
   const [arquivosFila, setArquivosFila] = useState([])
   const [verificandoArquivo, setVerificandoArquivo] = useState(false)
+  const [statusLeitura, setStatusLeitura] = useState('')
   const [enviandoFila, setEnviandoFila] = useState(false)
   const [confirmandoRevisao, setConfirmandoRevisao] = useState(false)
   const [avisoErro, setAvisoErro] = useState('')
@@ -138,16 +141,19 @@ export default function RegistroIALote({ onVoltar }) {
   )
 
   const handleSelecionarArquivos = async (event) => {
-    const files = Array.from(event.target.files || [])
+    const inputEl = event.target
+    const files = Array.from(inputEl?.files || [])
     if (files.length === 0) return
 
     setAvisoErro('')
     setDuplicadoInfo(null)
     setVerificandoArquivo(true)
+    setStatusLeitura('Lendo arquivo...')
 
     try {
       const adicionados = []
       for (const file of files) {
+        setStatusLeitura(`Lendo "${file.name}"...`)
         const lowerName = String(file.name || '').toLowerCase()
         const mime = String(file.type || '').toLowerCase()
         const validFormat = ALLOWED_NOTE_EXT_RE.test(lowerName)
@@ -160,6 +166,7 @@ export default function RegistroIALote({ onVoltar }) {
         }
 
         const sha256 = await computeFileSha256(file)
+        setStatusLeitura(`Verificando assinatura de "${file.name}"...`)
         const check = await callImportApi({
           action: 'import_verificar_hash',
           sha256_hash: sha256,
@@ -192,7 +199,8 @@ export default function RegistroIALote({ onVoltar }) {
       setAvisoErro(err?.message || 'Não foi possível validar os arquivos selecionados.')
     } finally {
       setVerificandoArquivo(false)
-      if (fileInputRef.current) fileInputRef.current.value = ''
+      setStatusLeitura('')
+      if (inputEl) inputEl.value = ''
     }
   }
 
@@ -930,37 +938,65 @@ export default function RegistroIALote({ onVoltar }) {
           </div>
         )}
 
+        {/* Input dedicado exclusivo para Documentos (XML e PDF) — não aciona câmera/filmadora no Android */}
         <input
           type="file"
+          accept=".xml,.pdf,application/xml,text/xml,application/pdf"
           multiple
-          ref={fileInputRef}
+          ref={docFileInputRef}
           onChange={(e) => void handleSelecionarArquivos(e)}
           className="hidden"
         />
+
+        {/* Input dedicado para Fotos da Nota na galeria (sem capture) */}
+        <input
+          type="file"
+          accept="image/*"
+          multiple
+          ref={photoFileInputRef}
+          onChange={(e) => void handleSelecionarArquivos(e)}
+          className="hidden"
+        />
+
+        {verificandoArquivo && (
+          <div className="rounded-2xl border border-black/[0.08] bg-[#FFFDF2] px-4 py-3 text-xs font-semibold text-[#1D1D1F] flex items-center justify-center gap-2">
+            <Loader2 size={15} className="animate-spin text-[#B58900]" />
+            <span>{statusLeitura || 'Lendo arquivo...'}</span>
+          </div>
+        )}
 
         <div className="flex flex-col sm:flex-row gap-2.5 justify-center">
           <button
             type="button"
             disabled={verificandoArquivo || enviandoFila}
-            onClick={() => fileInputRef.current?.click()}
-            className="flex-1 py-3.5 px-5 rounded-2xl bg-[#1D1D1F] hover:bg-black text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+            onClick={() => docFileInputRef.current?.click()}
+            className="flex-1 py-3.5 px-4 rounded-2xl bg-[#1D1D1F] hover:bg-black text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
           >
             {verificandoArquivo ? (
               <>
                 <Loader2 size={16} className="animate-spin" />
-                <span>Validando hash SHA-256...</span>
+                <span>{statusLeitura || 'Lendo arquivo...'}</span>
               </>
             ) : (
               <>
                 <Upload size={17} />
-                <span>Selecionar XML, PDF ou Imagens</span>
+                <span>Selecionar XML ou PDF</span>
               </>
             )}
           </button>
           <button
             type="button"
+            disabled={verificandoArquivo || enviandoFila}
+            onClick={() => photoFileInputRef.current?.click()}
+            className="py-3.5 px-4 rounded-2xl bg-[#F5F5F7] hover:bg-[#EBEBED] border border-black/[0.08] text-[#1D1D1F] font-semibold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+          >
+            <ImagePlus size={16} />
+            <span>Fotos da nota</span>
+          </button>
+          <button
+            type="button"
             onClick={onVoltar}
-            className="py-3.5 px-5 rounded-2xl bg-[#F5F5F7] hover:bg-[#EBEBED] text-[#1D1D1F] font-semibold text-sm"
+            className="py-3.5 px-4 rounded-2xl bg-[#F5F5F7] hover:bg-[#EBEBED] text-[#6E6E73] hover:text-[#1D1D1F] font-semibold text-sm"
           >
             Voltar ao Chat
           </button>

@@ -33,9 +33,16 @@ function normalizeText(value) {
     .trim()
 }
 
+function resolveAbaFromParam(param) {
+  if (param === 'foto') return 'foto'
+  if (param === 'sistema') return 'sistema'
+  if (param === 'lote' || param === 'importar') return 'lote'
+  return 'agente'
+}
+
 export default function RegistroIA() {
   const navigate = useNavigate()
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
   const { profile, user } = useAuth()
   const userId = user?.id || null
   const profileAtivo = Boolean(profile?.ativo)
@@ -56,12 +63,16 @@ export default function RegistroIA() {
 
   const abaParam = searchParams.get('aba')
   const origemOnboarding = searchParams.get('origem') === 'onboarding'
-  const [abaAtiva, setAbaAtiva] = useState(() => {
-    if (abaParam === 'foto') return 'foto'
-    if (abaParam === 'sistema') return 'sistema'
-    if (abaParam === 'lote' || abaParam === 'importar') return 'lote'
-    return 'agente'
-  })
+  const abaAtiva = resolveAbaFromParam(abaParam)
+
+  const selecionarAba = useCallback((novaAba) => {
+    const cleanAba = resolveAbaFromParam(novaAba)
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      next.set('aba', cleanAba)
+      return next
+    }, { replace: true })
+  }, [setSearchParams])
   const [setores, setSetores] = useState([])
   const [marcas, setMarcas] = useState([])
   const [produtosAtivos, setProdutosAtivos] = useState([])
@@ -116,15 +127,6 @@ export default function RegistroIA() {
       setCarregandoContexto(false)
     }
   }, [profile])
-
-  useEffect(() => {
-    void Promise.resolve().then(() => {
-      if (abaParam === 'foto') setAbaAtiva('foto')
-      else if (abaParam === 'sistema') setAbaAtiva('sistema')
-      else if (abaParam === 'lote' || abaParam === 'importar') setAbaAtiva('lote')
-      else if (abaParam === 'agente') setAbaAtiva('agente')
-    })
-  }, [abaParam])
 
   useEffect(() => {
     void carregarContextoLoja()
@@ -625,7 +627,7 @@ export default function RegistroIA() {
           <div className="inline-flex flex-wrap p-1 rounded-2xl bg-black/[0.05] self-start sm:self-auto gap-0.5">
             <button
               type="button"
-              onClick={() => setAbaAtiva('agente')}
+              onClick={() => selecionarAba('agente')}
               className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 ${
                 abaAtiva === 'agente'
                   ? 'bg-[#FFD60A] text-[#17140A] shadow-sm font-bold'
@@ -636,7 +638,7 @@ export default function RegistroIA() {
             </button>
             <button
               type="button"
-              onClick={() => setAbaAtiva('foto')}
+              onClick={() => selecionarAba('foto')}
               className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 ${
                 abaAtiva === 'foto'
                   ? 'bg-white text-[#1D1D1F] shadow-sm'
@@ -647,7 +649,7 @@ export default function RegistroIA() {
             </button>
             <button
               type="button"
-              onClick={() => setAbaAtiva('lote')}
+              onClick={() => selecionarAba('lote')}
               className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 ${
                 abaAtiva === 'lote'
                   ? 'bg-white text-[#1D1D1F] shadow-sm'
@@ -658,7 +660,7 @@ export default function RegistroIA() {
             </button>
             <button
               type="button"
-              onClick={() => setAbaAtiva('sistema')}
+              onClick={() => selecionarAba('sistema')}
               className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 ${
                 abaAtiva === 'sistema'
                   ? 'bg-white text-[#1D1D1F] shadow-sm'
@@ -672,11 +674,11 @@ export default function RegistroIA() {
 
         {abaAtiva === 'lote' ? (
           <div className="flex-1 min-h-0 overflow-y-auto pt-1 pb-4 pr-0.5">
-            <RegistroIALote onVoltar={() => { setAbaAtiva('agente'); void carregarContextoLoja() }} />
+            <RegistroIALote onVoltar={() => { selecionarAba('agente'); void carregarContextoLoja() }} />
           </div>
         ) : abaAtiva === 'sistema' ? (
           <div className="flex-1 min-h-0 overflow-y-auto pt-1 pb-4 pr-0.5">
-            <ImportarSistemaExterno onVoltar={() => { setAbaAtiva('agente'); void carregarContextoLoja() }} />
+            <ImportarSistemaExterno onVoltar={() => { selecionarAba('agente'); void carregarContextoLoja() }} />
           </div>
         ) : abaAtiva === 'foto' ? (
           <div className="flex-1 min-h-0 overflow-y-auto pt-1 pb-4 pr-0.5">

@@ -75,6 +75,7 @@ export default function ImportarSistemaExterno({ onVoltar }) {
 
   const fileRef = useRef(null)
   const [analisando, setAnalisando] = useState(false)
+  const [statusLeitura, setStatusLeitura] = useState('')
   const [confirmando, setConfirmando] = useState(false)
   const [erro, setErro] = useState('')
   const [duplicadoInfo, setDuplicadoInfo] = useState(null)
@@ -108,9 +109,11 @@ export default function ImportarSistemaExterno({ onVoltar }) {
       return
     }
     setAnalisando(true)
+    setStatusLeitura(`Lendo arquivo "${file.name}"...`)
 
     try {
       const sha256 = await computeFileSha256(file)
+      setStatusLeitura('Verificando histórico anti-duplicidade...')
       const dupRes = await callImportApi({
         action: 'import_verificar_hash',
         sha256_hash: sha256,
@@ -123,6 +126,7 @@ export default function ImportarSistemaExterno({ onVoltar }) {
         return
       }
 
+      setStatusLeitura('Enviando documento para o backup auxiliar...')
       const uploaded = await uploadImportFileToBackupStorage({
         file,
         lojaId: profile.loja_id,
@@ -130,6 +134,7 @@ export default function ImportarSistemaExterno({ onVoltar }) {
         optimizeIfImage: false,
       })
 
+      setStatusLeitura('Analisando amostra e colunas...')
       const res = await callImportApi({
         action: 'import_analisar_sistema',
         ...uploaded,
@@ -149,6 +154,7 @@ export default function ImportarSistemaExterno({ onVoltar }) {
       setErro(err?.message || 'Não foi possível analisar o arquivo enviado.')
     } finally {
       setAnalisando(false)
+      setStatusLeitura('')
       if (fileRef.current) fileRef.current.value = ''
     }
   }
@@ -552,6 +558,7 @@ export default function ImportarSistemaExterno({ onVoltar }) {
 
         <input
           type="file"
+          accept=".csv,.tsv,.json,.ndjson,.sql,.txt,text/csv,application/json,application/sql,text/plain"
           ref={fileRef}
           onChange={(e) => void handleSelecionarArquivo(e)}
           className="hidden"
@@ -567,12 +574,12 @@ export default function ImportarSistemaExterno({ onVoltar }) {
             {analisando ? (
               <>
                 <Loader2 size={16} className="animate-spin" />
-                <span>Analisando amostra e backup...</span>
+                <span>{statusLeitura || 'Lendo arquivo...'}</span>
               </>
             ) : (
               <>
                 <Upload size={17} />
-                <span>Enviar CSV, JSON, SQL ou Tabular</span>
+                <span>Selecionar CSV, JSON, SQL ou TXT</span>
               </>
             )}
           </button>

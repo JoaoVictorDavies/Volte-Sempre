@@ -13,7 +13,7 @@ export default function RequireAuth({ allowRepDemoBootstrap = false }) {
     }
   }
 
-  if (isLoading) {
+  if (isLoading && !(user && profile?.ativo)) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-[#11100e] text-[#f8f6ef]">
         <p role="status" className="text-sm text-white/65">Verificando seu acesso...</p>
