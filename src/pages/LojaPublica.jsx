@@ -72,13 +72,24 @@ export default function LojaPublica() {
     })
   }, [busca, produtos, setorFiltro])
 
+  const productsByIdMap = useMemo(() => {
+    const map = new Map()
+    for (const p of produtos) {
+      map.set(p.id, p)
+      if (Array.isArray(p.variacoes)) {
+        for (const v of p.variacoes) map.set(v.id, v)
+      }
+    }
+    return map
+  }, [produtos])
+
   const qtdMap = useMemo(
     () => new Map(carrinho.map((c) => [c.produto_id, c.quantidade])),
     [carrinho],
   )
 
   const adicionarAoCarrinho = (produto, qtd = 1) => {
-    if (!produto || Number(produto.estoque || 0) <= 0) return
+    if (!produto || produto.eh_grade || Number(produto.estoque || 0) <= 0) return
     setCarrinho((prev) => {
       const existing = prev.find((i) => i.produto_id === produto.id)
       const maxEstoque = Number(produto.estoque || 0)
@@ -105,7 +116,7 @@ export default function LojaPublica() {
       setCarrinho((prev) => prev.filter((i) => i.produto_id !== produtoId))
       return
     }
-    const prod = produtos.find((p) => p.id === produtoId)
+    const prod = productsByIdMap.get(produtoId)
     const max = Number(prod?.estoque || 0)
     setCarrinho((prev) =>
       prev.map((i) =>
@@ -121,11 +132,11 @@ export default function LojaPublica() {
 
   const subtotalSacola = useMemo(
     () => carrinho.reduce((sum, i) => {
-      const prod = produtos.find((p) => p.id === i.produto_id) || i
+      const prod = productsByIdMap.get(i.produto_id) || i
       const unit = prod.preco_vip && prod.preco_vip < prod.preco_venda ? prod.preco_vip : prod.preco_venda
       return sum + Number(unit || 0) * Number(i.quantidade || 0)
     }, 0),
-    [carrinho, produtos],
+    [carrinho, productsByIdMap],
   )
 
   if (carregando) {
@@ -335,9 +346,12 @@ export default function LojaPublica() {
         ) : (
           <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-4">
             {produtosFiltrados.map((prod) => {
+              const isGrade = Boolean(prod.eh_grade && Array.isArray(prod.variacoes) && prod.variacoes.length > 0)
               const temDescontoVip = prod.preco_vip && prod.preco_vip < prod.preco_venda
               const precoExibido = temDescontoVip ? prod.preco_vip : prod.preco_venda
-              const qtdNaSacola = qtdMap.get(prod.id) || 0
+              const qtdNaSacola = isGrade
+                ? prod.variacoes.reduce((sum, v) => sum + (qtdMap.get(v.id) || 0), 0)
+                : (qtdMap.get(prod.id) || 0)
               const limiteAtingido = qtdNaSacola >= prod.estoque
 
               return (
@@ -367,6 +381,12 @@ export default function LojaPublica() {
                         </span>
                       )}
 
+                      {isGrade && (
+                        <span className="absolute top-2.5 right-2.5 rounded-full bg-[#1D1D1F] px-2 py-0.5 text-[10px] font-bold text-white shadow-xs">
+                          {prod.variacoes.length} opções
+                        </span>
+                      )}
+
                       {prod.estoque <= 3 && (
                         <span className="absolute bottom-2 right-2 rounded-full bg-black/75 px-2 py-0.5 text-[10px] font-semibold text-white">
                           Últimas {prod.estoque} un.
@@ -392,19 +412,27 @@ export default function LojaPublica() {
                         </p>
                       )}
                       <p className="text-sm sm:text-base font-bold text-[#1D1D1F]">
-                        {formatBRL(precoExibido)}
+                        {isGrade && prod.preco_max > prod.preco_venda
+                          ? `A partir de ${formatBRL(precoExibido)}`
+                          : formatBRL(precoExibido)}
                       </p>
                     </div>
 
                     <button
                       type="button"
-                      disabled={limiteAtingido}
-                      onClick={() => adicionarAoCarrinho(prod, 1)}
-                      aria-label={`Adicionar ${prod.nome} à sacola`}
+                      disabled={!isGrade && limiteAtingido}
+                      onClick={() => (isGrade ? setProdutoModal(prod) : adicionarAoCarrinho(prod, 1))}
+                      aria-label={isGrade ? `Escolher variação de ${prod.nome}` : `Adicionar ${prod.nome} à sacola`}
                       className="inline-flex items-center gap-1 rounded-xl bg-[#1D1D1F] hover:bg-black px-3 py-2 text-xs font-bold text-[#FFD60A] disabled:opacity-40 cursor-pointer shrink-0"
                     >
-                      <Plus size={13} />
-                      <span>{qtdNaSacola > 0 ? `${qtdNaSacola}` : 'Sacola'}</span>
+                      {isGrade ? (
+                        <span>{qtdNaSacola > 0 ? `Opções (${qtdNaSacola})` : 'Escolher'}</span>
+                      ) : (
+                        <>
+                          <Plus size={13} />
+                          <span>{qtdNaSacola > 0 ? `${qtdNaSacola}` : 'Sacola'}</span>
+                        </>
+                      )}
                     </button>
                   </div>
                 </article>
@@ -442,6 +470,7 @@ export default function LojaPublica() {
         key={produtoModal?.id || 'closed'}
         produto={produtoModal}
         qtdNoCarrinho={produtoModal ? qtdMap.get(produtoModal.id) || 0 : 0}
+        qtdMap={qtdMap}
         onFechar={() => setProdutoModal(null)}
         onAdicionar={(p, q) => adicionarAoCarrinho(p, q)}
       />

@@ -4578,4 +4578,509 @@ grant execute on function public.liberar_estoque_cobranca_link(uuid, text) to se
 grant execute on function public.expirar_cobrancas_link_vencidas(uuid) to service_role;
 grant execute on function public.confirmar_cobranca_link_pagamento(uuid, text, numeric) to service_role;
 
+-- ============================================================================
+-- 17. GRADE E VARIAÇÕES DE PRODUTOS (PRODUTO PAI + SKUS INDIVIDUAIS)
+-- ============================================================================
+
+alter table public.lojas
+  add column if not exists usa_grade_variacoes boolean not null default false;
+
+alter table public.produtos
+  add column if not exists produto_pai_id uuid,
+  add column if not exists eh_produto_pai boolean not null default false,
+  add column if not exists atributos_grade jsonb not null default '{}'::jsonb,
+  add column if not exists variacao_label text,
+  add column if not exists sku text;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'produtos_produto_pai_loja_fkey'
+      and conrelid = 'public.produtos'::regclass
+  ) then
+    alter table public.produtos
+      add constraint produtos_produto_pai_loja_fkey
+      foreign key (produto_pai_id, loja_id)
+      references public.produtos(id, loja_id) on delete cascade;
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'produtos_hierarquia_grade_check'
+      and conrelid = 'public.produtos'::regclass
+  ) then
+    alter table public.produtos
+      add constraint produtos_hierarquia_grade_check
+      check (not (eh_produto_pai = true and produto_pai_id is not null));
+  end if;
+end
+$$;
+
+create index if not exists idx_produtos_pai_loja
+  on public.produtos (loja_id, produto_pai_id)
+  where produto_pai_id is not null;
+
+create index if not exists idx_produtos_eh_pai_loja
+  on public.produtos (loja_id, eh_produto_pai)
+  where eh_produto_pai = true;
+
+create or replace function public.sync_produto_pai_estoque()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_pai_id uuid;
+  v_loja_id uuid;
+  v_total_estoque integer := 0;
+  v_min_venda numeric(12,2);
+  v_min_custo numeric(12,2);
+begin
+  if pg_trigger_depth() > 3 then
+    return coalesce(new, old);
+  end if;
+
+  v_pai_id := coalesce(new.produto_pai_id, old.produto_pai_id);
+  v_loja_id := coalesce(new.loja_id, old.loja_id);
+
+  if v_pai_id is null or v_loja_id is null then
+    return coalesce(new, old);
+  end if;
+
+  select
+    coalesce(sum(p.estoque) filter (where p.ativo = true), 0)::integer,
+    min(p.preco_venda) filter (where p.ativo = true and p.preco_venda > 0),
+    min(p.preco_custo) filter (where p.ativo = true and p.preco_custo >= 0)
+  into v_total_estoque, v_min_venda, v_min_custo
+  from public.produtos as p
+  where p.loja_id = v_loja_id
+    and p.produto_pai_id = v_pai_id;
+
+  update public.produtos
+  set estoque = greatest(coalesce(v_total_estoque, 0), 0),
+      preco_venda = coalesce(v_min_venda, preco_venda),
+      preco_custo = coalesce(v_min_custo, preco_custo),
+      atualizado_em = now()
+  where id = v_pai_id
+    and loja_id = v_loja_id
+    and eh_produto_pai = true;
+
+  return coalesce(new, old);
+end
+$$;
+
+drop trigger if exists trg_produtos_sync_pai on public.produtos;
+create trigger trg_produtos_sync_pai
+  after insert or update of estoque, ativo, preco_venda, preco_custo or delete
+  on public.produtos
+  for each row
+  execute function public.sync_produto_pai_estoque();
+
+drop function if exists public.criar_loja_sob_medida(text, text, jsonb, jsonb);
+create or replace function public.criar_loja_sob_medida(
+  p_nome text,
+  p_nicho text default null,
+  p_setores jsonb default '[]'::jsonb,
+  p_marcas jsonb default '[]'::jsonb,
+  p_usa_grade boolean default false
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user_id uuid := auth.uid();
+  v_loja_id uuid;
+  v_nome_loja text;
+  v_nicho text;
+  v_nome_usuario text;
+  v_email text;
+  v_setor_nome text;
+  v_setor_id uuid;
+  v_primeiro_setor_id uuid;
+  v_marca_item jsonb;
+  v_marca_nome text;
+  v_marca_setor_nome text;
+  v_setores_criados integer := 0;
+  v_marcas_criadas integer := 0;
+begin
+  if v_user_id is null then
+    raise exception 'Autenticação obrigatória';
+  end if;
+  if not public.auth_user_is_google(v_user_id) then
+    raise exception 'Entre com uma conta Google para criar uma loja';
+  end if;
+
+  v_nome_loja := nullif(btrim(p_nome), '');
+  if v_nome_loja is null then
+    raise exception 'O nome da loja é obrigatório';
+  end if;
+  if length(v_nome_loja) > 120 then
+    v_nome_loja := left(v_nome_loja, 120);
+  end if;
+
+  v_nicho := nullif(left(btrim(coalesce(p_nicho, '')), 120), '');
+
+  if exists (select 1 from public.usuarios where id = v_user_id) then
+    raise exception 'Este usuário já pertence a uma loja';
+  end if;
+
+  select
+    coalesce(
+      nullif(btrim(au.raw_user_meta_data ->> 'full_name'), ''),
+      nullif(btrim(au.raw_user_meta_data ->> 'name'), ''),
+      au.email
+    ),
+    au.email
+  into v_nome_usuario, v_email
+  from auth.users as au
+  where au.id = v_user_id;
+
+  insert into public.lojas (nome, nicho, usa_grade_variacoes)
+  values (v_nome_loja, v_nicho, coalesce(p_usa_grade, false))
+  returning id into v_loja_id;
+
+  insert into public.usuarios (id, loja_id, nome, email, role, permissoes)
+  values (
+    v_user_id,
+    v_loja_id,
+    coalesce(v_nome_usuario, 'Proprietário'),
+    v_email,
+    'dono',
+    '{"pdv": true, "fiado": true}'::jsonb
+  );
+
+  insert into public.assinaturas_loja (loja_id, status, janela_inicial_ate)
+  values (v_loja_id, 'janela_inicial', now() + interval '5 hours')
+  on conflict (loja_id) do nothing;
+
+  if jsonb_typeof(p_setores) = 'array' then
+    for v_setor_nome in
+      select nullif(btrim(val), '')
+      from jsonb_array_elements_text(p_setores) as t(val)
+      limit 25
+    loop
+      continue when v_setor_nome is null;
+
+      select id into v_setor_id
+      from public.setores
+      where loja_id = v_loja_id
+        and lower(btrim(nome)) = lower(v_setor_nome)
+      limit 1;
+
+      if v_setor_id is null then
+        insert into public.setores (loja_id, nome)
+        values (v_loja_id, v_setor_nome)
+        on conflict (loja_id, nome) do nothing
+        returning id into v_setor_id;
+
+        if found then
+          v_setores_criados := v_setores_criados + 1;
+        end if;
+      end if;
+
+      if v_primeiro_setor_id is null and v_setor_id is not null then
+        v_primeiro_setor_id := v_setor_id;
+      end if;
+    end loop;
+  end if;
+
+  if v_primeiro_setor_id is null then
+    select id into v_primeiro_setor_id
+    from public.setores
+    where loja_id = v_loja_id
+    order by criado_em, id
+    limit 1;
+  end if;
+
+  if jsonb_typeof(p_marcas) = 'array' then
+    for v_marca_item in
+      select value
+      from jsonb_array_elements(p_marcas)
+      limit 30
+    loop
+      continue when jsonb_typeof(v_marca_item) <> 'object';
+
+      v_marca_nome := nullif(btrim(v_marca_item ->> 'nome'), '');
+      v_marca_setor_nome := nullif(btrim(v_marca_item ->> 'setor'), '');
+      continue when v_marca_nome is null;
+
+      if exists (
+        select 1
+        from public.marcas
+        where loja_id = v_loja_id
+          and lower(btrim(nome)) = lower(v_marca_nome)
+      ) then
+        continue;
+      end if;
+
+      v_setor_id := null;
+      if v_marca_setor_nome is not null then
+        select id into v_setor_id
+        from public.setores
+        where loja_id = v_loja_id
+          and lower(btrim(nome)) = lower(v_marca_setor_nome)
+        limit 1;
+      end if;
+
+      if v_setor_id is null then
+        v_setor_id := v_primeiro_setor_id;
+      end if;
+
+      insert into public.marcas (loja_id, setor_id, nome)
+      values (v_loja_id, v_setor_id, v_marca_nome)
+      on conflict (loja_id, nome) do nothing;
+
+      if found then
+        v_marcas_criadas := v_marcas_criadas + 1;
+      end if;
+    end loop;
+  end if;
+
+  return jsonb_build_object(
+    'loja_id', v_loja_id,
+    'nicho', v_nicho,
+    'usa_grade', coalesce(p_usa_grade, false),
+    'setores_criados', v_setores_criados,
+    'marcas_criadas', v_marcas_criadas
+  );
+end
+$$;
+
+create or replace function public.cadastrar_produto_grade(
+  p_chave uuid,
+  p_payload jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user_id uuid := auth.uid();
+  v_loja_id uuid := public.minha_loja_id();
+  v_result jsonb;
+  v_pai_id uuid;
+  v_pai_nome text;
+  v_marca_id uuid;
+  v_imagem_url text;
+  v_atributos_pai jsonb;
+  v_variacoes jsonb;
+  v_var jsonb;
+  v_var_id uuid;
+  v_var_label text;
+  v_var_nome text;
+  v_var_sku text;
+  v_var_barcode text;
+  v_var_price numeric(12,2);
+  v_var_cost numeric(12,2);
+  v_var_qty integer;
+  v_var_expiry date;
+  v_var_attrs jsonb;
+  v_first_price numeric(12,2) := 0;
+  v_first_cost numeric(12,2) := 0;
+  v_created_vars jsonb := '[]'::jsonb;
+  v_pai_row public.produtos%rowtype;
+begin
+  v_result := public.claim_pdv_operation(p_chave, 'cadastrar_produto_grade', p_payload);
+  if v_result is not null then
+    return v_result;
+  end if;
+
+  if not (
+    public.sou_dono_da_loja()
+    or public.tenho_permissao('cadastro_produto')
+    or public.tenho_permissao('agente_ia')
+  ) then
+    raise exception 'Você não tem permissão para cadastrar produtos com grade/variações';
+  end if;
+
+  if jsonb_typeof(p_payload) <> 'object' then
+    raise exception 'Payload inválido para cadastro de grade';
+  end if;
+
+  v_variacoes := p_payload->'variacoes';
+  if jsonb_typeof(v_variacoes) <> 'array'
+    or jsonb_array_length(v_variacoes) = 0
+    or jsonb_array_length(v_variacoes) > 60
+  then
+    raise exception 'Informe entre 1 e 60 variações para a grade';
+  end if;
+
+  v_pai_id := nullif(btrim(coalesce(p_payload->>'produto_pai_id', '')), '')::uuid;
+  v_marca_id := nullif(btrim(coalesce(p_payload->>'marca_id', '')), '')::uuid;
+  v_imagem_url := nullif(btrim(coalesce(p_payload->>'imagem_url', '')), '');
+  v_atributos_pai := case
+    when jsonb_typeof(p_payload->'atributos_grade') = 'object' then p_payload->'atributos_grade'
+    else '{}'::jsonb
+  end;
+
+  if v_pai_id is not null then
+    select * into v_pai_row
+    from public.produtos
+    where id = v_pai_id
+      and loja_id = v_loja_id
+      and eh_produto_pai = true
+      and ativo = true
+    for update;
+
+    if not found then
+      raise exception 'Produto pai não encontrado ou inativo nesta loja';
+    end if;
+
+    v_pai_nome := coalesce(nullif(btrim(coalesce(p_payload->>'name', '')), ''), v_pai_row.nome);
+    v_marca_id := coalesce(v_marca_id, v_pai_row.marca_id);
+    v_imagem_url := coalesce(v_imagem_url, v_pai_row.imagem_url);
+  else
+    v_pai_nome := nullif(btrim(coalesce(p_payload->>'name', '')), '');
+    if v_pai_nome is null then
+      raise exception 'O nome do produto pai é obrigatório';
+    end if;
+
+    v_first_price := greatest(coalesce((v_variacoes->0->>'unit_price')::numeric(12,2), (p_payload->>'unit_price')::numeric(12,2), 0), 0);
+    v_first_cost := greatest(coalesce((v_variacoes->0->>'unit_cost')::numeric(12,2), (p_payload->>'unit_cost')::numeric(12,2), 0), 0);
+
+    insert into public.produtos (
+      loja_id, nome, tipo, eh_produto_pai, produto_pai_id,
+      atributos_grade, codigo_barras, marca_id,
+      preco_custo, preco_venda, estoque, imagem_url
+    )
+    values (
+      v_loja_id,
+      v_pai_nome,
+      'grade',
+      true,
+      null,
+      v_atributos_pai,
+      null,
+      v_marca_id,
+      v_first_cost,
+      v_first_price,
+      0,
+      v_imagem_url
+    )
+    returning id into v_pai_id;
+  end if;
+
+  for v_var in
+    select value from jsonb_array_elements(v_variacoes)
+  loop
+    v_var_label := nullif(btrim(coalesce(v_var->>'variacao_label', '')), '');
+    if v_var_label is null then
+      raise exception 'Todas as variações precisam de identificação (ex: P, M, 38, 220V)';
+    end if;
+
+    v_var_qty := coalesce((v_var->>'quantity')::integer, 0);
+    v_var_price := coalesce((v_var->>'unit_price')::numeric(12,2), (p_payload->>'unit_price')::numeric(12,2), 0);
+    v_var_cost := coalesce((v_var->>'unit_cost')::numeric(12,2), (p_payload->>'unit_cost')::numeric(12,2), 0);
+    v_var_barcode := nullif(btrim(coalesce(v_var->>'codigo_barras', '')), '');
+    v_var_sku := nullif(btrim(coalesce(v_var->>'sku', '')), '');
+    v_var_expiry := nullif(btrim(coalesce(v_var->>'data_validade', '')), '')::date;
+    v_var_attrs := case
+      when jsonb_typeof(v_var->'atributos_grade') = 'object' then v_var->'atributos_grade'
+      else jsonb_build_object('Variação', v_var_label)
+    end;
+
+    if v_var_qty < 0 or v_var_price < 0 or v_var_cost < 0 then
+      raise exception 'Quantidade e preços inválidos na variação "%"', v_var_label;
+    end if;
+
+    if exists (
+      select 1 from public.produtos
+      where loja_id = v_loja_id
+        and produto_pai_id = v_pai_id
+        and ativo = true
+        and lower(btrim(coalesce(variacao_label, ''))) = lower(v_var_label)
+    ) then
+      raise exception 'A variação "%" já existe neste produto', v_var_label;
+    end if;
+
+    if v_var_barcode is not null and exists (
+      select 1 from public.produtos
+      where loja_id = v_loja_id
+        and ativo = true
+        and codigo_barras = v_var_barcode
+    ) then
+      raise exception 'O código de barras "%" já está cadastrado em outro produto desta loja', v_var_barcode;
+    end if;
+
+    v_var_nome := coalesce(
+      nullif(btrim(coalesce(v_var->>'nome', '')), ''),
+      v_pai_nome || ' - ' || v_var_label
+    );
+
+    insert into public.produtos (
+      loja_id, produto_pai_id, eh_produto_pai, nome, tipo,
+      variacao_label, atributos_grade, sku, codigo_barras,
+      marca_id, preco_custo, preco_venda, estoque, imagem_url
+    )
+    values (
+      v_loja_id,
+      v_pai_id,
+      false,
+      v_var_nome,
+      'variacao',
+      v_var_label,
+      v_var_attrs,
+      v_var_sku,
+      v_var_barcode,
+      v_marca_id,
+      v_var_cost,
+      v_var_price,
+      0,
+      coalesce(nullif(btrim(coalesce(v_var->>'imagem_url', '')), ''), v_imagem_url)
+    )
+    returning id into v_var_id;
+
+    insert into public.estoque_lotes (
+      loja_id, produto_id, quantidade_inicial, quantidade_atual,
+      preco_custo, status, data_validade
+    )
+    values (
+      v_loja_id,
+      v_var_id,
+      v_var_qty,
+      v_var_qty,
+      v_var_cost,
+      case when v_var_qty > 0 then 'ativo' else 'esgotado' end,
+      v_var_expiry
+    );
+
+    v_created_vars := v_created_vars || jsonb_build_array(
+      jsonb_build_object(
+        'id', v_var_id,
+        'nome', v_var_nome,
+        'variacao_label', v_var_label,
+        'codigo_barras', v_var_barcode,
+        'quantidade', v_var_qty,
+        'preco_venda', v_var_price
+      )
+    );
+  end loop;
+
+  update public.lojas
+  set usa_grade_variacoes = true
+  where id = v_loja_id
+    and usa_grade_variacoes = false;
+
+  v_result := jsonb_build_object(
+    'produto_pai_id', v_pai_id,
+    'nome', v_pai_nome,
+    'variacoes', v_created_vars
+  );
+  perform public.complete_pdv_operation(p_chave, v_result);
+  return v_result;
+end
+$$;
+
+revoke all on function public.sync_produto_pai_estoque() from public, anon, authenticated;
+revoke all on function public.criar_loja_sob_medida(text, text, jsonb, jsonb, boolean) from public, anon;
+revoke all on function public.cadastrar_produto_grade(uuid, jsonb) from public, anon;
+
+grant execute on function public.criar_loja_sob_medida(text, text, jsonb, jsonb, boolean) to authenticated;
+grant execute on function public.cadastrar_produto_grade(uuid, jsonb) to authenticated;
+
 commit;

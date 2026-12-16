@@ -68,7 +68,16 @@ export default function LojaCheckoutDrawer({
   const [copiadoPix, setCopiadoPix] = useState(false)
   const [consultandoStatus, setConsultandoStatus] = useState(false)
 
-  const productsById = useMemo(() => new Map(produtos.map((p) => [p.id, p])), [produtos])
+  const productsById = useMemo(() => {
+    const map = new Map()
+    for (const p of produtos) {
+      map.set(p.id, p)
+      if (Array.isArray(p.variacoes)) {
+        for (const v of p.variacoes) map.set(v.id, v)
+      }
+    }
+    return map
+  }, [produtos])
 
   const entregaMatch = useMemo(
     () => matchDeliveryArea(areasEntrega, cidadeInput, bairroInput),

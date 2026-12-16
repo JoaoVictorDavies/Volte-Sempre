@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { supabase } from '../services/supabase'
 import { motion } from 'framer-motion'
 import {
-  ArrowLeft, ArrowUp, Camera, FileSpreadsheet, Loader2, ShieldCheck, Sparkles, RefreshCw, Square, Trash2,
+  ArrowLeft, ArrowUp, Camera, FileSpreadsheet, Loader2, Mic, ShieldCheck, Sparkles, RefreshCw, Square, Trash2, X,
 } from 'lucide-react'
 import RegistroIALote from '../components/RegistroIALote'
 import CadastroPorFoto from '../components/CadastroPorFoto'
@@ -15,11 +15,12 @@ import { useBentoJobs } from '../context/useBentoJobs'
 import { callIdempotentRpc } from '../services/idempotentRpc'
 import { getDefaultHomeRoute } from '../constants/permissions'
 import { dispararNotificacao } from '../services/notificacoes'
+import { buildVariantFullName } from '../../lib/gradeUtils'
 
 const QUICK_PROMPTS = [
+  'Bermuda preta Volte Moda do P ao GG por 89,90',
+  'Tênis Volte Street 38, 39 e 40 por 199,90',
   'Cadastrar marca Volte Essências no setor Perfumaria',
-  'Criar setor Cosméticos Árabes',
-  'Cadastrar produto novo com preço e validade',
   'Alterar preço de um produto',
 ]
 
@@ -44,6 +45,7 @@ export default function RegistroIA() {
     erroContexto,
     carregarConversa,
     enviarMensagemBento,
+    enviarAudioBento,
     cancelarTarefa,
     atualizarStatusAcaoMensagem,
     limparConversa,
@@ -71,12 +73,21 @@ export default function RegistroIA() {
   const [actionErrorMap, setActionErrorMap] = useState({})
   const chatEndRef = useRef(null)
 
+  const [gravandoAudio, setGravandoAudio] = useState(false)
+  const [segundosAudio, setSegundosAudio] = useState(0)
+  const [enviandoAudio, setEnviandoAudio] = useState(false)
+  const mediaRecorderRef = useRef(null)
+  const audioChunksRef = useRef([])
+  const audioStreamRef = useRef(null)
+  const timerAudioRef = useRef(null)
+  const cancelAudioRef = useRef(false)
+
   const mensagens = useMemo(
     () => mensagensPorContexto.agente || [],
     [mensagensPorContexto.agente],
   )
   const tarefaAtiva = getTarefaAtivaPorTipo('agente')
-  const processando = enviandoLocal || Boolean(tarefaAtiva)
+  const processando = enviandoLocal || enviandoAudio || Boolean(tarefaAtiva)
   const carregandoHistorico = Boolean(
     carregandoChats.agente && !conversasCarregadas.agente && mensagens.length === 0,
   )
@@ -132,6 +143,135 @@ export default function RegistroIA() {
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [mensagens, processando])
+
+  useEffect(() => () => {
+    if (timerAudioRef.current) window.clearInterval(timerAudioRef.current)
+    cancelAudioRef.current = true
+    try {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop()
+      }
+    } catch {
+      // ignora ao desmontar
+    }
+    if (audioStreamRef.current) {
+      audioStreamRef.current.getTracks().forEach((t) => t.stop())
+      audioStreamRef.current = null
+    }
+  }, [])
+
+  const iniciarGravacaoAudio = async () => {
+    if (processando || gravandoAudio || !profile || !user) return
+    if (!navigator.mediaDevices?.getUserMedia || typeof window.MediaRecorder === 'undefined') {
+      setErroEnvio({
+        text: 'Este navegador não suporta gravação de áudio direta. Você pode digitar ou usar o microfone do teclado.',
+        showPlanLink: false,
+      })
+      return
+    }
+
+    setErroEnvio(null)
+    cancelAudioRef.current = false
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      audioStreamRef.current = stream
+      audioChunksRef.current = []
+
+      const preferredTypes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg',
+      ]
+      const mimeType = preferredTypes.find((type) => window.MediaRecorder.isTypeSupported(type)) || ''
+      const recorder = mimeType
+        ? new window.MediaRecorder(stream, { mimeType })
+        : new window.MediaRecorder(stream)
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data)
+        }
+      }
+
+      recorder.onstop = async () => {
+        if (timerAudioRef.current) {
+          window.clearInterval(timerAudioRef.current)
+          timerAudioRef.current = null
+        }
+        if (audioStreamRef.current) {
+          audioStreamRef.current.getTracks().forEach((t) => t.stop())
+          audioStreamRef.current = null
+        }
+        const chunks = audioChunksRef.current
+        audioChunksRef.current = []
+        setGravandoAudio(false)
+        setSegundosAudio(0)
+
+        if (cancelAudioRef.current || chunks.length === 0) return
+
+        const audioBlob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' })
+        if (audioBlob.size < 400) return
+
+        setEnviandoAudio(true)
+        try {
+          await enviarAudioBento({ contexto: 'agente', blob: audioBlob })
+        } catch (error) {
+          setErroEnvio({
+            text: error?.message || 'Não foi possível enviar o áudio para o Bento.',
+            showPlanLink: profile.role === 'dono'
+              && (error?.motivo === 'cota_mensal_esgotada' || error?.motivo === 'assinatura_bloqueada'),
+          })
+        } finally {
+          setEnviandoAudio(false)
+        }
+      }
+
+      mediaRecorderRef.current = recorder
+      recorder.start(250)
+      setGravandoAudio(true)
+      setSegundosAudio(0)
+      timerAudioRef.current = window.setInterval(() => {
+        setSegundosAudio((prev) => {
+          if (prev >= 119) {
+            if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+              mediaRecorderRef.current.stop()
+            }
+            return prev
+          }
+          return prev + 1
+        })
+      }, 1000)
+    } catch (error) {
+      if (audioStreamRef.current) {
+        audioStreamRef.current.getTracks().forEach((t) => t.stop())
+        audioStreamRef.current = null
+      }
+      const denied = error?.name === 'NotAllowedError' || error?.name === 'PermissionDeniedError'
+      setErroEnvio({
+        text: denied
+          ? 'Permissão de microfone bloqueada. Libere o microfone nas configurações do navegador para falar com o Bento.'
+          : (error?.message || 'Não foi possível acessar o microfone.'),
+        showPlanLink: false,
+      })
+    }
+  }
+
+  const pararGravacaoAudio = (cancelar = false) => {
+    cancelAudioRef.current = Boolean(cancelar)
+    if (timerAudioRef.current) {
+      window.clearInterval(timerAudioRef.current)
+      timerAudioRef.current = null
+    }
+    try {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop()
+      }
+    } catch {
+      setGravandoAudio(false)
+    }
+  }
 
   const enviarMensagem = async (textoOpcional) => {
     const texto = (typeof textoOpcional === 'string' ? textoOpcional : entrada).trim()
@@ -304,6 +444,111 @@ export default function RegistroIA() {
           .eq('id', data.produto_id)
           .eq('loja_id', profile.loja_id)
         if (error) throw error
+      } else if (type === 'cadastrar_produto_grade') {
+        const nomePai = (data.nome_pai || '').trim()
+        const variacoes = Array.isArray(data.variacoes) ? data.variacoes : []
+        if (!nomePai) throw new Error('O nome do produto com grade é obrigatório.')
+        if (variacoes.length === 0) throw new Error('Adicione pelo menos uma variação na grade.')
+        if (produtosAtivos.some((p) => normalizeText(p.nome) === normalizeText(nomePai))) {
+          throw new Error(`O produto "${nomePai}" já está cadastrado na loja.`)
+        }
+
+        const setorId = data.setor_id || data.novo_setor_nome
+          ? await ensureSetor(data.setor_id, data.novo_setor_nome)
+          : null
+        const marcaId = await ensureMarca(data.marca_id, data.nova_marca_nome, setorId)
+
+        const variacoesPayload = variacoes.map((v) => {
+          const label = String(v.variacao_label || '').trim()
+          const precoV = Number(String(v.preco_venda ?? '').replace(',', '.'))
+          const precoC = Number(String(v.preco_custo ?? '').replace(',', '.'))
+          const qtdV = Number.parseInt(String(v.quantidade_inicial ?? 0), 10) || 0
+          if (!label) throw new Error('Todas as variações precisam de identificação.')
+          if (!Number.isFinite(precoV) || precoV < 0) throw new Error(`Preço inválido na variação "${label}".`)
+          if (qtdV < 0) throw new Error(`Quantidade inválida na variação "${label}".`)
+          return {
+            variacao_label: label,
+            nome: buildVariantFullName(nomePai, label),
+            atributos_grade: v.atributos_grade || { Variação: label },
+            quantity: qtdV,
+            unit_cost: Number((Number.isFinite(precoC) && precoC >= 0 ? precoC : precoV * 0.5).toFixed(2)),
+            unit_price: Number(precoV.toFixed(2)),
+            codigo_barras: (v.codigo_barras || '').trim() || null,
+          }
+        })
+
+        await callIdempotentRpc({
+          userId: user.id,
+          operation: `agente_grade_${messageId}`,
+          functionName: 'cadastrar_produto_grade',
+          payload: {
+            name: nomePai,
+            marca_id: marcaId,
+            unit_cost: variacoesPayload[0]?.unit_cost || 0,
+            unit_price: variacoesPayload[0]?.unit_price || 0,
+            variacoes: variacoesPayload,
+          },
+        })
+      } else if (type === 'cadastrar_lote_produtos') {
+        const itens = Array.isArray(data.itens) ? data.itens : []
+        if (itens.length === 0) throw new Error('Nenhum produto válido encontrado no lote.')
+
+        const setoresCache = new Map()
+        const marcasCache = new Map()
+
+        const resolveSetorCached = async (sId, sNovo) => {
+          if (sId) return sId
+          const key = normalizeText(sNovo)
+          if (!key) return null
+          if (setoresCache.has(key)) return setoresCache.get(key)
+          const id = await ensureSetor(null, sNovo)
+          setoresCache.set(key, id)
+          return id
+        }
+
+        const resolveMarcaCached = async (mId, mNovo, sId) => {
+          if (mId) return mId
+          const key = `${sId || 'none'}::${normalizeText(mNovo)}`
+          if (marcasCache.has(key)) return marcasCache.get(key)
+          const id = await ensureMarca(null, mNovo, sId)
+          marcasCache.set(key, id)
+          return id
+        }
+
+        for (let idx = 0; idx < itens.length; idx += 1) {
+          const item = itens[idx]
+          const nomeItem = (item.nome || '').trim()
+          const precoVenda = Number(String(item.preco_venda ?? '').replace(',', '.'))
+          const precoCusto = Number(String(item.preco_custo ?? '').replace(',', '.'))
+          const quantidade = Number.parseInt(String(item.quantidade_inicial ?? 0), 10) || 0
+
+          if (!nomeItem) throw new Error(`Informe o nome do ${idx + 1}º item do lote.`)
+          if (!Number.isFinite(precoVenda) || precoVenda < 0) {
+            throw new Error(`Preço de venda inválido em "${nomeItem}".`)
+          }
+
+          const setorIdItem = await resolveSetorCached(item.setor_id, item.novo_setor_nome)
+          const marcaIdItem = (item.marca_id || item.nova_marca_nome)
+            ? await resolveMarcaCached(item.marca_id, item.nova_marca_nome, setorIdItem)
+            : null
+
+          await callIdempotentRpc({
+            userId: user.id,
+            operation: `agente_lote_${messageId}_${idx}`,
+            functionName: 'registrar_entrada_estoque',
+            payload: {
+              product_id: null,
+              name: nomeItem,
+              tipo: item.tipo === 'kit_fixo' ? 'kit_fixo' : 'solo',
+              codigo_barras: (item.codigo_barras || '').trim() || null,
+              marca_id: marcaIdItem,
+              quantity: Math.max(0, quantidade),
+              unit_cost: Number((Number.isFinite(precoCusto) && precoCusto >= 0 ? precoCusto : precoVenda * 0.5).toFixed(2)),
+              unit_price: Number(precoVenda.toFixed(2)),
+              data_validade: item.data_validade || null,
+            },
+          })
+        }
       }
 
       await carregarContextoLoja()
@@ -313,6 +558,8 @@ export default function RegistroIA() {
         criar_setor: `Setor cadastrado pelo Bento: ${data.nome || ''}`,
         criar_marca: `Marca cadastrada pelo Bento: ${data.nome || ''}`,
         cadastrar_produto: `Produto cadastrado pelo Bento: ${data.nome || ''}`,
+        cadastrar_produto_grade: `Grade cadastrada pelo Bento: ${data.nome_pai || ''}`,
+        cadastrar_lote_produtos: `Lote cadastrado pelo Bento (${(data.itens || []).length} itens)`,
         atualizar_produto: `Produto atualizado pelo Bento: ${data.nome || ''}`,
       }
       void dispararNotificacao({
@@ -322,7 +569,9 @@ export default function RegistroIA() {
         subtitulo: 'Bento IA • Alteração aplicada',
         titulo: (acaoTituloMap[type] || 'Ação concluída pelo Bento').slice(0, 110),
         mensagem: `${profile?.nome?.split(' ')[0] || 'Operador'} confirmou a alteração assistida pelo Bento.`,
-        url: type === 'cadastrar_produto' || type === 'atualizar_produto' ? '/estoque' : '/registro-ia',
+        url: ['cadastrar_produto', 'cadastrar_produto_grade', 'cadastrar_lote_produtos', 'atualizar_produto'].includes(type)
+          ? '/estoque'
+          : '/registro-ia',
       })
     } catch (error) {
       setActionErrorMap((prev) => ({
@@ -599,38 +848,80 @@ export default function RegistroIA() {
               className="p-4 border-t border-black/[0.06] bg-white"
             >
               <div className="flex items-center gap-2 bg-[#F5F5F7] rounded-2xl p-1.5 pl-4 border border-black/[0.06] focus-within:border-[#E6B800] focus-within:bg-white transition-all">
-                <input
-                  type="text"
-                  value={entrada}
-                  onChange={(e) => setEntrada(e.target.value)}
-                  disabled={processando}
-                  placeholder={
-                    processando
-                      ? 'Bento trabalhando em segundo plano...'
-                      : 'Pede para o Bento: ex. adicione a marca Volte Essências ou cadastre um produto...'
-                  }
-                  className="flex-1 bg-transparent text-sm text-[#1D1D1F] placeholder-[#86868B] outline-none py-2 disabled:opacity-60"
-                />
-                {processando ? (
-                  <button
-                    type="button"
-                    onClick={() => void handleInterromper()}
-                    disabled={!tarefaAtiva || interrompendo}
-                    className="w-10 h-10 rounded-xl bg-[#1D1D1F] hover:bg-black text-[#FFD60A] flex items-center justify-center transition-colors disabled:opacity-60 shrink-0"
-                    aria-label="Interromper solicitação do Bento"
-                    title="Interromper solicitação"
-                  >
-                    <Square size={14} fill="currentColor" />
-                  </button>
+                {gravandoAudio ? (
+                  <>
+                    <div className="flex-1 flex items-center gap-2.5 py-2 text-sm font-semibold text-[#1D1D1F]">
+                      <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse shrink-0" />
+                      <span>
+                        Gravando áudio ({Math.floor(segundosAudio / 60)}:{String(segundosAudio % 60).padStart(2, '0')})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => pararGravacaoAudio(true)}
+                      className="w-10 h-10 rounded-xl bg-white border border-black/10 text-[#6E6E73] hover:text-rose-600 flex items-center justify-center transition-colors shrink-0"
+                      aria-label="Cancelar gravação de áudio"
+                      title="Cancelar áudio"
+                    >
+                      <X size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => pararGravacaoAudio(false)}
+                      className="w-10 h-10 rounded-xl bg-[#FFD60A] hover:bg-[#F5CA00] text-[#17140A] flex items-center justify-center transition-colors shrink-0"
+                      aria-label="Enviar áudio para o Bento"
+                      title="Enviar áudio"
+                    >
+                      <ArrowUp size={18} />
+                    </button>
+                  </>
                 ) : (
-                  <button
-                    type="submit"
-                    disabled={!entrada.trim()}
-                    className="w-10 h-10 rounded-xl bg-[#FFD60A] hover:bg-[#F5CA00] text-[#17140A] flex items-center justify-center transition-colors disabled:bg-gray-200 disabled:text-gray-400 disabled:cursor-not-allowed shrink-0"
-                    aria-label="Enviar mensagem para o Bento"
-                  >
-                    <ArrowUp size={18} />
-                  </button>
+                  <>
+                    <input
+                      type="text"
+                      value={entrada}
+                      onChange={(e) => setEntrada(e.target.value)}
+                      disabled={processando}
+                      placeholder={
+                        processando
+                          ? 'Bento trabalhando em segundo plano...'
+                          : 'Pede para o Bento: digite ou grave um áudio...'
+                      }
+                      className="flex-1 bg-transparent text-sm text-[#1D1D1F] placeholder-[#86868B] outline-none py-2 disabled:opacity-60"
+                    />
+                    {processando ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleInterromper()}
+                        disabled={!tarefaAtiva || interrompendo}
+                        className="w-10 h-10 rounded-xl bg-[#1D1D1F] hover:bg-black text-[#FFD60A] flex items-center justify-center transition-colors disabled:opacity-60 shrink-0"
+                        aria-label="Interromper solicitação do Bento"
+                        title="Interromper solicitação"
+                      >
+                        <Square size={14} fill="currentColor" />
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void iniciarGravacaoAudio()}
+                          className="w-10 h-10 rounded-xl bg-white border border-black/[0.08] hover:border-[#1D1D1F] text-[#1D1D1F] flex items-center justify-center transition-colors shrink-0"
+                          aria-label="Gravar áudio para o Bento"
+                          title="Falar com o Bento"
+                        >
+                          <Mic size={17} />
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={!entrada.trim()}
+                          className="w-10 h-10 rounded-xl bg-[#FFD60A] hover:bg-[#F5CA00] text-[#17140A] flex items-center justify-center transition-colors disabled:bg-gray-200 disabled:text-gray-400 disabled:cursor-not-allowed shrink-0"
+                          aria-label="Enviar mensagem para o Bento"
+                        >
+                          <ArrowUp size={18} />
+                        </button>
+                      </>
+                    )}
+                  </>
                 )}
               </div>
               <p className="text-[11px] text-[#86868B] mt-2 text-center">

@@ -5,6 +5,7 @@ export const TEMP_STORAGE_BUCKET = 'produtos'
 export const TEMP_STORAGE_PREFIX = 'bento-temp'
 export const MAX_RAW_IMAGE_BYTES = 25 * 1024 * 1024
 export const MAX_DOCUMENT_PDF_BYTES = 15 * 1024 * 1024
+export const MAX_AUDIO_BYTES = 10 * 1024 * 1024
 
 export const IMAGE_OPTIMIZATION_PROFILES = {
   produto: {
@@ -223,5 +224,49 @@ export async function uploadTempMediaToStorage({
     file_name: sanitizeFileName(finalFile.name, ext),
     size_bytes: Number(finalFile.size || 0),
     original_size_bytes: originalSize,
+  }
+}
+
+export async function uploadTempAudioToStorage({ blob, lojaId, userId }) {
+  if (!blob || !lojaId || !userId) {
+    throw new Error('Áudio ou sessão inválida para envio ao Storage.')
+  }
+  if (Number(blob.size || 0) <= 0) {
+    throw new Error('O áudio gravado está vazio. Tente falar novamente.')
+  }
+  if (Number(blob.size || 0) > MAX_AUDIO_BYTES) {
+    throw new Error('O áudio excede o limite de 10 MB. Grave uma mensagem mais curta.')
+  }
+
+  const rawMime = String(blob.type || 'audio/webm').split(';')[0].trim().toLowerCase()
+  const ext = rawMime.includes('mp4') || rawMime.includes('m4a')
+    ? 'm4a'
+    : rawMime.includes('ogg')
+      ? 'ogg'
+      : rawMime.includes('wav')
+        ? 'wav'
+        : rawMime.includes('mpeg') || rawMime.includes('mp3')
+          ? 'mp3'
+          : 'webm'
+  const contentType = rawMime.startsWith('audio/') ? rawMime : 'audio/webm'
+  const storagePath = `${TEMP_STORAGE_PREFIX}/${lojaId}/${userId}/audio-${crypto.randomUUID()}.${ext}`
+
+  const { error } = await supabase.storage
+    .from(TEMP_STORAGE_BUCKET)
+    .upload(storagePath, blob, {
+      upsert: false,
+      cacheControl: '3600',
+      contentType,
+    })
+
+  if (error) {
+    throw new Error(`Não foi possível enviar o áudio para o Storage: ${error.message}`)
+  }
+
+  return {
+    storage_bucket: TEMP_STORAGE_BUCKET,
+    storage_path: storagePath,
+    mime_type: contentType,
+    size_bytes: Number(blob.size || 0),
   }
 }

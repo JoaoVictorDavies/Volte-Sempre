@@ -238,7 +238,7 @@ export default function Financeiro() {
           .limit(200),
         supabase
           .from('produtos')
-          .select('id, nome, marca_id, preco_venda, preco_custo, estoque_lotes(quantidade_atual, preco_custo, status)')
+          .select('id, nome, marca_id, preco_venda, preco_custo, eh_produto_pai, estoque_lotes(quantidade_atual, preco_custo, status)')
           .eq('loja_id', profile.loja_id)
           .eq('ativo', true),
         supabase.from('setores').select('id, nome').eq('loja_id', profile.loja_id).order('nome'),
@@ -262,7 +262,7 @@ export default function Financeiro() {
       setNomeLoja(resLoja.data?.nome || 'Sua loja')
       setVendasPeriodo(resVendas.data || [])
       setSessoes(resSessoes.data || [])
-      setProdutos(resProdutos.data || [])
+      setProdutos((resProdutos.data || []).filter((p) => !p.eh_produto_pai))
       setSetores(resSetores.data || [])
       setMarcas(resMarcas.data || [])
       setClientes(resClientes.data || [])

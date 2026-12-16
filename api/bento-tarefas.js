@@ -7,6 +7,7 @@ import {
   runAgenteCatalogoInference,
   runFinanceiroInference,
   runMidiaAnalysisInference,
+  transcribeAudioWithBento,
 } from '../lib/bentoCore.js'
 
 const TIPOS_VALIDOS = new Set(['agente', 'catalogo', 'financeiro', 'foto', 'nota'])
@@ -314,9 +315,19 @@ export default async function handler(req, res) {
       let mensagemUsuario = null
 
       if (CONTEXTOS_CHAT.has(tipo)) {
-        const textoMensagem = cleanString(payload?.texto, 2000)
+        const isAudioInput = Boolean(storagePath && payload?.origem === 'audio')
+        if (isAudioInput && (storageBucket !== TEMP_BUCKET || !isValidTempStoragePath(storagePath, lojaId, userId))) {
+          return res.status(400).json({
+            error: 'Referência de Storage inválida para o áudio enviado.',
+          })
+        }
+
+        const textoMensagem = isAudioInput
+          ? (cleanString(payload?.texto, 2000) || '[Áudio enviado — transcrevendo...]')
+          : cleanString(payload?.texto, 2000)
+
         if (!textoMensagem) {
-          return res.status(400).json({ error: 'Digite uma mensagem para enviar ao Bento.' })
+          return res.status(400).json({ error: 'Digite uma mensagem ou grave um áudio para enviar ao Bento.' })
         }
 
         const { data: convData, error: errConv } = await dbWrite
@@ -364,6 +375,10 @@ export default async function handler(req, res) {
         mensagemUsuario = msgRow
       }
 
+      const payloadComMsg = mensagemUsuario
+        ? { ...payload, mensagem_usuario_id: mensagemUsuario.id }
+        : payload
+
       const { data: tarefaRow, error: errTarefa } = await dbWrite
         .from('bento_tarefas')
         .insert({
@@ -374,7 +389,7 @@ export default async function handler(req, res) {
           status: 'pendente',
           dispositivo_id: dispositivoId,
           onesignal_subscription_id: subscriptionId,
-          payload,
+          payload: payloadComMsg,
           storage_bucket: storageBucket,
           storage_path: storagePath,
           tentativas: 0,
@@ -463,14 +478,122 @@ export default async function handler(req, res) {
       }
 
       let mensagemAssistente = null
+      let mensagemUsuarioAtualizada = null
 
       try {
         if (CONTEXTOS_CHAT.has(claimed.tipo)) {
+          let payloadWorking = claimed.payload && typeof claimed.payload === 'object' ? claimed.payload : {}
+          let textoTranscrito = cleanString(payloadWorking.transcricao || '', 2000)
+
+          if (claimed.storage_path && !textoTranscrito) {
+            const audioBase64 = await downloadFileAsBase64({
+              supabaseAdmin,
+              supabaseUser: supabase,
+              bucket: claimed.storage_bucket || TEMP_BUCKET,
+              storagePath: claimed.storage_path,
+            })
+
+            const transcricaoRes = await transcribeAudioWithBento({
+              apiKey: geminiApiKey,
+              env,
+              base64Data: audioBase64,
+              mimeType: payloadWorking.mimeType || 'audio/webm',
+            })
+
+            await deleteStoragePaths({
+              supabaseAdmin,
+              supabaseUser: supabase,
+              bucket: claimed.storage_bucket || TEMP_BUCKET,
+              paths: [claimed.storage_path],
+            })
+
+            textoTranscrito = cleanString(transcricaoRes.text, 2000)
+            if (transcricaoRes.tokenCount > 0) {
+              try {
+                await supabase.rpc('verificar_e_registrar_uso_ia', {
+                  p_tokens: transcricaoRes.tokenCount,
+                  p_somente_verificar: false,
+                })
+              } catch {
+                // registro não bloqueante
+              }
+            }
+
+            const conteudoUsuarioFinal = textoTranscrito || 'Áudio inaudível ou vazio. Tente gravar novamente.'
+            if (payloadWorking.mensagem_usuario_id) {
+              const { data: msgUpd } = await dbWrite
+                .from('bento_mensagens')
+                .update({ conteudo: conteudoUsuarioFinal })
+                .eq('id', payloadWorking.mensagem_usuario_id)
+                .eq('loja_id', lojaId)
+                .select('*')
+                .maybeSingle()
+              if (msgUpd) mensagemUsuarioAtualizada = msgUpd
+            }
+
+            payloadWorking = {
+              ...payloadWorking,
+              texto: textoTranscrito,
+              transcricao: textoTranscrito,
+            }
+            await dbWrite
+              .from('bento_tarefas')
+              .update({
+                payload: payloadWorking,
+                storage_path: null,
+                atualizado_em: new Date().toISOString(),
+              })
+              .eq('id', claimed.id)
+
+            if (!textoTranscrito) {
+              const { data: doneSilent } = await dbWrite
+                .from('bento_tarefas')
+                .update({
+                  status: 'concluida',
+                  resultado: {
+                    reply: 'Não consegui ouvir nenhuma fala clara nesse áudio. Pode gravar novamente ou digitar sua mensagem?',
+                    proposed_action: null,
+                  },
+                  concluido_em: new Date().toISOString(),
+                  atualizado_em: new Date().toISOString(),
+                })
+                .eq('id', claimed.id)
+                .select('*')
+                .single()
+
+              if (claimed.conversa_id) {
+                const { data: assistantSilent } = await dbWrite
+                  .from('bento_mensagens')
+                  .insert({
+                    conversa_id: claimed.conversa_id,
+                    loja_id: lojaId,
+                    usuario_id: userId,
+                    tarefa_id: claimed.id,
+                    role: 'assistant',
+                    conteudo: 'Não consegui ouvir nenhuma fala clara nesse áudio. Pode gravar novamente ou digitar sua mensagem?',
+                    proposed_action: null,
+                    action_status: null,
+                    status: 'concluida',
+                  })
+                  .select('*')
+                  .single()
+                mensagemAssistente = assistantSilent
+              }
+
+              return res.status(200).json({
+                ok: true,
+                tarefa: doneSilent,
+                mensagem_usuario_atualizada: mensagemUsuarioAtualizada,
+                mensagem_assistente: mensagemAssistente,
+              })
+            }
+          }
+
           let mensagensHistorico = []
           if (claimed.conversa_id) {
             const { data: msgsDb } = await supabase
               .from('bento_mensagens')
-              .select('role, conteudo')
+              .select('id, role, conteudo')
               .eq('conversa_id', claimed.conversa_id)
               .eq('loja_id', lojaId)
               .in('role', ['user', 'assistant'])
@@ -479,11 +602,14 @@ export default async function handler(req, res) {
               .limit(16)
             mensagensHistorico = (msgsDb || []).map((m) => ({
               role: m.role,
-              text: m.conteudo,
+              text:
+                textoTranscrito && payloadWorking.mensagem_usuario_id && m.id === payloadWorking.mensagem_usuario_id
+                  ? textoTranscrito
+                  : m.conteudo,
             }))
           }
-          if (mensagensHistorico.length === 0 && claimed.payload?.texto) {
-            mensagensHistorico = [{ role: 'user', text: String(claimed.payload.texto) }]
+          if (mensagensHistorico.length === 0 && (textoTranscrito || payloadWorking.texto)) {
+            mensagensHistorico = [{ role: 'user', text: String(textoTranscrito || payloadWorking.texto) }]
           }
 
           const out = claimed.tipo === 'financeiro'
@@ -582,6 +708,7 @@ export default async function handler(req, res) {
           return res.status(200).json({
             ok: true,
             tarefa: doneRow,
+            mensagem_usuario_atualizada: mensagemUsuarioAtualizada,
             mensagem_assistente: mensagemAssistente,
           })
         }

@@ -1,10 +1,12 @@
 import { useState } from 'react'
-import { Check, CheckCircle2, Loader2, X, AlertCircle } from 'lucide-react'
+import { Check, CheckCircle2, Loader2, X, AlertCircle, Plus, Trash2 } from 'lucide-react'
 
 const TYPE_LABELS = {
   criar_setor: 'Novo Setor',
   criar_marca: 'Nova Marca',
   cadastrar_produto: 'Novo Produto + Lote',
+  cadastrar_produto_grade: 'Novo Produto com Grade',
+  cadastrar_lote_produtos: 'Cadastro em Lote',
   atualizar_produto: 'Atualização Pontual',
 }
 
@@ -297,6 +299,314 @@ export default function AgenteVolteActionCard({
                 </div>
               </>
             )}
+          </div>
+        )}
+
+        {action.type === 'cadastrar_produto_grade' && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">Nome do Produto Pai</label>
+                <input
+                  type="text"
+                  disabled={isLocked}
+                  value={draft.nome_pai || ''}
+                  onChange={(e) => updateField('nome_pai', e.target.value)}
+                  className="w-full h-10 rounded-xl border border-black/10 bg-white px-3 font-medium text-[#1D1D1F] outline-none focus:border-[#1D1D1F] disabled:bg-gray-50 disabled:text-gray-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">Setor ({setorSelecionadoNome})</label>
+                <select
+                  disabled={isLocked}
+                  value={draft.setor_mode}
+                  onChange={(e) => {
+                    const val = e.target.value
+                    setDraft((prev) => ({
+                      ...prev,
+                      setor_mode: val,
+                      marca_mode: val === '__novo__' ? '__novo__' : '',
+                    }))
+                  }}
+                  className="w-full h-10 rounded-xl border border-black/10 bg-white px-3 font-medium text-[#1D1D1F] outline-none focus:border-[#1D1D1F] disabled:bg-gray-50 disabled:text-gray-500"
+                >
+                  <option value="">Selecione...</option>
+                  {setores.map((s) => (
+                    <option key={s.id} value={s.id}>{s.nome}</option>
+                  ))}
+                  <option value="__novo__">+ Criar novo setor</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">Marca ({marcaSelecionadaNome})</label>
+                <select
+                  disabled={isLocked}
+                  value={draft.marca_mode}
+                  onChange={(e) => updateField('marca_mode', e.target.value)}
+                  className="w-full h-10 rounded-xl border border-black/10 bg-white px-3 font-medium text-[#1D1D1F] outline-none focus:border-[#1D1D1F] disabled:bg-gray-50 disabled:text-gray-500"
+                >
+                  <option value="">Selecione...</option>
+                  {marcasDoSetor.map((m) => (
+                    <option key={m.id} value={m.id}>{m.nome}</option>
+                  ))}
+                  <option value="__novo__">+ Criar nova marca</option>
+                </select>
+              </div>
+
+              {draft.setor_mode === '__novo__' && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">Nome do Novo Setor</label>
+                  <input
+                    type="text"
+                    disabled={isLocked}
+                    value={draft.novo_setor_nome || ''}
+                    onChange={(e) => updateField('novo_setor_nome', e.target.value)}
+                    className="w-full h-10 rounded-xl border border-black/10 bg-white px-3 font-medium text-[#1D1D1F] outline-none focus:border-[#1D1D1F] disabled:bg-gray-50 disabled:text-gray-500"
+                  />
+                </div>
+              )}
+
+              {draft.marca_mode === '__novo__' && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#6E6E73] mb-1">Nome da Nova Marca</label>
+                  <input
+                    type="text"
+                    disabled={isLocked}
+                    value={draft.nova_marca_nome || ''}
+                    onChange={(e) => updateField('nova_marca_nome', e.target.value)}
+                    className="w-full h-10 rounded-xl border border-black/10 bg-white px-3 font-medium text-[#1D1D1F] outline-none focus:border-[#1D1D1F] disabled:bg-gray-50 disabled:text-gray-500"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-black/[0.08] bg-white overflow-hidden">
+              <div className="px-3 py-2 bg-[#F5F5F7] border-b border-black/[0.06] flex items-center justify-between gap-2">
+                <span className="font-bold text-[#1D1D1F]">
+                  Variações da grade ({(draft.variacoes || []).length})
+                </span>
+                {!isLocked && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const listaAtual = Array.isArray(draft.variacoes) ? draft.variacoes : []
+                      const basePreco = draft.preco_venda ?? listaAtual[0]?.preco_venda ?? 0
+                      const baseCusto = draft.preco_custo ?? listaAtual[0]?.preco_custo ?? 0
+                      updateField('variacoes', [
+                        ...listaAtual,
+                        {
+                          variacao_label: `Var ${listaAtual.length + 1}`,
+                          atributos_grade: { Variação: `Var ${listaAtual.length + 1}` },
+                          quantidade_inicial: 0,
+                          preco_venda: basePreco,
+                          preco_custo: baseCusto,
+                          codigo_barras: '',
+                        },
+                      ])
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1D1D1F] text-white text-[11px] font-semibold hover:bg-black"
+                  >
+                    <Plus size={12} /> Adicionar variação
+                  </button>
+                )}
+              </div>
+
+              <div className="max-h-56 overflow-y-auto divide-y divide-black/[0.06]">
+                {(draft.variacoes || []).map((v, idx) => (
+                  <div key={idx} className="p-2 grid grid-cols-12 gap-1.5 items-center">
+                    <div className="col-span-4">
+                      <input
+                        type="text"
+                        disabled={isLocked}
+                        value={v.variacao_label || ''}
+                        onChange={(e) => {
+                          const val = e.target.value
+                          setDraft((prev) => ({
+                            ...prev,
+                            variacoes: (prev.variacoes || []).map((row, i) =>
+                              i === idx ? { ...row, variacao_label: val } : row,
+                            ),
+                          }))
+                        }}
+                        placeholder="Tamanho / Cor"
+                        className="w-full px-2 py-1.5 rounded-lg border border-black/10 bg-white font-semibold text-[#1D1D1F] disabled:bg-gray-50"
+                      />
+                    </div>
+                    <div className="col-span-2">
+                      <input
+                        type="number"
+                        min="0"
+                        disabled={isLocked}
+                        title="Estoque inicial"
+                        value={v.quantidade_inicial ?? 0}
+                        onChange={(e) => {
+                          const val = e.target.value
+                          setDraft((prev) => ({
+                            ...prev,
+                            variacoes: (prev.variacoes || []).map((row, i) =>
+                              i === idx ? { ...row, quantidade_inicial: val } : row,
+                            ),
+                          }))
+                        }}
+                        className="w-full px-1.5 py-1.5 rounded-lg border border-black/10 bg-white text-center font-semibold disabled:bg-gray-50"
+                      />
+                    </div>
+                    <div className="col-span-3">
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        disabled={isLocked}
+                        title="Preço de venda (R$)"
+                        value={v.preco_venda ?? ''}
+                        onChange={(e) => {
+                          const val = e.target.value
+                          setDraft((prev) => ({
+                            ...prev,
+                            variacoes: (prev.variacoes || []).map((row, i) =>
+                              i === idx ? { ...row, preco_venda: val } : row,
+                            ),
+                          }))
+                        }}
+                        className="w-full px-2 py-1.5 rounded-lg border border-black/10 bg-white text-right font-semibold disabled:bg-gray-50"
+                      />
+                    </div>
+                    <div className="col-span-2">
+                      <input
+                        type="text"
+                        disabled={isLocked}
+                        title="Código de barras (opcional)"
+                        placeholder="EAN"
+                        value={v.codigo_barras || ''}
+                        onChange={(e) => {
+                          const val = e.target.value
+                          setDraft((prev) => ({
+                            ...prev,
+                            variacoes: (prev.variacoes || []).map((row, i) =>
+                              i === idx ? { ...row, codigo_barras: val } : row,
+                            ),
+                          }))
+                        }}
+                        className="w-full px-1.5 py-1.5 rounded-lg border border-black/10 bg-white font-mono text-[10px] disabled:bg-gray-50"
+                      />
+                    </div>
+                    <div className="col-span-1 flex justify-end">
+                      {!isLocked && (draft.variacoes || []).length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              variacoes: (prev.variacoes || []).filter((_, i) => i !== idx),
+                            }))
+                          }
+                          className="p-1 text-[#86868B] hover:text-rose-600"
+                          title="Remover variação"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {action.type === 'cadastrar_lote_produtos' && (
+          <div className="rounded-xl border border-black/[0.08] bg-white overflow-hidden">
+            <div className="px-3 py-2 bg-[#F5F5F7] border-b border-black/[0.06] flex items-center justify-between">
+              <span className="font-bold text-[#1D1D1F]">
+                Itens no lote ({(draft.itens || []).length})
+              </span>
+              <span className="text-[11px] text-[#6E6E73]">Revise antes de confirmar</span>
+            </div>
+            <div className="max-h-64 overflow-y-auto divide-y divide-black/[0.06]">
+              {(draft.itens || []).map((item, idx) => (
+                <div key={idx} className="p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <input
+                      type="text"
+                      disabled={isLocked}
+                      value={item.nome || ''}
+                      onChange={(e) => {
+                        const val = e.target.value
+                        setDraft((prev) => ({
+                          ...prev,
+                          itens: (prev.itens || []).map((row, i) => (i === idx ? { ...row, nome: val } : row)),
+                        }))
+                      }}
+                      className="flex-1 h-8 px-2.5 rounded-lg border border-black/10 bg-white font-semibold text-[#1D1D1F] disabled:bg-gray-50"
+                    />
+                    {!isLocked && (draft.itens || []).length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            itens: (prev.itens || []).filter((_, i) => i !== idx),
+                          }))
+                        }
+                        className="p-1.5 text-[#86868B] hover:text-rose-600"
+                        title="Remover item"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-[#6E6E73] mb-0.5">Qtd</label>
+                      <input
+                        type="number"
+                        min="0"
+                        disabled={isLocked}
+                        value={item.quantidade_inicial ?? 0}
+                        onChange={(e) => {
+                          const val = e.target.value
+                          setDraft((prev) => ({
+                            ...prev,
+                            itens: (prev.itens || []).map((row, i) =>
+                              i === idx ? { ...row, quantidade_inicial: val } : row,
+                            ),
+                          }))
+                        }}
+                        className="w-full h-8 px-2 rounded-lg border border-black/10 bg-white font-semibold disabled:bg-gray-50"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-[#6E6E73] mb-0.5">Venda (R$)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        disabled={isLocked}
+                        value={item.preco_venda ?? ''}
+                        onChange={(e) => {
+                          const val = e.target.value
+                          setDraft((prev) => ({
+                            ...prev,
+                            itens: (prev.itens || []).map((row, i) =>
+                              i === idx ? { ...row, preco_venda: val } : row,
+                            ),
+                          }))
+                        }}
+                        className="w-full h-8 px-2 rounded-lg border border-black/10 bg-white font-semibold disabled:bg-gray-50"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-[#6E6E73] mb-0.5">Marca / Setor</label>
+                      <div className="h-8 px-2 rounded-lg bg-[#F5F5F7] text-[11px] text-[#6E6E73] flex items-center truncate">
+                        {item.marca_nome || item.nova_marca_nome || '—'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>

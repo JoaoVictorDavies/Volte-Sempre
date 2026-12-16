@@ -8,27 +8,43 @@ function formatBRL(v) {
 export default function LojaProdutoModal({
   produto,
   qtdNoCarrinho = 0,
+  qtdMap = null,
   onFechar,
   onAdicionar,
 }) {
+  const isGrade = Boolean(produto?.eh_grade && Array.isArray(produto?.variacoes) && produto.variacoes.length > 0)
+  const [variacaoSelecionadaId, setVariacaoSelecionadaId] = useState(
+    () => (isGrade ? (produto.variacoes[0]?.id || null) : null),
+  )
+
+  const itemAtivo = useMemo(() => {
+    if (!produto) return null
+    if (!isGrade) return produto
+    return produto.variacoes.find((v) => v.id === variacaoSelecionadaId) || produto.variacoes[0]
+  }, [isGrade, produto, variacaoSelecionadaId])
+
   const galeria = useMemo(() => {
     if (!produto) return []
+    if (Array.isArray(itemAtivo?.galeria) && itemAtivo.galeria.length > 0) return itemAtivo.galeria
     if (Array.isArray(produto.galeria) && produto.galeria.length > 0) return produto.galeria
     if (produto.imagem_url) return [{ id: 'main', tipo: 'imagem', url: produto.imagem_url }]
     return []
-  }, [produto])
+  }, [itemAtivo, produto])
 
   const [midiaIdx, setMidiaIdx] = useState(0)
   const [quantidade, setQuantidade] = useState(1)
 
-  if (!produto) return null
+  if (!produto || !itemAtivo) return null
 
-  const maxAdicionavel = Math.max(0, Number(produto.estoque || 0) - Number(qtdNoCarrinho || 0))
+  const qtdAtivaNoCarrinho = isGrade
+    ? Number(qtdMap?.get(itemAtivo.id) || 0)
+    : Number(qtdNoCarrinho || 0)
+  const maxAdicionavel = Math.max(0, Number(itemAtivo.estoque || 0) - qtdAtivaNoCarrinho)
   const qtdValida = Math.min(Math.max(1, quantidade), Math.max(1, maxAdicionavel))
   const midiaAtual = galeria[midiaIdx] || galeria[0] || null
-  const precoFinal = produto.preco_vip && produto.preco_vip < produto.preco_venda
-    ? produto.preco_vip
-    : produto.preco_venda
+  const precoFinal = itemAtivo.preco_vip && itemAtivo.preco_vip < itemAtivo.preco_venda
+    ? itemAtivo.preco_vip
+    : itemAtivo.preco_venda
 
   return (
     <div
@@ -119,15 +135,45 @@ export default function LojaProdutoModal({
               <span className="text-2xl font-bold text-[#1D1D1F]">
                 {formatBRL(precoFinal)}
               </span>
-              {produto.preco_vip && produto.preco_vip < produto.preco_venda && (
+              {itemAtivo.preco_vip && itemAtivo.preco_vip < itemAtivo.preco_venda && (
                 <span className="text-sm text-[#86868B] line-through">
-                  {formatBRL(produto.preco_venda)}
+                  {formatBRL(itemAtivo.preco_venda)}
                 </span>
               )}
             </div>
 
+            {isGrade && (
+              <div className="space-y-2">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">
+                  Escolha a variação
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {produto.variacoes.map((v) => {
+                    const ativa = v.id === itemAtivo.id
+                    return (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => {
+                          setVariacaoSelecionadaId(v.id)
+                          setQuantidade(1)
+                        }}
+                        className={`px-3 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                          ativa
+                            ? 'bg-[#1D1D1F] text-[#FFD60A] border-[#1D1D1F] shadow-2xs'
+                            : 'bg-[#F5F5F7] text-[#1D1D1F] border-black/[0.08] hover:border-black/25'
+                        }`}
+                      >
+                        {v.variacao_label || v.nome}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+
             <div className="inline-flex items-center gap-1.5 rounded-full bg-[#F5F5F7] px-3 py-1 text-xs font-semibold text-[#1D1D1F]">
-              <span>Estoque disponível agora: {produto.estoque} unidade(s)</span>
+              <span>Estoque disponível agora: {itemAtivo.estoque} unidade(s)</span>
             </div>
 
             {produto.descricao_site && (
@@ -168,7 +214,7 @@ export default function LojaProdutoModal({
                 <button
                   type="button"
                   onClick={() => {
-                    onAdicionar(produto, qtdValida)
+                    onAdicionar(itemAtivo, qtdValida)
                     onFechar()
                   }}
                   className="flex-1 inline-flex items-center justify-center gap-2 rounded-2xl bg-[#1D1D1F] hover:bg-black py-3.5 px-5 text-xs sm:text-sm font-bold text-[#FFD60A] transition-colors cursor-pointer"

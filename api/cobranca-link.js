@@ -923,7 +923,7 @@ export default async function handler(req, res) {
       const productIds = Array.from(groupedQty.keys())
       const { data: produtosDb, error: errProds } = await supabaseAdmin
         .from('produtos')
-        .select('id, nome, preco_venda, ativo')
+        .select('id, nome, preco_venda, ativo, eh_produto_pai')
         .eq('loja_id', lojaId)
         .in('id', productIds)
       if (errProds) throw errProds
@@ -936,6 +936,9 @@ export default async function handler(req, res) {
         const prod = prodMap.get(prodId)
         if (!prod || !prod.ativo) {
           return res.status(400).json({ error: 'Um dos produtos do carrinho não está mais disponível.' })
+        }
+        if (prod.eh_produto_pai) {
+          return res.status(400).json({ error: 'Selecione uma variação específica do produto com grade antes de gerar o link.' })
         }
         const unitPrice = roundMoney(prod.preco_venda)
         const lineSubtotal = roundMoney(unitPrice * quantidade)

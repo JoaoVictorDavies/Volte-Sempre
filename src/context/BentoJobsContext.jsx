@@ -8,7 +8,7 @@ import {
   emitInAppBentoToast,
   getCurrentOneSignalSubscriptionId,
 } from '../services/onesignal'
-import { TEMP_STORAGE_BUCKET, uploadTempMediaToStorage } from '../utils/mediaUpload'
+import { TEMP_STORAGE_BUCKET, uploadTempAudioToStorage, uploadTempMediaToStorage } from '../utils/mediaUpload'
 
 const ATIVO_STATUSES = new Set(['pendente', 'processando', 'aguardando_retentativa'])
 const TEMP_BUCKET = TEMP_STORAGE_BUCKET
@@ -275,6 +275,9 @@ export function BentoJobsProvider({ children }) {
 
       if (data?.tarefa) {
         upsertTarefaLocal(data.tarefa)
+        if (data.mensagem_usuario_atualizada && ['agente', 'catalogo', 'financeiro'].includes(data.tarefa.tipo)) {
+          appendMensagemContexto(data.tarefa.tipo, mapDbMessageToUi(data.mensagem_usuario_atualizada))
+        }
         if (data.mensagem_assistente && ['agente', 'catalogo', 'financeiro'].includes(data.tarefa.tipo)) {
           appendMensagemContexto(data.tarefa.tipo, mapDbMessageToUi(data.mensagem_assistente))
         }
@@ -326,6 +329,46 @@ export function BentoJobsProvider({ children }) {
     }
     return res
   }, [appendMensagemContexto, executarTarefa, localDeviceId, upsertTarefaLocal])
+
+  const enviarAudioBento = useCallback(async ({ contexto = 'agente', blob, payloadExtra = {} }) => {
+    if (!blob || !userId || !lojaId) {
+      throw new Error('Áudio ou sessão inválida para enviar ao Bento.')
+    }
+
+    const uploaded = await uploadTempAudioToStorage({ blob, lojaId, userId })
+
+    try {
+      const res = await callBentoTarefasApi({
+        action: 'criar',
+        tipo: contexto,
+        dispositivo_id: localDeviceId,
+        onesignal_subscription_id: getCurrentOneSignalSubscriptionId(),
+        storage_bucket: uploaded.storage_bucket,
+        storage_path: uploaded.storage_path,
+        payload: {
+          ...payloadExtra,
+          origem: 'audio',
+          mimeType: uploaded.mime_type,
+        },
+      })
+
+      if (res?.mensagem_usuario) {
+        appendMensagemContexto(contexto, mapDbMessageToUi(res.mensagem_usuario))
+      }
+      if (res?.tarefa) {
+        upsertTarefaLocal(res.tarefa)
+        void executarTarefa(res.tarefa.id)
+      }
+      return res
+    } catch (error) {
+      try {
+        await supabase.storage.from(uploaded.storage_bucket).remove([uploaded.storage_path])
+      } catch {
+        // limpeza não bloqueante
+      }
+      throw error
+    }
+  }, [appendMensagemContexto, executarTarefa, localDeviceId, lojaId, upsertTarefaLocal, userId])
 
   const iniciarAnaliseFoto = useCallback(async ({ file, codigoBarras = '', alreadyOptimized = false }) => {
     if (!file || !userId || !lojaId) {
@@ -653,6 +696,7 @@ export function BentoJobsProvider({ children }) {
       sincronizarEstado,
       carregarConversa,
       enviarMensagemBento,
+      enviarAudioBento,
       iniciarAnaliseFoto,
       iniciarImportacaoLote,
       cancelarTarefa,
@@ -669,6 +713,7 @@ export function BentoJobsProvider({ children }) {
       carregarConversa,
       carregandoContexto,
       conversasCarregadas,
+      enviarAudioBento,
       enviarMensagemBento,
       erroContexto,
       getTarefaAtivaPorTipo,

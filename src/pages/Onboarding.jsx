@@ -271,12 +271,25 @@ export default function Onboarding() {
       let setoresCriados = nicheSelecionado.setores.length
       let marcasCriadas = nicheSelecionado.marcas.length
 
-      const { data: rpcData, error: rpcError } = await supabase.rpc('criar_loja_sob_medida', {
+      let rpcRes = await supabase.rpc('criar_loja_sob_medida', {
         p_nome: nomeLimpo,
         p_nicho: nichoLabel,
         p_setores: nicheSelecionado.setores,
         p_marcas: nicheSelecionado.marcas,
+        p_usa_grade: Boolean(nicheSelecionado.usaGrade),
       })
+
+      if (rpcRes.error && (rpcRes.error.code === 'PGRST202' || rpcRes.error.code === '42883')) {
+        rpcRes = await supabase.rpc('criar_loja_sob_medida', {
+          p_nome: nomeLimpo,
+          p_nicho: nichoLabel,
+          p_setores: nicheSelecionado.setores,
+          p_marcas: nicheSelecionado.marcas,
+        })
+      }
+
+      const rpcData = rpcRes.data
+      const rpcError = rpcRes.error
 
       let lojaIdCriada = rpcData?.loja_id || null
 

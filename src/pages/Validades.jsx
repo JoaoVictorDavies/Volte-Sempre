@@ -273,6 +273,7 @@ export default function Validades() {
 
       const lista = []
       ;(resProdutos.data || []).forEach((produto) => {
+        if (produto.eh_produto_pai) return
         const marca = produto.marca_id ? marcaPorId.get(produto.marca_id) : null
         const setor = marca?.setor_id ? setorPorId.get(marca.setor_id) : null
         const setorNome = setor?.nome || 'Sem Setor'

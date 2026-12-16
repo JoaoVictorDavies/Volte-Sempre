@@ -196,7 +196,7 @@ export default async function handler(req, res) {
         db.from('site_lojas').select('*').eq('loja_id', lojaId).maybeSingle(),
         db
           .from('produtos')
-          .select('id, nome, codigo_barras, preco_venda, estoque, imagem_url, marca_id, ativo')
+          .select('id, nome, codigo_barras, preco_venda, estoque, imagem_url, marca_id, ativo, eh_produto_pai, produto_pai_id, variacao_label')
           .eq('loja_id', lojaId)
           .eq('ativo', true)
           .order('nome', { ascending: true }),
@@ -232,7 +232,7 @@ export default async function handler(req, res) {
       if (resAreas.error) throw resAreas.error
       if (resPedidos.error) throw resPedidos.error
 
-      const produtosLista = resProdutos.data || []
+      const produtosLista = (resProdutos.data || []).filter((p) => !p.eh_produto_pai)
       const validProductsCount = produtosLista.filter(isValidProductForSiteCreation).length
       const checkoutReadiness = evaluateSiteCheckoutReadiness({
         site: resSite.data || null,

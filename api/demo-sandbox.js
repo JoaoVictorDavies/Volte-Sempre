@@ -139,7 +139,12 @@ async function syncExistingDemoStoresImages({ supabaseAdmin, imageUrlBySlug }) {
 function isMissingColumnError(error) {
   if (!error) return false
   const msg = String(error.message || '').toLowerCase()
-  return error.code === '42703' || error.code === 'PGRST204' || msg.includes('is_demo') || msg.includes('demo_segmento')
+  return error.code === '42703'
+    || error.code === 'PGRST204'
+    || msg.includes('is_demo')
+    || msg.includes('demo_segmento')
+    || msg.includes('usa_grade_variacoes')
+    || msg.includes('eh_produto_pai')
 }
 
 function isoDateDaysFromNow(days) {
@@ -224,49 +229,144 @@ async function seedSegmentData({ supabaseAdmin, lojaId, userId, repName, segment
 
   const marcaIdByNome = new Map((insertedMarcas || []).map((m) => [m.nome, m.id]))
 
-  // 3. Produtos
-  const produtosPayload = segment.produtos.map((p) => {
+  // 3. Produtos (suporte a Produto Simples e Produto Pai + Grade de Variações)
+  const orderedSellableProducts = new Array(segment.produtos.length).fill(null)
+  const lotesPayload = []
+
+  const simplesDefs = []
+  const gradeDefs = []
+  segment.produtos.forEach((p, idx) => {
+    if (Array.isArray(p.variacoes) && p.variacoes.length > 0) {
+      gradeDefs.push({ def: p, idx })
+    } else {
+      simplesDefs.push({ def: p, idx })
+    }
+  })
+
+  if (simplesDefs.length > 0) {
+    const simplesPayload = simplesDefs.map(({ def: p }) => {
+      const marcaDef = segment.marcas[p.marcaIndex] || segment.marcas[0]
+      const resolvedImageUrl = p.imagemSlug
+        ? (imageUrlBySlug?.get(p.imagemSlug) || `/demo-products/${p.imagemSlug}`)
+        : null
+      return {
+        loja_id: lojaId,
+        nome: p.nome,
+        tipo: 'solo',
+        codigo_barras: p.codigo_barras,
+        marca_id: marcaIdByNome.get(marcaDef?.nome) || insertedMarcas[0]?.id || null,
+        preco_custo: p.preco_custo,
+        preco_venda: p.preco_venda,
+        estoque: p.quantidade,
+        imagem_url: resolvedImageUrl,
+        ativo: true,
+      }
+    })
+    const { data: insertedSimples, error: errSimples } = await supabaseAdmin
+      .from('produtos')
+      .insert(simplesPayload)
+      .select('id, nome, preco_custo, preco_venda')
+    if (errSimples) throw errSimples
+
+    const simpleByName = new Map((insertedSimples || []).map((row) => [row.nome, row]))
+    for (const { def: p, idx } of simplesDefs) {
+      const prodRow = simpleByName.get(p.nome)
+      if (!prodRow) continue
+      orderedSellableProducts[idx] = prodRow
+      lotesPayload.push({
+        loja_id: lojaId,
+        produto_id: prodRow.id,
+        quantidade_inicial: p.quantidade,
+        quantidade_atual: p.quantidade,
+        preco_custo: p.preco_custo,
+        status: p.quantidade > 0 ? 'ativo' : 'esgotado',
+        data_validade: isoDateDaysFromNow(p.diasValidade),
+      })
+    }
+  }
+
+  let totalVariacoesCriadas = 0
+  for (const { def: p, idx } of gradeDefs) {
     const marcaDef = segment.marcas[p.marcaIndex] || segment.marcas[0]
+    const marcaId = marcaIdByNome.get(marcaDef?.nome) || insertedMarcas[0]?.id || null
     const resolvedImageUrl = p.imagemSlug
       ? (imageUrlBySlug?.get(p.imagemSlug) || `/demo-products/${p.imagemSlug}`)
       : null
-    return {
+    const eixoNome = p.eixoGrade || 'Tamanho'
+    const totalQtd = p.variacoes.reduce((acc, v) => acc + Number(v.quantidade || 0), 0)
+
+    const { data: paiRow, error: errPai } = await supabaseAdmin
+      .from('produtos')
+      .insert({
+        loja_id: lojaId,
+        nome: p.nome,
+        tipo: 'grade',
+        eh_produto_pai: true,
+        produto_pai_id: null,
+        atributos_grade: {
+          eixos: [eixoNome],
+          valores: { [eixoNome]: p.variacoes.map((v) => v.variacao_label) },
+        },
+        codigo_barras: null,
+        marca_id: marcaId,
+        preco_custo: p.preco_custo,
+        preco_venda: p.preco_venda,
+        estoque: totalQtd,
+        imagem_url: resolvedImageUrl,
+        ativo: true,
+      })
+      .select('id, nome, preco_custo, preco_venda')
+      .single()
+    if (errPai) throw errPai
+
+    const variacoesPayload = p.variacoes.map((v) => ({
       loja_id: lojaId,
-      nome: p.nome,
-      tipo: 'solo',
-      codigo_barras: p.codigo_barras,
-      marca_id: marcaIdByNome.get(marcaDef?.nome) || insertedMarcas[0]?.id || null,
-      preco_custo: p.preco_custo,
-      preco_venda: p.preco_venda,
-      estoque: p.quantidade,
+      produto_pai_id: paiRow.id,
+      eh_produto_pai: false,
+      nome: `${p.nome} - ${v.variacao_label}`,
+      tipo: 'variacao',
+      variacao_label: v.variacao_label,
+      atributos_grade: { [eixoNome]: v.variacao_label },
+      codigo_barras: v.codigo_barras || null,
+      marca_id: marcaId,
+      preco_custo: Number(v.preco_custo ?? p.preco_custo),
+      preco_venda: Number(v.preco_venda ?? p.preco_venda),
+      estoque: Number(v.quantidade || 0),
       imagem_url: resolvedImageUrl,
       ativo: true,
-    }
-  })
-  const { data: insertedProdutos, error: errProdutos } = await supabaseAdmin
-    .from('produtos')
-    .insert(produtosPayload)
-    .select('id, nome, preco_custo, preco_venda')
-  if (errProdutos) throw errProdutos
+    }))
 
-  const produtoByNome = new Map((insertedProdutos || []).map((p) => [p.nome, p]))
-  const orderedProdutos = segment.produtos.map((p) => produtoByNome.get(p.nome)).filter(Boolean)
+    const { data: insertedVars, error: errVars } = await supabaseAdmin
+      .from('produtos')
+      .insert(variacoesPayload)
+      .select('id, nome, variacao_label, preco_custo, preco_venda, estoque')
+    if (errVars) throw errVars
 
-  // 4. Lotes de estoque (com validades)
-  const lotesPayload = segment.produtos.map((p) => {
-    const prod = produtoByNome.get(p.nome)
-    return {
-      loja_id: lojaId,
-      produto_id: prod.id,
-      quantidade_inicial: p.quantidade,
-      quantidade_atual: p.quantidade,
-      preco_custo: p.preco_custo,
-      status: p.quantidade > 0 ? 'ativo' : 'esgotado',
-      data_validade: isoDateDaysFromNow(p.diasValidade),
+    totalVariacoesCriadas += (insertedVars || []).length
+    const varByLabel = new Map((insertedVars || []).map((vr) => [vr.variacao_label, vr]))
+    for (const v of p.variacoes) {
+      const varRow = varByLabel.get(v.variacao_label)
+      if (!varRow) continue
+      lotesPayload.push({
+        loja_id: lojaId,
+        produto_id: varRow.id,
+        quantidade_inicial: Number(v.quantidade || 0),
+        quantidade_atual: Number(v.quantidade || 0),
+        preco_custo: Number(v.preco_custo ?? p.preco_custo),
+        status: Number(v.quantidade || 0) > 0 ? 'ativo' : 'esgotado',
+        data_validade: isoDateDaysFromNow(p.diasValidade),
+      })
     }
-  })
-  const { error: errLotes } = await supabaseAdmin.from('estoque_lotes').insert(lotesPayload)
-  if (errLotes) throw errLotes
+
+    const preferredSellable = (insertedVars || []).find((vr) => Number(vr.estoque || 0) > 0) || insertedVars?.[0] || null
+    orderedSellableProducts[idx] = preferredSellable
+  }
+
+  // 4. Lotes de estoque (com validades) apenas para SKUs concretos
+  if (lotesPayload.length > 0) {
+    const { error: errLotes } = await supabaseAdmin.from('estoque_lotes').insert(lotesPayload)
+    if (errLotes) throw errLotes
+  }
 
   // 5. Sessão histórica fechada (para extratos e histórico financeiro) + sessão aberta para o PDV ao vivo
   const { data: sessaoFechada, error: errSessaoFechada } = await supabaseAdmin
@@ -305,7 +405,7 @@ async function seedSegmentData({ supabaseAdmin, lojaId, userId, repName, segment
   for (const vDef of segment.vendasHistorico) {
     const itemsResolved = vDef.itens
       .map((item) => {
-        const prod = orderedProdutos[item.prodIdx]
+        const prod = orderedSellableProducts[item.prodIdx]
         if (!prod) return null
         return {
           produto_id: prod.id,
@@ -405,7 +505,7 @@ async function seedSegmentData({ supabaseAdmin, lojaId, userId, repName, segment
     counts: {
       setores: insertedSetores?.length || 0,
       marcas: insertedMarcas?.length || 0,
-      produtos: insertedProdutos?.length || 0,
+      produtos: segment.produtos.length + totalVariacoesCriadas,
       vendas: vendasCriadas,
     },
   }
@@ -475,6 +575,7 @@ export default async function handler(req, res) {
           ativa: true,
           is_demo: true,
           demo_segmento: segment.id,
+          usa_grade_variacoes: Boolean(segment.usaGrade),
         })
         .select('id')
         .single()
@@ -515,6 +616,7 @@ export default async function handler(req, res) {
           ativa: true,
           is_demo: true,
           demo_segmento: segment.id,
+          usa_grade_variacoes: Boolean(segment.usaGrade),
           atualizado_em: new Date().toISOString(),
         })
         .eq('id', lojaId)

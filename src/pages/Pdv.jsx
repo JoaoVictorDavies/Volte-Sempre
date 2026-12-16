@@ -44,6 +44,7 @@ import {
   buildWhatsappChargeUrl,
   calculateLinkPricing,
 } from '../../lib/cobrancaLinkEngine'
+import { compareVariantLabels } from '../../lib/gradeUtils'
 import { useAuth } from '../context/useAuth'
 
 const normalizarBusca = (str) => {
@@ -107,6 +108,7 @@ export default function Pdv() {
   const [sessaoAtiva, setSessaoAtiva] = useState(null)
   const [sessaoValidada, setSessaoValidada] = useState(false)
   const [cameraAtiva, setCameraAtiva] = useState(false)
+  const [produtoGradeModal, setProdutoGradeModal] = useState(null)
 
   // Estados do Extrato (Comprovante)
   const [vendasDaSessao, setVendasDaSessao] = useState([])
@@ -184,13 +186,35 @@ export default function Pdv() {
   const total = roundCurrency(Math.max(0, subtotal - descontoAplicado))
   const percentualEquivalente = subtotal > 0 ? roundCurrency((descontoAplicado / subtotal) * 100) : 0
 
+  const estoqueVendavel = useMemo(
+    () => estoqueCompleto.filter((produto) => !produto.eh_produto_pai),
+    [estoqueCompleto],
+  )
+
   const resultadosBusca = useMemo(() => {
     if (busca.trim() === '') return []
     const termo = normalizarBusca(busca)
-    return estoqueCompleto.filter((produto) => (
-      normalizarBusca(produto.nome).includes(termo)
-      || (produto.codigo_barras && normalizarBusca(produto.codigo_barras).includes(termo))
-    ))
+    const parentMatches = estoqueCompleto.filter(
+      (produto) => produto.eh_produto_pai && (
+        normalizarBusca(produto.nome).includes(termo)
+        || (produto.sku && normalizarBusca(produto.sku).includes(termo))
+        || (produto.codigo_barras && normalizarBusca(produto.codigo_barras).includes(termo))
+      ),
+    )
+    const matchedParentIds = new Set(parentMatches.map((produto) => produto.id))
+
+    return estoqueCompleto.filter((produto) => {
+      if (produto.eh_produto_pai) return matchedParentIds.has(produto.id)
+      if (produto.produto_pai_id && matchedParentIds.has(produto.produto_pai_id)) {
+        return Boolean(produto.codigo_barras && normalizarBusca(produto.codigo_barras).includes(termo))
+      }
+      return (
+        normalizarBusca(produto.nome).includes(termo)
+        || (produto.codigo_barras && normalizarBusca(produto.codigo_barras).includes(termo))
+        || (produto.sku && normalizarBusca(produto.sku).includes(termo))
+        || (produto.variacao_label && normalizarBusca(produto.variacao_label).includes(termo))
+      )
+    })
   }, [busca, estoqueCompleto])
 
   const ultimoProdutoVisivel = ultimoProduto && carrinho.some((item) => item.id === ultimoProduto.id)
@@ -262,13 +286,49 @@ export default function Pdv() {
         .eq('ativo', true)
       if (error) throw error
 
-      const estoqueProcessado = (data || []).map((p) => {
+      const baseProcessada = (data || []).map((p) => {
         const lotesValidos = (p.estoque_lotes || []).filter(
           (l) => l.quantidade_atual > 0 && l.status !== 'inativo',
         )
         const estoqueTotal = lotesValidos.reduce((acc, l) => acc + l.quantidade_atual, 0)
         return { ...p, estoqueTotal }
       })
+
+      const variacoesPorPai = new Map()
+      const nomesPais = new Map()
+      for (const item of baseProcessada) {
+        if (item.eh_produto_pai) {
+          nomesPais.set(item.id, item.nome)
+        } else if (item.produto_pai_id) {
+          const lista = variacoesPorPai.get(item.produto_pai_id) || []
+          lista.push(item)
+          variacoesPorPai.set(item.produto_pai_id, lista)
+        }
+      }
+
+      const estoqueProcessado = baseProcessada.map((item) => {
+        if (item.eh_produto_pai) {
+          const variacoes = [...(variacoesPorPai.get(item.id) || [])].sort((a, b) =>
+            compareVariantLabels(a.variacao_label || a.nome, b.variacao_label || b.nome),
+          )
+          const estoqueConsolidado = variacoes.reduce((acc, v) => acc + Number(v.estoqueTotal || 0), 0)
+          const precos = variacoes.map((v) => Number(v.preco_venda || 0)).filter((v) => v > 0)
+          const precoMin = precos.length > 0 ? Math.min(...precos) : Number(item.preco_venda || 0)
+          const precoMax = precos.length > 0 ? Math.max(...precos) : Number(item.preco_venda || 0)
+          return {
+            ...item,
+            variacoes,
+            estoqueTotal: estoqueConsolidado,
+            precoMin,
+            precoMax,
+          }
+        }
+        return {
+          ...item,
+          produtoPaiNome: item.produto_pai_id ? nomesPais.get(item.produto_pai_id) || '' : '',
+        }
+      })
+
       setEstoqueCompleto(estoqueProcessado)
     } catch (error) {
       console.error('Erro ao carregar estoque:', error)
@@ -616,6 +676,17 @@ export default function Pdv() {
   }, [])
 
   const processarBipProduto = useCallback((produto, forcarRemocao = false) => {
+    if (!produto) return
+    if (produto.eh_produto_pai) {
+      if (Array.isArray(produto.variacoes) && produto.variacoes.length > 0) {
+        setProdutoGradeModal(produto)
+      } else {
+        setAvisoEstoque(`"${produto.nome}" é um produto com grade, mas ainda não possui variações cadastradas.`)
+      }
+      setBusca('')
+      return
+    }
+
     setUltimoProduto(produto)
     const estaEmModoRemocao = forcarRemocao || modoRemocao
 
@@ -710,7 +781,7 @@ export default function Pdv() {
         const codigoFormatado = bufferLeitor.current.trim()
         if (codigoFormatado.length > 2) {
           e.preventDefault()
-          const produtoEncontrado = estoqueCompleto.find(
+          const produtoEncontrado = estoqueVendavel.find(
             (p) => p.codigo_barras && p.codigo_barras === codigoFormatado,
           )
           if (produtoEncontrado) {
@@ -727,7 +798,7 @@ export default function Pdv() {
 
     window.addEventListener('keydown', handleGlobalKeyDown)
     return () => window.removeEventListener('keydown', handleGlobalKeyDown)
-  }, [estoqueCompleto, lidarComProdutoNaoEncontrado, modoRemocao, modalAberto, modalExtratoAberto, processarBipProduto])
+  }, [estoqueVendavel, lidarComProdutoNaoEncontrado, modoRemocao, modalAberto, modalExtratoAberto, processarBipProduto])
 
   const handleInputKeyDown = (e) => {
     if (e.key === 'Enter') {
@@ -736,13 +807,16 @@ export default function Pdv() {
       if (!termo) return
 
       const termoNorm = normalizarBusca(termo)
-      const exatoCodigo = estoqueCompleto.find(
+      const exatoCodigo = estoqueVendavel.find(
         (p) => p.codigo_barras && normalizarBusca(p.codigo_barras) === termoNorm,
       )
       if (exatoCodigo) return processarBipProduto(exatoCodigo)
 
-      const exatoNome = estoqueCompleto.find((p) => normalizarBusca(p.nome) === termoNorm)
-      if (exatoNome) return processarBipProduto(exatoNome)
+      const exatoNomeVendavel = estoqueVendavel.find((p) => normalizarBusca(p.nome) === termoNorm)
+      if (exatoNomeVendavel) return processarBipProduto(exatoNomeVendavel)
+
+      const exatoNomeGeral = estoqueCompleto.find((p) => normalizarBusca(p.nome) === termoNorm)
+      if (exatoNomeGeral) return processarBipProduto(exatoNomeGeral)
 
       if (resultadosBusca.length === 1) return processarBipProduto(resultadosBusca[0])
 
@@ -1271,21 +1345,39 @@ export default function Pdv() {
                       logoClassName="w-6 h-6"
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="font-semibold text-sm text-[#1D1D1F] truncate">{p.nome}</div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-sm text-[#1D1D1F] truncate">{p.nome}</span>
+                        {p.eh_produto_pai && (
+                          <span className="inline-flex items-center rounded-md bg-[#1D1D1F] text-white px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider shrink-0">
+                            Grade · {p.variacoes?.length || 0}
+                          </span>
+                        )}
+                        {!p.eh_produto_pai && p.variacao_label && (
+                          <span className="inline-flex items-center rounded-md bg-black/[0.06] text-[#1D1D1F] px-1.5 py-0.5 text-[10px] font-semibold shrink-0">
+                            {p.variacao_label}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-xs flex flex-wrap items-center gap-2 mt-0.5">
                         {p.estoqueTotal > 0 ? (
-                          <span className="text-[#6E6E73]">Estoque: {p.estoqueTotal} un.</span>
+                          <span className="text-[#6E6E73]">
+                            {p.eh_produto_pai ? `Estoque total: ${p.estoqueTotal} un.` : `Estoque: ${p.estoqueTotal} un.`}
+                          </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
                             Sem estoque (0 un.)
                           </span>
                         )}
-                        <span className="text-[#86868B] font-mono">Cód: {p.codigo_barras || '—'}</span>
+                        {!p.eh_produto_pai && (
+                          <span className="text-[#86868B] font-mono">Cód: {p.codigo_barras || '—'}</span>
+                        )}
                       </div>
                     </div>
                   </div>
-                  <div className="font-bold text-sm text-[#1D1D1F] tabular-nums shrink-0">
-                    {formatBRL(p.preco_venda)}
+                  <div className="font-bold text-sm text-[#1D1D1F] tabular-nums shrink-0 text-right">
+                    {p.eh_produto_pai && p.precoMin !== undefined && p.precoMax !== undefined && p.precoMin !== p.precoMax
+                      ? `${formatBRL(p.precoMin)} – ${formatBRL(p.precoMax)}`
+                      : formatBRL(p.eh_produto_pai && p.precoMin > 0 ? p.precoMin : p.preco_venda)}
                   </div>
                 </button>
               ))}
@@ -1333,6 +1425,11 @@ export default function Pdv() {
                       <h3 className="font-semibold text-sm sm:text-base text-[#1D1D1F] truncate">
                         {item.nome}
                       </h3>
+                      {item.variacao_label && (
+                        <span className="inline-flex items-center rounded-md bg-[#F5F5F7] border border-black/[0.08] px-2 py-0.5 text-[11px] font-semibold text-[#1D1D1F]">
+                          {item.variacao_label}
+                        </span>
+                      )}
                       {semEstoqueSuficiente && (
                         <span
                           className="inline-flex items-center gap-1 rounded-md bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-800"
@@ -1484,10 +1581,90 @@ export default function Pdv() {
 
       {cameraAtiva && (
         <LeitorInterativo
-          catalogo={estoqueCompleto}
+          catalogo={estoqueVendavel}
           aoConfirmar={(produto) => adicionarAoCarrinho(produto)}
           aoFechar={() => setCameraAtiva(false)}
         />
+      )}
+
+      {produtoGradeModal && (
+        <div
+          className="fixed inset-0 bg-black/55 z-[95] flex items-center justify-center p-4 backdrop-blur-xs"
+          onClick={() => setProdutoGradeModal(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-black/[0.1] shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[85vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <header className="px-5 py-4 border-b border-black/[0.08] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <ProductThumbnail
+                  src={produtoGradeModal.imagem_url}
+                  alt={produtoGradeModal.nome}
+                  className="w-11 h-11 rounded-xl shrink-0"
+                  logoClassName="w-6 h-6"
+                />
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#6E6E73]">
+                    Selecione a variação
+                  </p>
+                  <h3 className="text-base font-bold text-[#1D1D1F] truncate">
+                    {produtoGradeModal.nome}
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProdutoGradeModal(null)}
+                aria-label="Fechar seleção de grade"
+                className="p-1.5 text-[#6E6E73] hover:text-[#1D1D1F] hover:bg-[#F5F5F7] rounded-lg transition-colors"
+              >
+                <X size={19} />
+              </button>
+            </header>
+
+            <div className="p-4 sm:p-5 overflow-y-auto space-y-2">
+              {(produtoGradeModal.variacoes || []).map((variacao) => {
+                const saldoVar = Number(variacao.estoqueTotal || 0)
+                return (
+                  <button
+                    key={variacao.id}
+                    type="button"
+                    onClick={() => {
+                      processarBipProduto(variacao)
+                      setProdutoGradeModal(null)
+                    }}
+                    className="w-full text-left px-4 py-3 rounded-xl border border-black/[0.08] bg-[#FAFAFA] hover:bg-[#F5F5F7] hover:border-black/20 flex items-center justify-between gap-3 transition-colors"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-sm text-[#1D1D1F]">
+                          {variacao.variacao_label || variacao.nome}
+                        </span>
+                        {saldoVar > 0 ? (
+                          <span className="inline-flex items-center rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                            {saldoVar} un.
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center rounded-md bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                            Sem estoque (liberado)
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-[#6E6E73] font-mono mt-0.5 truncate">
+                        Cód: {variacao.codigo_barras || '—'}
+                        {variacao.sku ? ` · SKU ${variacao.sku}` : ''}
+                      </p>
+                    </div>
+                    <span className="font-extrabold text-sm text-[#1D1D1F] tabular-nums shrink-0">
+                      {formatBRL(variacao.preco_venda)}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* MODAL DE PAGAMENTO E DIVISÃO DE CONTAS */}

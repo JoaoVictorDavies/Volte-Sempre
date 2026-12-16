@@ -4,6 +4,7 @@ export const ONBOARDING_NICHES = [
     nome: 'Perfumaria e Cosméticos',
     descricao: 'Fragrâncias, hidratantes, capilar, maquiagem e presentes',
     iconKey: 'sparkles',
+    usaGrade: false,
     setores: [
       'Perfumaria Masculina',
       'Perfumaria Feminina',
@@ -34,6 +35,7 @@ export const ONBOARDING_NICHES = [
     nome: 'Farmácia e Drogaria',
     descricao: 'Medicamentos, higiene pessoal, dermocosméticos e infantil',
     iconKey: 'heart_pulse',
+    usaGrade: false,
     setores: [
       'Medicamentos de Referência',
       'Genéricos e Similares',
@@ -64,6 +66,7 @@ export const ONBOARDING_NICHES = [
     nome: 'Mercadinho e Minimercado',
     descricao: 'Mercearia, bebidas, frios, limpeza e hortifruti',
     iconKey: 'shopping_basket',
+    usaGrade: false,
     setores: [
       'Mercearia Seca',
       'Bebidas Geladas',
@@ -94,6 +97,8 @@ export const ONBOARDING_NICHES = [
     nome: 'Pet Shop',
     descricao: 'Rações, petiscos, farmácia veterinária, higiene e acessórios',
     iconKey: 'paw_print',
+    usaGrade: true,
+    gradePresets: ['peso_pet', 'roupas', 'cores'],
     setores: [
       'Rações para Cães',
       'Rações para Gatos',
@@ -124,6 +129,7 @@ export const ONBOARDING_NICHES = [
     nome: 'Loja de Variedades e Presentes',
     descricao: 'Utilidades domésticas, decoração, eletrônicos e presentes',
     iconKey: 'gift',
+    usaGrade: false,
     setores: [
       'Utilidades Domésticas',
       'Organização e Caixas',
@@ -154,6 +160,7 @@ export const ONBOARDING_NICHES = [
     nome: 'Papelaria e Escritório',
     descricao: 'Material escolar, escrita, informática e artesanato',
     iconKey: 'pencil_ruler',
+    usaGrade: false,
     setores: [
       'Cadernos e Blocos',
       'Escrita e Marcadores',
@@ -184,6 +191,8 @@ export const ONBOARDING_NICHES = [
     nome: 'Vestuário, Calçados e Acessórios',
     descricao: 'Moda feminina, masculina, infantil, calçados e bolsas',
     iconKey: 'shirt',
+    usaGrade: true,
+    gradePresets: ['roupas', 'calcados', 'calcas', 'cores'],
     setores: [
       'Moda Feminina',
       'Moda Masculina',
@@ -214,6 +223,7 @@ export const ONBOARDING_NICHES = [
     nome: 'Suplementos e Produtos Naturais',
     descricao: 'Proteínas, creatina, vitaminas, chás e snacks saudáveis',
     iconKey: 'dumbbell',
+    usaGrade: false,
     setores: [
       'Proteínas e Whey',
       'Creatina e Aminoácidos',
@@ -244,6 +254,8 @@ export const ONBOARDING_NICHES = [
     nome: 'Utilidades, Ferragens e Construção Leve',
     descricao: 'Ferramentas, elétrica, hidráulica, tintas e jardinagem',
     iconKey: 'wrench',
+    usaGrade: true,
+    gradePresets: ['voltagem', 'cores'],
     setores: [
       'Ferramentas Manuais',
       'Ferramentas Elétricas',
@@ -274,6 +286,7 @@ export const ONBOARDING_NICHES = [
     nome: 'Outro Nicho',
     descricao: 'Estrutura base versátil para adaptar do seu jeito',
     iconKey: 'store',
+    usaGrade: false,
     setores: [
       'Mais Vendidos',
       'Lançamentos',

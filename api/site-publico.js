@@ -9,6 +9,7 @@ import {
   isPromoActiveNow,
   matchDeliveryArea,
 } from '../lib/sitePromocoesEngine.js'
+import { compareVariantLabels } from '../lib/gradeUtils.js'
 
 const PAID_STATUSES = new Set(['CONFIRMED', 'RECEIVED', 'RECEIVED_IN_CASH'])
 const CANCELED_STATUSES = new Set(['OVERDUE', 'REFUNDED', 'DELETED'])
@@ -191,10 +192,10 @@ async function loadPublicStoreCatalogData(supabaseAdmin, lojaId) {
     // Blindagem: nunca projeta preco_custo ou dados financeiros privados
     supabaseAdmin
       .from('produtos')
-      .select('id, nome, preco_venda, estoque, imagem_url, marca_id')
+      .select('id, nome, preco_venda, estoque, imagem_url, marca_id, eh_produto_pai, produto_pai_id, variacao_label, atributos_grade')
       .eq('loja_id', lojaId)
       .eq('ativo', true)
-      .gt('estoque', 0)
+      .or('estoque.gt.0,eh_produto_pai.eq.true')
       .order('nome', { ascending: true }),
     supabaseAdmin
       .from('site_produtos_config')
@@ -374,13 +375,24 @@ export default async function handler(req, res) {
       areasEntrega: catalog.areasEntrega,
     })
 
+    const parentMetaMap = new Map()
+    for (const prod of catalog.produtosRaw) {
+      if (prod.eh_produto_pai) {
+        parentMetaMap.set(prod.id, prod)
+      }
+    }
+
     const produtosVisiveis = catalog.produtosRaw
       .reduce((acc, prod) => {
+        if (prod.eh_produto_pai) return acc
         const cfg = configMap.get(prod.id)
         if (cfg && cfg.publicado_site === false) return acc
 
         const eligibility = getSiteProductEligibility({ ...prod, ativo: true }, margemSeguranca)
         if (!eligibility.eligible) return acc
+
+        const parentCfg = prod.produto_pai_id ? configMap.get(prod.produto_pai_id) : null
+        if (parentCfg && parentCfg.publicado_site === false) return acc
 
         const prodComSaldoSite = {
           ...prod,
@@ -390,24 +402,30 @@ export default async function handler(req, res) {
         const setor = marca?.setor_id ? setorMap.get(marca.setor_id) : null
         const precoInfo = getBestVipUnitPriceForProduct(prodComSaldoSite, promocoesVigentes, now)
         const extraMidias = midiasPorProduto.get(prod.id) || []
+        const parentMidias = prod.produto_pai_id ? (midiasPorProduto.get(prod.produto_pai_id) || []) : []
+        const parentProd = prod.produto_pai_id ? parentMetaMap.get(prod.produto_pai_id) : null
         const galeria = []
-        if (prod.imagem_url) {
-          galeria.push({ id: `main-${prod.id}`, tipo: 'imagem', url: prod.imagem_url })
+        const mainImg = prod.imagem_url || parentProd?.imagem_url || null
+        if (mainImg) {
+          galeria.push({ id: `main-${prod.id}`, tipo: 'imagem', url: mainImg })
         }
-        for (const item of extraMidias) {
-          if (item.url && item.url !== prod.imagem_url) galeria.push(item)
+        for (const item of [...extraMidias, ...parentMidias]) {
+          if (item.url && !galeria.some((g) => g.url === item.url)) galeria.push(item)
         }
 
         acc.push({
           id: prod.id,
           nome: prod.nome,
+          produto_pai_id: prod.produto_pai_id || null,
+          variacao_label: prod.variacao_label || null,
+          atributos_grade: prod.atributos_grade || null,
           preco_venda: Number(prod.preco_venda || 0),
           preco_vip: precoInfo.precoFinal < precoInfo.precoOriginal ? precoInfo.precoFinal : null,
-          selo_vip: precoInfo.promoBadge || (cfg?.destaque_vip ? 'VIP' : null),
-          destaque_vip: Boolean(cfg?.destaque_vip || precoInfo.promoBadge),
-          descricao_site: cfg?.descricao_site || null,
+          selo_vip: precoInfo.promoBadge || (cfg?.destaque_vip ? 'VIP' : null) || (parentCfg?.destaque_vip ? 'VIP' : null),
+          destaque_vip: Boolean(cfg?.destaque_vip || parentCfg?.destaque_vip || precoInfo.promoBadge),
+          descricao_site: cfg?.descricao_site || parentCfg?.descricao_site || null,
           estoque: eligibility.estoqueDisponivelSite,
-          imagem_url: prod.imagem_url || null,
+          imagem_url: mainImg,
           galeria,
           marca_id: marca?.id || null,
           marca_nome: marca?.nome || null,
@@ -423,6 +441,75 @@ export default async function handler(req, res) {
     // 2. OBTER VITRINE EXCLUSIVA DA LOJA
     // ========================================================================
     if (action === 'obter_vitrine') {
+      const variacoesPorPai = new Map()
+      const produtosVitrine = []
+
+      for (const item of produtosVisiveis) {
+        if (item.produto_pai_id && parentMetaMap.has(item.produto_pai_id)) {
+          const lista = variacoesPorPai.get(item.produto_pai_id) || []
+          lista.push(item)
+          variacoesPorPai.set(item.produto_pai_id, lista)
+        }
+      }
+
+      const paisAgrupados = new Set()
+      for (const prodPai of parentMetaMap.values()) {
+        const variacoes = [...(variacoesPorPai.get(prodPai.id) || [])].sort((a, b) =>
+          compareVariantLabels(a.variacao_label || a.nome, b.variacao_label || b.nome),
+        )
+        if (variacoes.length === 0) continue
+        paisAgrupados.add(prodPai.id)
+
+        const cfgPai = configMap.get(prodPai.id)
+        const extraMidiasPai = midiasPorProduto.get(prodPai.id) || []
+        const galeriaPai = []
+        const mainImgPai = prodPai.imagem_url || variacoes[0]?.imagem_url || null
+        if (mainImgPai) {
+          galeriaPai.push({ id: `main-${prodPai.id}`, tipo: 'imagem', url: mainImgPai })
+        }
+        for (const item of extraMidiasPai) {
+          if (item.url && !galeriaPai.some((g) => g.url === item.url)) galeriaPai.push(item)
+        }
+
+        const marca = prodPai.marca_id ? marcaMap.get(prodPai.marca_id) : null
+        const setor = marca?.setor_id ? setorMap.get(marca.setor_id) : null
+        const precosVenda = variacoes.map((v) => Number(v.preco_venda || 0))
+        const precosVip = variacoes.map((v) => v.preco_vip).filter((v) => v !== null && v > 0)
+        const promoDestaque = variacoes.find((v) => v.selo_vip)?.selo_vip || null
+
+        produtosVitrine.push({
+          id: prodPai.id,
+          nome: prodPai.nome,
+          eh_grade: true,
+          variacoes,
+          preco_venda: Math.min(...precosVenda),
+          preco_max: Math.max(...precosVenda),
+          preco_vip: precosVip.length > 0 ? Math.min(...precosVip) : null,
+          selo_vip: promoDestaque || (cfgPai?.destaque_vip ? 'VIP' : null),
+          destaque_vip: Boolean(cfgPai?.destaque_vip || promoDestaque),
+          descricao_site: cfgPai?.descricao_site || variacoes[0]?.descricao_site || null,
+          estoque: variacoes.reduce((acc, v) => acc + Number(v.estoque || 0), 0),
+          imagem_url: mainImgPai,
+          galeria: galeriaPai.length > 0 ? galeriaPai : (variacoes[0]?.galeria || []),
+          marca_id: marca?.id || variacoes[0]?.marca_id || null,
+          marca_nome: marca?.nome || variacoes[0]?.marca_nome || null,
+          setor_id: setor?.id || variacoes[0]?.setor_id || null,
+          setor_nome: setor?.nome || variacoes[0]?.setor_nome || 'Outros',
+        })
+      }
+
+      for (const item of produtosVisiveis) {
+        if (!item.produto_pai_id || !paisAgrupados.has(item.produto_pai_id)) {
+          produtosVitrine.push({
+            ...item,
+            eh_grade: false,
+            variacoes: [],
+          })
+        }
+      }
+
+      produtosVitrine.sort((a, b) => String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR'))
+
       return res.status(200).json({
         ok: true,
         site: {
@@ -448,7 +535,7 @@ export default async function handler(req, res) {
           motivo_bloqueio_compras: readiness.motivoBloqueioPublico,
         },
         setores: catalog.setores,
-        produtos: produtosVisiveis,
+        produtos: produtosVitrine,
         promocoes: promocoesVigentes.map(sanitizePublicPromo),
         areas_entrega: catalog.areasEntrega,
       })

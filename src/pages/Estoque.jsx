@@ -1,15 +1,17 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../services/supabase'
-import { ChevronDown, ChevronUp, Calendar, DollarSign, Package, Edit2, Check, X, Trash2, Camera, AlertCircle, Image as ImageIcon, Copy } from 'lucide-react'
+import { ChevronDown, ChevronUp, Calendar, DollarSign, Package, Edit2, Check, X, Trash2, Camera, AlertCircle, Image as ImageIcon, Copy, Plus, Layers } from 'lucide-react'
 import LeitorCamera from '../components/LeitorCamera'
 import UploadFotoProduto from '../components/UploadFotoProduto' // ← Nosso novo componente!
 import ProductThumbnail from '../components/ProductThumbnail'
 import { useAuth } from '../context/useAuth'
+import { callIdempotentRpc } from '../services/idempotentRpc'
 import { dispararAlertaDiarioUnico, dispararNotificacao } from '../services/notificacoes'
+import { buildVariantFullName, compareVariantLabels, formatVariantLabel } from '../../lib/gradeUtils'
 
-// Mini-componente para gerenciar a "gaveta" de lotes e a exibição de cada produto
-function ProdutoItem({ produto, onAtualizar, produtoDestacadoId }) {
+// Mini-componente para gerenciar a "gaveta" de lotes/variações e a exibição de cada produto
+function ProdutoItem({ produto, onAtualizar, produtoDestacadoId, variacaoDestacadaId }) {
   const { profile } = useAuth()
   const [expandido, setExpandido] = useState(false)
 
@@ -21,16 +23,27 @@ function ProdutoItem({ produto, onAtualizar, produtoDestacadoId }) {
   const [isEditing, setIsEditing] = useState(false)
   const [editNome, setEditNome] = useState(produto.nome)
   const [isSaving, setIsSaving] = useState(false)
-  
+
   // Estado para feedback visual de cópia do código de barras
   const [codigoCopiado, setCodigoCopiado] = useState(false)
+  const [codigoVarCopiadoId, setCodigoVarCopiadoId] = useState(null)
 
-  // ==========================================
-  // NOVOS ESTADOS: Edição Rápida de Lotes
-  // ==========================================
+  // Edição Rápida de Lotes (produto simples)
   const [loteEmEdicao, setLoteEmEdicao] = useState(null)
   const [novaQuantidadeLote, setNovaQuantidadeLote] = useState('')
   const [salvandoLote, setSalvandoLote] = useState(false)
+
+  // Edição Rápida de Variações & Nova Variação (produto grade)
+  const [variacaoEmEdicao, setVariacaoEmEdicao] = useState(null)
+  const [novaQuantidadeVariacao, setNovaQuantidadeVariacao] = useState('')
+  const [salvandoVariacao, setSalvandoVariacao] = useState(false)
+  const [novaVarAberta, setNovaVarAberta] = useState(false)
+  const [novaVarTamanho, setNovaVarTamanho] = useState('')
+  const [novaVarCor, setNovaVarCor] = useState('')
+  const [novaVarPreco, setNovaVarPreco] = useState(String(produto.precoMin || produto.preco_venda || ''))
+  const [novaVarQtd, setNovaVarQtd] = useState('1')
+  const [novaVarCodigo, setNovaVarCodigo] = useState('')
+  const [salvandoNovaVar, setSalvandoNovaVar] = useState(false)
 
   // Verifica se o ID deste produto é o que foi encontrado pela câmera
   const isDestacado = produtoDestacadoId && produtoDestacadoId === produto.id
@@ -86,7 +99,9 @@ function ProdutoItem({ produto, onAtualizar, produtoDestacadoId }) {
 
     // Regra de Negócio de Exclusão
     const confirma = window.confirm(
-      'Arquivar este produto? O histórico de vendas será preservado e o item deixará de aparecer no PDV.',
+      produto.eh_produto_pai
+        ? 'Arquivar este produto e todas as suas variações da grade? O histórico de vendas será preservado.'
+        : 'Arquivar este produto? O histórico de vendas será preservado e o item deixará de aparecer no PDV.',
     )
     if (!confirma) return
 
@@ -96,8 +111,15 @@ function ProdutoItem({ produto, onAtualizar, produtoDestacadoId }) {
         .update({ ativo: false })
         .eq('id', produto.id)
         .eq('loja_id', profile.loja_id)
-      
+
       if (error) throw error
+
+      if (produto.eh_produto_pai) {
+        await supabase.from('produtos')
+          .update({ ativo: false })
+          .eq('produto_pai_id', produto.id)
+          .eq('loja_id', profile.loja_id)
+      }
 
       onAtualizar()
     } catch (error) {
@@ -179,6 +201,148 @@ function ProdutoItem({ produto, onAtualizar, produtoDestacadoId }) {
     }
   }
 
+  const copiarCodigoVariacao = (e, variacao) => {
+    e.stopPropagation()
+    if (!variacao.codigo_barras) return
+    navigator.clipboard.writeText(variacao.codigo_barras)
+    setCodigoVarCopiadoId(variacao.id)
+    setTimeout(() => setCodigoVarCopiadoId(null), 2000)
+  }
+
+  const salvarEdicaoVariacao = async (variacao) => {
+    const qtdParsed = parseInt(novaQuantidadeVariacao, 10)
+    if (Number.isNaN(qtdParsed) || qtdParsed < 0) {
+      alert('Por favor, insira uma quantidade válida (0 ou maior).')
+      return
+    }
+
+    setSalvandoVariacao(true)
+    try {
+      const lotesAtivos = variacao.lotesValidos || []
+      if (qtdParsed === 0) {
+        if (lotesAtivos.length > 0) {
+          const { error } = await supabase
+            .from('estoque_lotes')
+            .update({ quantidade_atual: 0, status: 'esgotado' })
+            .eq('produto_id', variacao.id)
+            .eq('loja_id', profile.loja_id)
+            .gt('quantidade_atual', 0)
+          if (error) throw error
+        }
+      } else if (lotesAtivos.length > 0) {
+        const lotePrincipal = lotesAtivos[0]
+        const outros = lotesAtivos.slice(1).reduce((acc, l) => acc + Number(l.quantidade_atual || 0), 0)
+        const targetPrincipal = Math.max(0, qtdParsed - outros)
+        const { error } = await supabase
+          .from('estoque_lotes')
+          .update({
+            quantidade_atual: targetPrincipal,
+            quantidade_inicial: Math.max(Number(lotePrincipal.quantidade_inicial || 0), targetPrincipal),
+            status: targetPrincipal > 0 ? 'ativo' : 'esgotado',
+          })
+          .eq('id', lotePrincipal.id)
+          .eq('loja_id', profile.loja_id)
+        if (error) throw error
+
+        if (outros > qtdParsed) {
+          await supabase
+            .from('estoque_lotes')
+            .update({ quantidade_atual: 0, status: 'esgotado' })
+            .eq('produto_id', variacao.id)
+            .eq('loja_id', profile.loja_id)
+            .neq('id', lotePrincipal.id)
+        }
+      } else {
+        await callIdempotentRpc({
+          userId: profile.id,
+          operation: 'entrada_estoque',
+          functionName: 'registrar_entrada_estoque',
+          payload: {
+            product_id: variacao.id,
+            quantity: qtdParsed,
+            unit_cost: Number(variacao.preco_custo || 0),
+            unit_price: Number(variacao.preco_venda || 0),
+          },
+        })
+      }
+
+      if (qtdParsed === 0 && Number(variacao.estoqueReal || 0) > 0) {
+        void dispararNotificacao({
+          modulo: 'estoque',
+          broadcastAll: true,
+          categoria: 'estoque_esgotado',
+          tone: 'alerta',
+          subtitulo: 'Variação esgotada na loja',
+          titulo: `Estoque zerado: ${variacao.nome}`,
+          mensagem: `A variação ${variacao.variacao_label || variacao.nome} ficou sem saldo no estoque.`,
+          url: '/estoque',
+        })
+      }
+
+      setVariacaoEmEdicao(null)
+      onAtualizar()
+    } catch (err) {
+      alert('Erro ao atualizar estoque da variação: ' + err.message)
+    } finally {
+      setSalvandoVariacao(false)
+    }
+  }
+
+  const handleSalvarNovaVariacao = async (e) => {
+    e.preventDefault()
+    const tamanho = novaVarTamanho.trim()
+    const cor = novaVarCor.trim()
+    const attrs = {}
+    if (tamanho) attrs.Tamanho = tamanho
+    if (cor) attrs.Cor = cor
+    const label = formatVariantLabel(attrs)
+    if (!label) {
+      alert('Informe o tamanho ou a cor da nova variação.')
+      return
+    }
+    const precoNum = parseFloat(String(novaVarPreco || produto.precoMin || produto.preco_venda || '0').replace(',', '.'))
+    const qtdNum = parseInt(novaVarQtd || '0', 10)
+    if (Number.isNaN(precoNum) || precoNum < 0 || Number.isNaN(qtdNum) || qtdNum < 0) {
+      alert('Informe preço e quantidade válidos.')
+      return
+    }
+
+    setSalvandoNovaVar(true)
+    try {
+      await callIdempotentRpc({
+        userId: profile.id,
+        operation: 'cadastrar_produto_grade',
+        functionName: 'cadastrar_produto_grade',
+        payload: {
+          produto_pai_id: produto.id,
+          name: produto.nome,
+          variacoes: [
+            {
+              variacao_label: label,
+              nome: buildVariantFullName(produto.nome, label),
+              atributos_grade: attrs,
+              quantity: qtdNum,
+              unit_price: Number(precoNum.toFixed(2)),
+              unit_cost: Number(produto.preco_custo || 0),
+              codigo_barras: novaVarCodigo.trim() || null,
+            },
+          ],
+        },
+      })
+
+      setNovaVarTamanho('')
+      setNovaVarCor('')
+      setNovaVarCodigo('')
+      setNovaVarQtd('1')
+      setNovaVarAberta(false)
+      onAtualizar()
+    } catch (err) {
+      alert('Erro ao adicionar variação: ' + err.message)
+    } finally {
+      setSalvandoNovaVar(false)
+    }
+  }
+
   return (
     <div 
       id={`produto-${produto.id}`}
@@ -248,40 +412,66 @@ function ProdutoItem({ produto, onAtualizar, produtoDestacadoId }) {
                   </button>
                 </div>
 
-                {/* Badge de Esgotado */}
+                {/* Badge de Grade / Esgotado / Estoque Baixo */}
+                {produto.eh_produto_pai && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-[#1D1D1F] text-white px-2 py-0.5 rounded-md uppercase tracking-wider">
+                    <Layers size={11} />
+                    Grade · {produto.variacoes?.length || 0}
+                  </span>
+                )}
                 {produto.estoqueReal === 0 && (
                   <span className="text-[10px] font-bold text-red-600 bg-red-100 px-2 py-0.5 rounded-md uppercase tracking-wider ml-1">
                     Esgotado
                   </span>
                 )}
+                {produto.eh_produto_pai && produto.estoqueReal > 0 && produto.zeradasVariacoes?.length > 0 && (
+                  <span className="text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md">
+                    Sem estoque: {produto.zeradasVariacoes.slice(0, 3).map((v) => v.variacao_label || v.nome).join(', ')}
+                    {produto.zeradasVariacoes.length > 3 ? ` +${produto.zeradasVariacoes.length - 3}` : ''}
+                  </span>
+                )}
+                {produto.eh_produto_pai && produto.baixasVariacoes?.length > 0 && (
+                  <span className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
+                    Baixo: {produto.baixasVariacoes.slice(0, 3).map((v) => v.variacao_label || v.nome).join(', ')}
+                    {produto.baixasVariacoes.length > 3 ? ` +${produto.baixasVariacoes.length - 3}` : ''}
+                  </span>
+                )}
               </div>
             )}
 
-            <div className="flex items-center gap-2 mt-1">
-              {/* CÓDIGO DE BARRAS CLICÁVEL PARA COPIAR */}
-              <button 
-                onClick={copiarCodigoBarras}
-                disabled={!produto.codigo_barras}
-                title={produto.codigo_barras ? "Clique para copiar" : "Produto sem código"}
-                className={`flex items-center gap-1.5 text-xs font-mono px-2 py-1 rounded-md transition-all active:scale-95 ${
-                  produto.codigo_barras 
-                    ? 'bg-gray-100 text-gray-600 hover:bg-gray-200 hover:text-gray-800 cursor-pointer border border-gray-200' 
-                    : 'bg-gray-50 text-gray-400 cursor-default'
-                }`}
-              >
-                <span>Cód: {produto.codigo_barras || 'Sem código'}</span>
-                {produto.codigo_barras && (
-                  codigoCopiado ? (
-                    <Check size={12} className="text-green-600" />
-                  ) : (
-                    <Copy size={12} className="text-gray-400" />
-                  )
-                )}
-              </button>
+            <div className="flex items-center gap-2 mt-1 flex-wrap">
+              {!produto.eh_produto_pai ? (
+                <>
+                  {/* CÓDIGO DE BARRAS CLICÁVEL PARA COPIAR */}
+                  <button 
+                    onClick={copiarCodigoBarras}
+                    disabled={!produto.codigo_barras}
+                    title={produto.codigo_barras ? "Clique para copiar" : "Produto sem código"}
+                    className={`flex items-center gap-1.5 text-xs font-mono px-2 py-1 rounded-md transition-all active:scale-95 ${
+                      produto.codigo_barras 
+                        ? 'bg-gray-100 text-gray-600 hover:bg-gray-200 hover:text-gray-800 cursor-pointer border border-gray-200' 
+                        : 'bg-gray-50 text-gray-400 cursor-default'
+                    }`}
+                  >
+                    <span>Cód: {produto.codigo_barras || 'Sem código'}</span>
+                    {produto.codigo_barras && (
+                      codigoCopiado ? (
+                        <Check size={12} className="text-green-600" />
+                      ) : (
+                        <Copy size={12} className="text-gray-400" />
+                      )
+                    )}
+                  </button>
 
-              <span className="text-xs text-gray-400">
-                {produto.lotesValidos.length} {produto.lotesValidos.length === 1 ? 'lote ativo' : 'lotes ativos'}
-              </span>
+                  <span className="text-xs text-gray-400">
+                    {produto.lotesValidos.length} {produto.lotesValidos.length === 1 ? 'lote ativo' : 'lotes ativos'}
+                  </span>
+                </>
+              ) : (
+                <span className="text-xs text-gray-500">
+                  Saldo consolidado em {produto.variacoes?.length || 0} variações
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -289,7 +479,11 @@ function ProdutoItem({ produto, onAtualizar, produtoDestacadoId }) {
         <div className="flex items-center gap-6 ml-4">
           <div className="text-right hidden sm:block">
             <p className="text-xs text-gray-400 uppercase tracking-wider font-bold">Preço de Venda</p>
-            <p className="font-bold text-green-600">R$ {Number(produto.preco_venda).toFixed(2)}</p>
+            <p className="font-bold text-green-600">
+              {produto.eh_produto_pai && produto.precoMin !== produto.precoMax
+                ? `R$ ${Number(produto.precoMin).toFixed(2)} – R$ ${Number(produto.precoMax).toFixed(2)}`
+                : `R$ ${Number(produto.eh_produto_pai && produto.precoMin > 0 ? produto.precoMin : produto.preco_venda).toFixed(2)}`}
+            </p>
           </div>
           <div className={`text-white px-4 py-2 rounded-xl font-bold text-lg min-w-[50px] text-center shadow-sm ${produto.estoqueReal === 0 ? 'bg-red-500' : 'bg-blue-600'}`}>
             {produto.estoqueReal}
@@ -313,15 +507,218 @@ function ProdutoItem({ produto, onAtualizar, produtoDestacadoId }) {
             />
           </div>
 
-          {/* COLUNA DIREITA: LOTES */}
+          {/* COLUNA DIREITA: VARIAÇÕES DA GRADE OU LOTES */}
           <div className="flex-1 flex flex-col">
-            <h4 className="text-xs font-bold text-gray-400 uppercase tracking-widest mb-3 flex items-center gap-2">
-              <Package size={14} /> Detalhamento de Lotes (Fila)
-            </h4>
+            {produto.eh_produto_pai ? (
+              <>
+                <div className="flex items-center justify-between gap-3 mb-3">
+                  <h4 className="text-xs font-bold text-gray-400 uppercase tracking-widest flex items-center gap-2">
+                    <Layers size={14} /> Grade de Variações ({produto.variacoes?.length || 0})
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => setNovaVarAberta((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg bg-[#1D1D1F] text-white hover:bg-black transition-colors"
+                  >
+                    <Plus size={13} />
+                    <span>{novaVarAberta ? 'Fechar' : 'Nova variação'}</span>
+                  </button>
+                </div>
 
-            {produto.lotesValidos.length === 0 ? (
-              <p className="text-sm text-gray-500 italic">Nenhum lote com saldo disponível no momento.</p>
+                {novaVarAberta && (
+                  <form
+                    onSubmit={handleSalvarNovaVariacao}
+                    className="mb-3 bg-white p-3.5 rounded-xl border border-black/10 shadow-xs grid grid-cols-2 sm:grid-cols-5 gap-2 items-end"
+                  >
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-gray-500 mb-1">Tamanho / Var.</label>
+                      <input
+                        type="text"
+                        placeholder="Ex: GG, 42"
+                        value={novaVarTamanho}
+                        onChange={(e) => setNovaVarTamanho(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-gray-200 text-xs font-semibold text-gray-800"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-gray-500 mb-1">Cor (opc.)</label>
+                      <input
+                        type="text"
+                        placeholder="Ex: Preta"
+                        value={novaVarCor}
+                        onChange={(e) => setNovaVarCor(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-gray-200 text-xs font-semibold text-gray-800"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-gray-500 mb-1">Preço (R$)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={novaVarPreco}
+                        onChange={(e) => setNovaVarPreco(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-gray-200 text-xs font-semibold text-gray-800"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-gray-500 mb-1">Qtd</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={novaVarQtd}
+                        onChange={(e) => setNovaVarQtd(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-gray-200 text-xs font-semibold text-gray-800"
+                      />
+                    </div>
+                    <div className="col-span-2 sm:col-span-1 flex gap-1.5">
+                      <input
+                        type="text"
+                        placeholder="EAN (opc.)"
+                        value={novaVarCodigo}
+                        onChange={(e) => setNovaVarCodigo(e.target.value)}
+                        className="w-full px-2 py-1.5 rounded-lg border border-gray-200 text-xs font-mono text-gray-800"
+                      />
+                      <button
+                        type="submit"
+                        disabled={salvandoNovaVar}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-50 shrink-0"
+                      >
+                        {salvandoNovaVar ? '...' : 'Salvar'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {!produto.variacoes || produto.variacoes.length === 0 ? (
+                  <p className="text-sm text-gray-500 italic">Nenhuma variação cadastrada nesta grade.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {produto.variacoes.map((variacao) => {
+                      const varDestacada = Boolean(variacaoDestacadaId && variacaoDestacadaId === variacao.id)
+                      const zerada = Number(variacao.estoqueReal || 0) === 0
+                      const baixa = Number(variacao.estoqueReal || 0) > 0 && Number(variacao.estoqueReal || 0) <= 3
+                      return (
+                        <div
+                          key={variacao.id}
+                          className={`flex flex-wrap justify-between items-center gap-3 p-3 rounded-xl border shadow-xs ${
+                            varDestacada
+                              ? 'bg-blue-50 border-blue-400 ring-2 ring-blue-300'
+                              : 'bg-white border-gray-200'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div
+                              className={`w-2 h-8 rounded-full shrink-0 ${
+                                zerada ? 'bg-red-500' : baixa ? 'bg-amber-400' : 'bg-emerald-500'
+                              }`}
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-sm font-bold text-gray-800">
+                                  {variacao.variacao_label || variacao.nome}
+                                </span>
+                                {zerada && (
+                                  <span className="text-[10px] font-bold uppercase text-red-700 bg-red-50 border border-red-200 px-1.5 py-0.5 rounded">
+                                    Esgotado
+                                  </span>
+                                )}
+                                {baixa && (
+                                  <span className="text-[10px] font-bold uppercase text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                                    Estoque baixo
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 mt-0.5">
+                                <button
+                                  type="button"
+                                  disabled={!variacao.codigo_barras}
+                                  onClick={(e) => copiarCodigoVariacao(e, variacao)}
+                                  className="inline-flex items-center gap-1 text-[11px] font-mono text-gray-500 hover:text-gray-800 disabled:cursor-default"
+                                >
+                                  <span>{variacao.codigo_barras || 'Sem código'}</span>
+                                  {variacao.codigo_barras && (
+                                    codigoVarCopiadoId === variacao.id
+                                      ? <Check size={11} className="text-emerald-600" />
+                                      : <Copy size={11} className="text-gray-400" />
+                                  )}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-4">
+                            <div className="text-right">
+                              <p className="text-[11px] text-gray-400">Venda</p>
+                              <p className="text-sm font-bold text-green-600 tabular-nums">
+                                R$ {Number(variacao.preco_venda).toFixed(2)}
+                              </p>
+                            </div>
+
+                            {variacaoEmEdicao === variacao.id ? (
+                              <div className="flex items-center gap-1 bg-white p-1 rounded-md border-2 border-blue-200 shadow-sm">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  value={novaQuantidadeVariacao}
+                                  onChange={(e) => setNovaQuantidadeVariacao(e.target.value)}
+                                  className="w-14 text-center font-bold text-gray-800 border-none focus:outline-none p-1"
+                                  autoFocus
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => salvarEdicaoVariacao(variacao)}
+                                  disabled={salvandoVariacao}
+                                  className="p-1 bg-green-500 text-white rounded hover:bg-green-600 transition-colors"
+                                >
+                                  <Check size={16} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setVariacaoEmEdicao(null)}
+                                  disabled={salvandoVariacao}
+                                  className="p-1 bg-gray-200 text-gray-600 rounded hover:bg-gray-300 transition-colors"
+                                >
+                                  <X size={16} />
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="bg-gray-100 px-3 py-1.5 rounded-md flex items-center gap-3">
+                                <div>
+                                  <p className="text-[11px] text-gray-400">Saldo</p>
+                                  <p className={`text-sm font-bold tabular-nums ${zerada ? 'text-red-600' : 'text-gray-800'}`}>
+                                    {variacao.estoqueReal} un.
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setVariacaoEmEdicao(variacao.id)
+                                    setNovaQuantidadeVariacao(String(variacao.estoqueReal || 0))
+                                  }}
+                                  className="text-gray-400 hover:text-blue-600 bg-white shadow-sm p-1 rounded transition-colors"
+                                  title="Ajustar estoque desta variação"
+                                >
+                                  <Edit2 size={14} />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </>
             ) : (
+              <>
+                <h4 className="text-xs font-bold text-gray-400 uppercase tracking-widest mb-3 flex items-center gap-2">
+                  <Package size={14} /> Detalhamento de Lotes (Fila)
+                </h4>
+
+                {produto.lotesValidos.length === 0 ? (
+                  <p className="text-sm text-gray-500 italic">Nenhum lote com saldo disponível no momento.</p>
+                ) : (
               <div className="space-y-2">
                 {produto.lotesValidos.map((lote, index) => (
                   <div key={lote.id} className="flex justify-between items-center bg-white p-3 rounded-lg border border-gray-200 shadow-sm">
@@ -390,6 +787,8 @@ function ProdutoItem({ produto, onAtualizar, produtoDestacadoId }) {
                 ))}
               </div>
             )}
+              </>
+            )}
           </div>
 
         </div>
@@ -399,7 +798,7 @@ function ProdutoItem({ produto, onAtualizar, produtoDestacadoId }) {
 }
 
 // Mini-componente para gerenciar a "gaveta" das MARCAS (Recolhido por Padrão)
-function MarcaItem({ marcaNome, produtos, onAtualizar, produtoDestacadoId }) {
+function MarcaItem({ marcaNome, produtos, onAtualizar, produtoDestacadoId, variacaoDestacadaId }) {
   const [expandido, setExpandido] = useState(false)
   const destacada = Boolean(produtoDestacadoId && produtos.some(p => p.id === produtoDestacadoId))
   const estaExpandida = expandido || destacada
@@ -434,6 +833,7 @@ function MarcaItem({ marcaNome, produtos, onAtualizar, produtoDestacadoId }) {
               produto={p} 
               onAtualizar={onAtualizar} 
               produtoDestacadoId={produtoDestacadoId}
+              variacaoDestacadaId={variacaoDestacadaId}
             />
           ))}
         </div>
@@ -451,6 +851,7 @@ export default function Estoque() {
   // Estados para o Leitor de Câmera
   const [cameraAtiva, setCameraAtiva] = useState(false)
   const [produtoDestacadoId, setProdutoDestacadoId] = useState(null)
+  const [variacaoDestacadaId, setVariacaoDestacadaId] = useState(null)
 
   // Estado para quando a câmera lê um código inexistente
   const [codigoNaoEncontrado, setCodigoNaoEncontrado] = useState(null)
@@ -469,6 +870,25 @@ export default function Estoque() {
       if (resMarcas.error) throw resMarcas.error
       if (resProdutos.error) throw resProdutos.error
 
+      const todosProdutos = resProdutos.data || []
+      const parentIdsSet = new Set(todosProdutos.filter((p) => p.eh_produto_pai).map((p) => p.id))
+      const variacoesPorPai = new Map()
+
+      todosProdutos.forEach((p) => {
+        if (!p.eh_produto_pai && p.produto_pai_id) {
+          const lotesValidos = (p.estoque_lotes || []).filter((l) => l.quantidade_atual > 0)
+          lotesValidos.sort((a, b) => {
+            if (a.status === 'ativo' && b.status !== 'ativo') return -1
+            if (a.status !== 'ativo' && b.status === 'ativo') return 1
+            return new Date(a.criado_em) - new Date(b.criado_em)
+          })
+          const estoqueReal = lotesValidos.reduce((acc, lote) => acc + lote.quantidade_atual, 0)
+          const lista = variacoesPorPai.get(p.produto_pai_id) || []
+          lista.push({ ...p, lotesValidos, estoqueReal })
+          variacoesPorPai.set(p.produto_pai_id, lista)
+        }
+      })
+
       const estrutura = {}
 
       resSetores.data.forEach(setor => {
@@ -476,10 +896,33 @@ export default function Estoque() {
 
         const marcasDoSetor = resMarcas.data.filter(m => m.setor_id === setor.id)
         marcasDoSetor.forEach(marca => {
-
-          const produtosDaMarca = resProdutos.data.filter(p => p.marca_id === marca.id)
+          const produtosDaMarca = todosProdutos.filter(
+            (p) => p.marca_id === marca.id && (p.eh_produto_pai || !p.produto_pai_id || !parentIdsSet.has(p.produto_pai_id)),
+          )
 
           const produtosValidos = produtosDaMarca.map(p => {
+            if (p.eh_produto_pai) {
+              const variacoes = [...(variacoesPorPai.get(p.id) || [])].sort((a, b) =>
+                compareVariantLabels(a.variacao_label || a.nome, b.variacao_label || b.nome),
+              )
+              const estoqueReal = variacoes.reduce((acc, v) => acc + Number(v.estoqueReal || 0), 0)
+              const precos = variacoes.map((v) => Number(v.preco_venda || 0)).filter((v) => v > 0)
+              const precoMin = precos.length > 0 ? Math.min(...precos) : Number(p.preco_venda || 0)
+              const precoMax = precos.length > 0 ? Math.max(...precos) : Number(p.preco_venda || 0)
+              const zeradasVariacoes = variacoes.filter((v) => Number(v.estoqueReal || 0) === 0)
+              const baixasVariacoes = variacoes.filter((v) => Number(v.estoqueReal || 0) > 0 && Number(v.estoqueReal || 0) <= 3)
+              return {
+                ...p,
+                lotesValidos: [],
+                variacoes,
+                estoqueReal,
+                precoMin,
+                precoMax,
+                zeradasVariacoes,
+                baixasVariacoes,
+              }
+            }
+
             const lotesValidos = (p.estoque_lotes || []).filter(l => l.quantidade_atual > 0)
 
             lotesValidos.sort((a, b) => {
@@ -505,9 +948,10 @@ export default function Estoque() {
 
       setDadosAgrupados(estrutura)
 
-      const todosProdutos = Object.values(estrutura).flatMap((marcasObj) => Object.values(marcasObj).flat())
-      const zeradosCount = todosProdutos.filter((p) => Number(p.estoqueReal || 0) === 0).length
-      const baixosCount = todosProdutos.filter((p) => Number(p.estoqueReal || 0) > 0 && Number(p.estoqueReal || 0) <= 3).length
+      const itensAgrupados = Object.values(estrutura).flatMap((marcasObj) => Object.values(marcasObj).flat())
+      const produtosVendaveis = itensAgrupados.flatMap((p) => (p.eh_produto_pai ? (p.variacoes || []) : [p]))
+      const zeradosCount = produtosVendaveis.filter((p) => Number(p.estoqueReal || 0) === 0).length
+      const baixosCount = produtosVendaveis.filter((p) => Number(p.estoqueReal || 0) > 0 && Number(p.estoqueReal || 0) <= 3).length
       if (zeradosCount > 0 || baixosCount > 0) {
         const partes = []
         if (zeradosCount > 0) partes.push(`${zeradosCount} produto(s) zerado(s)`)
@@ -540,19 +984,35 @@ export default function Estoque() {
 
     // Busca o ID único do produto lido para evitar conflitos de "null" ou repetidos
     let idEncontrado = null
+    let variacaoIdEncontrada = null
     Object.values(dadosAgrupados).forEach(marcas => {
       Object.values(marcas).forEach(produtos => {
         if (!idEncontrado) {
-          const p = produtos.find(p => p.codigo_barras && p.codigo_barras === codigo)
-          if (p) idEncontrado = p.id
+          const pDireto = produtos.find(p => p.codigo_barras && p.codigo_barras === codigo)
+          if (pDireto) {
+            idEncontrado = pDireto.id
+          } else {
+            for (const p of produtos) {
+              const varMatch = (p.variacoes || []).find((v) => v.codigo_barras && v.codigo_barras === codigo)
+              if (varMatch) {
+                idEncontrado = p.id
+                variacaoIdEncontrada = varMatch.id
+                break
+              }
+            }
+          }
         }
       })
     })
 
     if (idEncontrado) {
       setProdutoDestacadoId(idEncontrado)
+      setVariacaoDestacadaId(variacaoIdEncontrada)
       // Limpa o destaque após 5 segundos para não ficar azul para sempre
-      setTimeout(() => setProdutoDestacadoId(null), 5000)
+      setTimeout(() => {
+        setProdutoDestacadoId(null)
+        setVariacaoDestacadaId(null)
+      }, 5000)
     } else {
       // Abre o modal de produto não encontrado
       setCodigoNaoEncontrado(codigo)
@@ -586,7 +1046,7 @@ export default function Estoque() {
         <div className="text-center py-20 text-gray-500 font-bold animate-pulse">Sincronizando com o banco de dados...</div>
       ) : Object.keys(dadosAgrupados).length === 0 ? (
         <div className="text-center py-20 bg-white rounded-3xl border-2 border-dashed border-gray-200">
-          <div className="text-4xl mb-3 opacity-50">📦</div>
+          <Package size={36} className="mx-auto mb-3 text-gray-300" />
           <p className="text-gray-500 font-medium">Nenhum produto cadastrado no sistema.</p>
         </div>
       ) : (
@@ -606,6 +1066,7 @@ export default function Estoque() {
                     produtos={produtos} 
                     onAtualizar={carregarEstoque} 
                     produtoDestacadoId={produtoDestacadoId}
+                    variacaoDestacadaId={variacaoDestacadaId}
                   />
                 ))}
               </div>
