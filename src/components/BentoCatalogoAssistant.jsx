@@ -200,7 +200,9 @@ export default function BentoCatalogoAssistant({
   const { profile } = useAuth()
   const {
     mensagensPorContexto,
+    conversasCarregadas,
     carregandoContexto,
+    erroContexto,
     carregarConversa,
     enviarMensagemBento,
     cancelarTarefa,
@@ -222,7 +224,10 @@ export default function BentoCatalogoAssistant({
   const mensagens = [MENSAGEM_INICIAL_BENTO, ...mensagensPersistidas]
   const tarefaAtiva = getTarefaAtivaPorTipo('catalogo')
   const processando = enviandoLocal || Boolean(tarefaAtiva)
-  const carregandoHistorico = Boolean(carregandoContexto.catalogo && mensagensPersistidas.length === 0)
+  const carregandoHistorico = Boolean(
+    carregandoContexto.catalogo && !conversasCarregadas.catalogo && mensagensPersistidas.length === 0,
+  )
+  const erroHistorico = erroContexto?.catalogo || ''
 
   useEffect(() => {
     setViewActive('catalogo', aberto)
@@ -435,6 +440,19 @@ export default function BentoCatalogoAssistant({
 
         {/* Conversa */}
         <div className="flex-1 overflow-y-auto bg-[#F5F5F7] px-4 py-4 sm:px-5 space-y-3.5">
+          {erroHistorico && !carregandoHistorico && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900 flex items-center justify-between gap-2">
+              <span>{erroHistorico}</span>
+              <button
+                type="button"
+                onClick={() => void carregarConversa('catalogo', { force: true })}
+                className="font-bold underline shrink-0 cursor-pointer"
+              >
+                Tentar novamente
+              </button>
+            </div>
+          )}
+
           {carregandoHistorico && (
             <div className="flex items-center gap-2 text-xs text-[#6E6E73] py-1">
               <Loader2 size={14} className="animate-spin text-[#9B7413]" />

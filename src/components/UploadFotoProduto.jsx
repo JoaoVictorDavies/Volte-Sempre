@@ -1,9 +1,9 @@
 import { useState, useRef } from 'react'
 import { supabase } from '../services/supabase'
-import imageCompression from 'browser-image-compression'
 import { Camera, Image as ImageIcon, Loader2 } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
 import ProductThumbnail from './ProductThumbnail'
+import { optimizeImageForUpload } from '../utils/mediaUpload'
 
 export default function UploadFotoProduto({ produtoId, urlAtual, onUploadConcluido }) {
   const { profile } = useAuth()
@@ -16,15 +16,8 @@ export default function UploadFotoProduto({ produtoId, urlAtual, onUploadConclui
 
     setCarregando(true)
     try {
-      // 1. COMPRESSÃO EXTREMA (Padrão Apple de otimização)
-      const options = {
-        maxSizeMB: 0.15, // Máximo de 150kb
-        maxWidthOrHeight: 800, // Corta para no máximo 800px
-        useWebWorker: true,
-        fileType: 'image/jpeg'
-      }
-      
-      const compressedFile = await imageCompression(file, options)
+      const optimized = await optimizeImageForUpload(file, { profile: 'miniatura' })
+      const compressedFile = optimized.file
 
       // 2. NOME ÚNICO E LIMPO
       const fileName = `${produtoId}_${Date.now()}.jpg`

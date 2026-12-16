@@ -1,5 +1,19 @@
+import { Buffer } from 'node:buffer'
 import { authenticateSupabaseRequest } from '../lib/supabaseServerAuth.js'
 import { cleanString, runMidiaAnalysisInference } from '../lib/bentoCore.js'
+
+const TEMP_BUCKET = 'produtos'
+const TEMP_PREFIX = 'bento-temp'
+
+function isValidTempStoragePath(storagePath, lojaId, userId) {
+  if (typeof storagePath !== 'string' || !lojaId || !userId) return false
+  const trimmed = storagePath.trim()
+  if (!trimmed || trimmed.includes('..')) return false
+  const expectedPrefix = `${TEMP_PREFIX}/${lojaId}/${userId}/`
+  if (!trimmed.startsWith(expectedPrefix)) return false
+  const filePart = trimmed.slice(expectedPrefix.length)
+  return /^[a-zA-Z0-9._-]+$/.test(filePart)
+}
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
@@ -20,20 +34,31 @@ export default async function handler(req, res) {
     })
   }
 
-  const { imageBase64, mimeType, codigoBarras } = req.body || {}
-  if (!imageBase64 || typeof imageBase64 !== 'string') {
-    return res.status(400).json({ error: 'Nenhuma imagem enviada para análise.' })
+  const {
+    imageBase64,
+    storage_path: storagePathRaw,
+    storage_bucket: storageBucketRaw,
+    mimeType,
+    codigoBarras,
+  } = req.body || {}
+
+  const storagePath = storagePathRaw ? cleanString(storagePathRaw, 300) : ''
+  const storageBucket = storageBucketRaw ? cleanString(storageBucketRaw, 80) : TEMP_BUCKET
+
+  if (!storagePath && (!imageBase64 || typeof imageBase64 !== 'string')) {
+    return res.status(400).json({ error: 'Envie uma referência do Storage ou imagem para análise.' })
   }
-  if (imageBase64.length > 20_000_000) {
+  if (imageBase64 && typeof imageBase64 === 'string' && imageBase64.length > 20_000_000) {
     return res.status(413).json({ error: 'O arquivo enviado é muito grande. Tente enviar um arquivo menor.' })
   }
 
-  const isPdf = mimeType === 'application/pdf'
+  const isPdf = mimeType === 'application/pdf' || storagePath.toLowerCase().endsWith('.pdf')
   const safeMimeType = isPdf
     ? 'application/pdf'
     : (typeof mimeType === 'string' && mimeType.startsWith('image/') ? mimeType : 'image/jpeg')
 
   const supabase = auth.supabaseUser
+  const supabaseAdmin = auth.supabaseAdmin
   const authData = { user: auth.user }
 
   try {
@@ -81,12 +106,28 @@ export default async function handler(req, res) {
       })
     }
 
+    let base64ToAnalyze = imageBase64
+    if (storagePath) {
+      if (storageBucket !== TEMP_BUCKET || !isValidTempStoragePath(storagePath, profile.loja_id, authData.user.id)) {
+        return res.status(400).json({ error: 'Referência de Storage inválida para esta loja.' })
+      }
+      const storageClient = supabaseAdmin || supabase
+      const { data: blob, error: downloadErr } = await storageClient.storage
+        .from(storageBucket)
+        .download(storagePath)
+      if (downloadErr || !blob) {
+        return res.status(404).json({ error: 'Não foi possível recuperar a mídia do Storage para análise.' })
+      }
+      const arrayBuf = await blob.arrayBuffer()
+      base64ToAnalyze = Buffer.from(arrayBuf).toString('base64')
+    }
+
     const aiRes = await runMidiaAnalysisInference({
       supabase,
       env,
       apiKey: geminiApiKey,
       profile,
-      base64Data: imageBase64,
+      base64Data: base64ToAnalyze,
       mimeType: safeMimeType,
       codigoBarras: cleanString(codigoBarras, 64),
     })

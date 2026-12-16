@@ -1,0 +1,227 @@
+import imageCompression from 'browser-image-compression'
+import { supabase } from '../services/supabase'
+
+export const TEMP_STORAGE_BUCKET = 'produtos'
+export const TEMP_STORAGE_PREFIX = 'bento-temp'
+export const MAX_RAW_IMAGE_BYTES = 25 * 1024 * 1024
+export const MAX_DOCUMENT_PDF_BYTES = 15 * 1024 * 1024
+
+export const IMAGE_OPTIMIZATION_PROFILES = {
+  produto: {
+    maxWidthOrHeight: 1600,
+    maxSizeMB: 0.55,
+    initialQuality: 0.85,
+    fileType: 'image/jpeg',
+  },
+  documento: {
+    maxWidthOrHeight: 1800,
+    maxSizeMB: 0.75,
+    initialQuality: 0.86,
+    fileType: 'image/jpeg',
+  },
+  miniatura: {
+    maxWidthOrHeight: 900,
+    maxSizeMB: 0.22,
+    initialQuality: 0.82,
+    fileType: 'image/jpeg',
+  },
+}
+
+export function sanitizeFileName(name, fallbackExt = 'jpg') {
+  const raw = String(name || '').trim()
+  const lastDot = raw.lastIndexOf('.')
+  const baseRaw = lastDot > 0 ? raw.slice(0, lastDot) : raw
+  const extRaw = lastDot > 0 ? raw.slice(lastDot + 1) : fallbackExt
+
+  const cleanBase = baseRaw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48) || 'arquivo'
+
+  const cleanExt = extRaw
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .slice(0, 8) || fallbackExt
+
+  return `${cleanBase}.${cleanExt}`
+}
+
+export function getSafeExtension(file, fallback = 'jpg') {
+  if (file?.type === 'application/pdf') return 'pdf'
+  if (file?.type === 'image/jpeg') return 'jpg'
+  if (file?.type === 'image/png') return 'png'
+  if (file?.type === 'image/webp') return 'webp'
+
+  const name = String(file?.name || '')
+  const parts = name.split('.')
+  if (parts.length > 1) {
+    const ext = parts[parts.length - 1].toLowerCase().replace(/[^a-z0-9]/g, '')
+    if (ext) return ext
+  }
+  return fallback
+}
+
+export function formatFileSize(bytes) {
+  const num = Number(bytes || 0)
+  if (!Number.isFinite(num) || num <= 0) return '0 KB'
+  if (num < 1024 * 1024) {
+    return `${Math.max(1, Math.round(num / 1024))} KB`
+  }
+  return `${(num / (1024 * 1024)).toFixed(1)} MB`
+}
+
+export async function optimizeImageForUpload(file, { profile = 'produto' } = {}) {
+  if (!file) {
+    throw new Error('Nenhuma imagem selecionada.')
+  }
+  const mime = String(file.type || '').toLowerCase()
+  const isImageByExt = /\.(jpe?g|png|webp|heic|heif|bmp)$/i.test(String(file.name || ''))
+  if (!mime.startsWith('image/') && !isImageByExt) {
+    throw new Error('Selecione um arquivo de imagem válido (JPG, PNG ou WEBP).')
+  }
+  if (file.size > MAX_RAW_IMAGE_BYTES) {
+    throw new Error('A imagem excede o limite de 25 MB. Escolha uma foto menor.')
+  }
+
+  const preset = IMAGE_OPTIMIZATION_PROFILES[profile] || IMAGE_OPTIMIZATION_PROFILES.produto
+  const originalSize = Number(file.size || 0)
+
+  let optimizedBlob = file
+  try {
+    const compressed = await imageCompression(file, {
+      maxSizeMB: preset.maxSizeMB,
+      maxWidthOrHeight: preset.maxWidthOrHeight,
+      initialQuality: preset.initialQuality,
+      useWebWorker: true,
+      preserveExif: false,
+      fileType: preset.fileType,
+    })
+
+    if (compressed && compressed.size > 0) {
+      // Se já estava leve em JPEG e a recompressão aumentou sem necessidade, mantém original
+      const keepOriginal = file.type === 'image/jpeg'
+        && file.size <= preset.maxSizeMB * 1024 * 1024
+        && compressed.size > file.size
+      optimizedBlob = keepOriginal ? file : compressed
+    }
+  } catch (err) {
+    if (originalSize > 4 * 1024 * 1024) {
+      throw new Error(`Não foi possível otimizar a imagem: ${err?.message || 'formato não suportado.'}`, { cause: err })
+    }
+    optimizedBlob = file
+  }
+
+  const finalExt = optimizedBlob.type === 'image/png'
+    ? 'png'
+    : optimizedBlob.type === 'image/webp'
+      ? 'webp'
+      : 'jpg'
+  const safeName = sanitizeFileName(file.name || 'produto.jpg', finalExt)
+  const finalName = finalExt === 'jpg' && !safeName.endsWith('.jpg')
+    ? `${safeName.replace(/\.[^.]+$/, '')}.jpg`
+    : safeName
+
+  const finalFile = optimizedBlob instanceof File && optimizedBlob.name === finalName
+    ? optimizedBlob
+    : new File([optimizedBlob], finalName, {
+      type: optimizedBlob.type || 'image/jpeg',
+      lastModified: Date.now(),
+    })
+
+  return {
+    file: finalFile,
+    originalSize,
+    compressedSize: Number(finalFile.size || originalSize),
+    mimeType: finalFile.type || 'image/jpeg',
+    fileName: finalFile.name,
+  }
+}
+
+export async function prepareDocumentForUpload(file) {
+  if (!file) {
+    throw new Error('Nenhum arquivo selecionado.')
+  }
+  const lowerName = String(file.name || '').toLowerCase()
+  const isPdf = file.type === 'application/pdf' || lowerName.endsWith('.pdf')
+
+  if (isPdf) {
+    if (file.size > MAX_DOCUMENT_PDF_BYTES) {
+      throw new Error(`O PDF "${file.name}" excede o limite de 15 MB.`)
+    }
+    return {
+      file,
+      isPdf: true,
+      originalSize: Number(file.size || 0),
+      compressedSize: Number(file.size || 0),
+      mimeType: 'application/pdf',
+      fileName: sanitizeFileName(file.name, 'pdf'),
+    }
+  }
+
+  const isImage = String(file.type || '').startsWith('image/')
+    || /\.(jpe?g|png|webp|heic|heif|bmp)$/i.test(lowerName)
+  if (!isImage) {
+    throw new Error(`O arquivo "${file.name}" não é uma imagem ou PDF compatível.`)
+  }
+
+  const optimized = await optimizeImageForUpload(file, { profile: 'documento' })
+  return {
+    ...optimized,
+    isPdf: false,
+  }
+}
+
+export async function uploadTempMediaToStorage({
+  file,
+  lojaId,
+  userId,
+  profile = 'produto',
+  alreadyOptimized = false,
+}) {
+  if (!file || !lojaId || !userId) {
+    throw new Error('Sessão ou arquivo inválido para envio ao Storage.')
+  }
+
+  const lowerName = String(file.name || '').toLowerCase()
+  const isPdf = file.type === 'application/pdf' || lowerName.endsWith('.pdf')
+
+  let finalFile = file
+  let originalSize = Number(file.size || 0)
+
+  if (!isPdf && !alreadyOptimized) {
+    const optimized = await optimizeImageForUpload(file, { profile })
+    finalFile = optimized.file
+    originalSize = optimized.originalSize
+  } else if (isPdf && file.size > MAX_DOCUMENT_PDF_BYTES) {
+    throw new Error('O PDF selecionado excede o limite de 15 MB.')
+  }
+
+  const ext = isPdf ? 'pdf' : getSafeExtension(finalFile, 'jpg')
+  const storagePath = `${TEMP_STORAGE_PREFIX}/${lojaId}/${userId}/${crypto.randomUUID()}.${ext}`
+  const contentType = finalFile.type || (isPdf ? 'application/pdf' : 'image/jpeg')
+
+  const { error } = await supabase.storage
+    .from(TEMP_STORAGE_BUCKET)
+    .upload(storagePath, finalFile, {
+      upsert: false,
+      cacheControl: '3600',
+      contentType,
+    })
+
+  if (error) {
+    throw new Error(`Não foi possível enviar o arquivo para o Storage: ${error.message}`)
+  }
+
+  const { data: pub } = supabase.storage.from(TEMP_STORAGE_BUCKET).getPublicUrl(storagePath)
+  return {
+    storage_bucket: TEMP_STORAGE_BUCKET,
+    storage_path: storagePath,
+    preview_url: pub?.publicUrl || '',
+    mime_type: contentType,
+    file_name: sanitizeFileName(finalFile.name, ext),
+    size_bytes: Number(finalFile.size || 0),
+    original_size_bytes: originalSize,
+  }
+}

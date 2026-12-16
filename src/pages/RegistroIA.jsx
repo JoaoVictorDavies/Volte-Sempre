@@ -8,7 +8,6 @@ import {
 import RegistroIALote from '../components/RegistroIALote'
 import CadastroPorFoto from '../components/CadastroPorFoto'
 import AgenteVolteActionCard from '../components/AgenteVolteActionCard'
-import { VolteText } from '../components/BrandWordmark'
 import { BentoAvatar, BentoBadge } from '../components/BentoIdentity'
 import BentoWorkingScene from '../components/BentoWorkingScene'
 import { useAuth } from '../context/useAuth'
@@ -36,9 +35,13 @@ export default function RegistroIA() {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const { profile, user } = useAuth()
+  const userId = user?.id || null
+  const profileAtivo = Boolean(profile?.ativo)
   const {
     mensagensPorContexto,
+    conversasCarregadas,
     carregandoContexto: carregandoChats,
+    erroContexto,
     carregarConversa,
     enviarMensagemBento,
     cancelarTarefa,
@@ -74,7 +77,10 @@ export default function RegistroIA() {
   )
   const tarefaAtiva = getTarefaAtivaPorTipo('agente')
   const processando = enviandoLocal || Boolean(tarefaAtiva)
-  const carregandoHistorico = Boolean(carregandoChats.agente && mensagens.length === 0)
+  const carregandoHistorico = Boolean(
+    carregandoChats.agente && !conversasCarregadas.agente && mensagens.length === 0,
+  )
+  const erroHistorico = erroContexto?.agente || ''
 
   const carregarContextoLoja = useCallback(async () => {
     if (!profile) return
@@ -116,12 +122,12 @@ export default function RegistroIA() {
   }, [abaAtiva, setViewActive])
 
   useEffect(() => {
-    if (!user || !profile?.ativo || abaAtiva !== 'agente') return undefined
+    if (!userId || !profileAtivo || abaAtiva !== 'agente') return undefined
     void Promise.resolve().then(() => {
       void carregarConversa('agente', { force: true })
     })
     return undefined
-  }, [abaAtiva, carregarConversa, profile?.ativo, user])
+  }, [abaAtiva, carregarConversa, profileAtivo, userId])
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -349,10 +355,10 @@ export default function RegistroIA() {
               <ArrowLeft size={18} />
             </button>
             <div>
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2.5 flex-wrap">
                 <BentoAvatar size="sm" />
                 <h1 className="text-xl sm:text-2xl font-bold text-[#1D1D1F] tracking-tight">
-                  Bento · <VolteText variant="light" />
+                  O Bento cadastra! (Cadastro com IA)
                 </h1>
                 <BentoBadge>Pede para o Bento</BentoBadge>
               </div>
@@ -374,18 +380,7 @@ export default function RegistroIA() {
                   : 'text-[#6E6E73] hover:text-[#1D1D1F]'
               }`}
             >
-              <Sparkles size={14} /> Pede para o Bento
-            </button>
-            <button
-              type="button"
-              onClick={() => setAbaAtiva('lote')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 ${
-                abaAtiva === 'lote'
-                  ? 'bg-white text-[#1D1D1F] shadow-sm'
-                  : 'text-[#6E6E73] hover:text-[#1D1D1F]'
-              }`}
-            >
-              <FileSpreadsheet size={14} /> Importar Nota / PDF
+              <Sparkles size={14} /> Cadastre por mensagem
             </button>
             <button
               type="button"
@@ -396,7 +391,18 @@ export default function RegistroIA() {
                   : 'text-[#6E6E73] hover:text-[#1D1D1F]'
               }`}
             >
-              <Camera size={14} /> Cadastrar por Foto
+              <Camera size={14} /> Cadastro por foto
+            </button>
+            <button
+              type="button"
+              onClick={() => setAbaAtiva('lote')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                abaAtiva === 'lote'
+                  ? 'bg-white text-[#1D1D1F] shadow-sm'
+                  : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+              }`}
+            >
+              <FileSpreadsheet size={14} /> Importar nota / PDF
             </button>
           </div>
         </header>
@@ -451,6 +457,19 @@ export default function RegistroIA() {
 
             {/* ÁREA DA CONVERSA */}
             <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5">
+              {erroHistorico && !carregandoHistorico && (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900 flex items-center justify-between gap-3">
+                  <span>{erroHistorico}</span>
+                  <button
+                    type="button"
+                    onClick={() => void carregarConversa('agente', { force: true })}
+                    className="font-bold underline shrink-0 cursor-pointer"
+                  >
+                    Tentar novamente
+                  </button>
+                </div>
+              )}
+
               {carregandoHistorico ? (
                 <div className="h-full flex flex-col justify-center items-center py-8 text-center">
                   <Loader2 size={22} className="animate-spin text-[#9B7413] mb-2" />
@@ -615,7 +634,7 @@ export default function RegistroIA() {
                 )}
               </div>
               <p className="text-[11px] text-[#86868B] mt-2 text-center">
-                Para cadastros em lote por foto ou PDF, use a aba <strong>Importar Nota / PDF</strong> acima.
+                Para cadastros em lote por foto ou PDF, use a aba <strong>Importar nota / PDF</strong> acima.
               </p>
             </form>
           </div>

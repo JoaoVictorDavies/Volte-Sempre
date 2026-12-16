@@ -1,6 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
 import { supabase } from '../services/supabase'
-import imageCompression from 'browser-image-compression'
 import { motion } from 'framer-motion'
 import { AlertTriangle, FileText, Trash2, CheckCircle, PackagePlus, Sparkles, DollarSign, Hash, Layers, Barcode, Calendar } from 'lucide-react'
 import { useAuth } from '../context/useAuth'
@@ -9,6 +8,7 @@ import { callIdempotentRpc } from '../services/idempotentRpc'
 import { BentoBadge } from './BentoIdentity'
 import BentoWorkingScene from './BentoWorkingScene'
 import { dispararNotificacao } from '../services/notificacoes'
+import { formatFileSize, prepareDocumentForUpload } from '../utils/mediaUpload'
 
 const STORAGE_CONSUMED_NOTA_KEY = 'volte_bento_nota_consumed_v1'
 
@@ -233,34 +233,22 @@ export default function RegistroIALote({ onVoltar }) {
     if (!files.length) return
 
     setCarregando(true)
-    setStatusIA('Preparando arquivo...')
+    setStatusIA('Otimizando arquivos no dispositivo...')
 
     try {
       const novasFotos = []
       for (const file of files) {
-        const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')
-        if (!isPdf && !file.type.startsWith('image/')) {
-          throw new Error(`O arquivo "${file.name}" não é uma imagem ou PDF compatível.`)
-        }
-        if (isPdf && file.size > 15 * 1024 * 1024) {
-          throw new Error(`O PDF "${file.name}" excede o limite de 15 MB.`)
-        }
-        const processedFile = isPdf
-          ? file
-          : await imageCompression(file, {
-            maxSizeMB: 0.2,
-            maxWidthOrHeight: 1200,
-            useWebWorker: true,
-            fileType: 'image/jpeg',
-          })
+        const prepared = await prepareDocumentForUpload(file)
 
         const itemObj = {
           id: crypto.randomUUID(),
-          file: processedFile,
-          fileName: file.name,
-          isPdf,
-          mimeType: isPdf ? 'application/pdf' : 'image/jpeg',
-          previewUrl: isPdf ? null : URL.createObjectURL(processedFile),
+          file: prepared.file,
+          fileName: prepared.fileName,
+          isPdf: prepared.isPdf,
+          alreadyOptimized: !prepared.isPdf,
+          compressedSize: prepared.compressedSize,
+          mimeType: prepared.mimeType,
+          previewUrl: prepared.isPdf ? null : URL.createObjectURL(prepared.file),
           codigoBarras: null,
         }
         localFilesRef.current.set(itemObj.id, itemObj)
@@ -459,7 +447,7 @@ export default function RegistroIALote({ onVoltar }) {
           <div className="flex justify-center mb-3">
             <BentoBadge>Pede para o Bento</BentoBadge>
           </div>
-          <h2 className="text-2xl font-bold text-gray-800 mb-2">Importar Nota / PDF</h2>
+          <h2 className="text-2xl font-bold text-gray-800 mb-2">Importar nota / PDF</h2>
           <p className="text-gray-500 text-sm mb-6">
             Selecione arquivos PDF de notas ou imagens de catálogo para cadastrar múltiplos itens em lote.
           </p>
@@ -489,7 +477,7 @@ export default function RegistroIALote({ onVoltar }) {
               <FileText size={20} /> Selecionar PDF ou Imagens
             </button>
             <p className="text-xs text-gray-400">
-              Para cadastrar um produto avulso bipando e fotografando, use a aba <strong>Cadastrar por Foto</strong> acima.
+              Para cadastrar um produto avulso bipando e fotografando, use a aba <strong>Cadastro por foto</strong> acima.
             </p>
           </div>
 
@@ -509,6 +497,12 @@ export default function RegistroIALote({ onVoltar }) {
                       <img src={foto.previewUrl} alt={`Arquivo ${index + 1}`} className="w-full h-full object-cover" />
                     )}
                     
+                    {foto.compressedSize > 0 && (
+                      <div className="absolute bottom-1 right-1 bg-black/65 text-white px-1.5 py-0.5 rounded text-[9px] font-semibold backdrop-blur-sm">
+                        {formatFileSize(foto.compressedSize)}
+                      </div>
+                    )}
+
                     {/* Indicador Visual se tem Código de Barras */}
                     {foto.codigoBarras && (
                       <div className="absolute bottom-1 left-1 bg-black/60 text-white p-1 rounded backdrop-blur-sm" title={`Código: ${foto.codigoBarras}`}>

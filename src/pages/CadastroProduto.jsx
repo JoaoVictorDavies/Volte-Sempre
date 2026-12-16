@@ -403,7 +403,7 @@ export default function CadastroProduto() {
     <div className="min-h-screen bg-[#F5F5F7] flex flex-col items-center px-4 py-10 relative">
 
       <motion.div initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} className="w-full max-w-sm mb-4 px-1">
-        <p className="text-xs font-semibold tracking-widest text-[#86868B] uppercase">Cadastro Inteligente</p>
+        <p className="text-xs font-semibold tracking-widest text-[#86868B] uppercase">Cadastro Manual</p>
       </motion.div>
 
       <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.45 }}

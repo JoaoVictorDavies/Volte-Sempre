@@ -8,9 +8,10 @@ import {
   emitInAppBentoToast,
   getCurrentOneSignalSubscriptionId,
 } from '../services/onesignal'
+import { TEMP_STORAGE_BUCKET, uploadTempMediaToStorage } from '../utils/mediaUpload'
 
 const ATIVO_STATUSES = new Set(['pendente', 'processando', 'aguardando_retentativa'])
-const TEMP_BUCKET = 'produtos'
+const TEMP_BUCKET = TEMP_STORAGE_BUCKET
 
 function getDestinationPath(tipo) {
   if (tipo === 'financeiro') return '/financeiro?bento=1'
@@ -34,40 +35,6 @@ function mapDbMessageToUi(row) {
   }
 }
 
-function getFileExtension(file, fallback = 'jpg') {
-  const name = String(file?.name || '')
-  const parts = name.split('.')
-  if (parts.length > 1) {
-    const ext = parts[parts.length - 1].toLowerCase().replace(/[^a-z0-9]/g, '')
-    if (ext) return ext
-  }
-  if (file?.type === 'application/pdf') return 'pdf'
-  if (file?.type === 'image/png') return 'png'
-  if (file?.type === 'image/webp') return 'webp'
-  return fallback
-}
-
-async function uploadTempFileToStorage({ file, lojaId, userId }) {
-  const ext = getFileExtension(file)
-  const storagePath = `bento-temp/${lojaId}/${userId}/${crypto.randomUUID()}.${ext}`
-  const { error } = await supabase.storage
-    .from(TEMP_BUCKET)
-    .upload(storagePath, file, {
-      upsert: false,
-      cacheControl: '3600',
-      contentType: file?.type || (ext === 'pdf' ? 'application/pdf' : 'image/jpeg'),
-    })
-  if (error) {
-    throw new Error(`Não foi possível enviar o arquivo temporário: ${error.message}`)
-  }
-  const { data: pub } = supabase.storage.from(TEMP_BUCKET).getPublicUrl(storagePath)
-  return {
-    storage_bucket: TEMP_BUCKET,
-    storage_path: storagePath,
-    preview_url: pub?.publicUrl || '',
-  }
-}
-
 async function callBentoTarefasApi(body, { signal } = {}) {
   const response = await authorizedFetch('/api/bento-tarefas', {
     method: 'POST',
@@ -87,6 +54,9 @@ async function callBentoTarefasApi(body, { signal } = {}) {
 
 export function BentoJobsProvider({ children }) {
   const { user, profile, isLoading } = useAuth()
+  const userId = user?.id || null
+  const lojaId = profile?.loja_id || null
+  const profileAtivo = Boolean(profile?.ativo)
   const localDeviceId = useMemo(() => getOrCreateClientDeviceId(), [])
 
   const [tarefas, setTarefas] = useState([])
@@ -105,9 +75,20 @@ export function BentoJobsProvider({ children }) {
     catalogo: false,
     financeiro: false,
   })
+  const [erroContexto, setErroContexto] = useState({
+    agente: '',
+    catalogo: '',
+    financeiro: '',
+  })
 
   const tarefasRef = useRef([])
   const inFlightExecRef = useRef(new Set())
+  const inFlightSyncRef = useRef(new Map())
+  const conversasCarregadasRef = useRef({
+    agente: false,
+    catalogo: false,
+    financeiro: false,
+  })
   const controllersRef = useRef(new Map())
   const notifiedFinishedRef = useRef(new Set())
   const activeViewsRef = useRef({
@@ -208,43 +189,76 @@ export function BentoJobsProvider({ children }) {
     })
   }, [localDeviceId])
 
-  const sincronizarEstado = useCallback(async ({ contexto = null, quiet = false } = {}) => {
-    if (!user || !profile?.ativo || !profile?.loja_id) return null
-    if (contexto && !quiet) {
-      setCarregandoContexto((prev) => ({ ...prev, [contexto]: true }))
-    }
-    try {
-      const data = await callBentoTarefasApi({
-        action: 'listar_estado',
-        contexto,
-      })
-
-      const novasTarefas = Array.isArray(data?.tarefas) ? data.tarefas : []
-      setTarefas(novasTarefas)
-
+  const sincronizarEstado = useCallback(({ contexto = null, quiet = false } = {}) => {
+    if (!userId || !profileAtivo || !lojaId) {
       if (contexto) {
-        const mapped = (Array.isArray(data?.mensagens) ? data.mensagens : [])
-          .map(mapDbMessageToUi)
-          .filter(Boolean)
-        setMensagensPorContexto((prev) => ({ ...prev, [contexto]: mapped }))
-        setConversasCarregadas((prev) => ({ ...prev, [contexto]: true }))
+        conversasCarregadasRef.current[contexto] = true
+        setConversasCarregadas((prev) => (prev[contexto] ? prev : { ...prev, [contexto]: true }))
+        setCarregandoContexto((prev) => (prev[contexto] ? { ...prev, [contexto]: false } : prev))
       }
-      return data
-    } catch (err) {
-      console.warn('Não foi possível sincronizar estado do Bento:', err?.message || err)
-      return null
-    } finally {
-      if (contexto && !quiet) {
-        setCarregandoContexto((prev) => ({ ...prev, [contexto]: false }))
-      }
+      return Promise.resolve(null)
     }
-  }, [profile?.ativo, profile?.loja_id, user])
 
-  const carregarConversa = useCallback(async (contexto, { force = false } = {}) => {
-    if (!contexto) return
-    if (conversasCarregadas[contexto] && !force) return
-    await sincronizarEstado({ contexto })
-  }, [conversasCarregadas, sincronizarEstado])
+    const syncKey = contexto || '__global__'
+    const existingPromise = inFlightSyncRef.current.get(syncKey)
+    if (existingPromise) {
+      return existingPromise
+    }
+
+    const jaCarregada = Boolean(contexto && conversasCarregadasRef.current[contexto])
+    const mostrarLoading = Boolean(contexto && !quiet && !jaCarregada)
+
+    if (mostrarLoading) {
+      setCarregandoContexto((prev) => (prev[contexto] ? prev : { ...prev, [contexto]: true }))
+    }
+
+    const promise = (async () => {
+      try {
+        const data = await callBentoTarefasApi({
+          action: 'listar_estado',
+          contexto,
+        })
+
+        const novasTarefas = Array.isArray(data?.tarefas) ? data.tarefas : []
+        setTarefas(novasTarefas)
+
+        if (contexto) {
+          const mapped = (Array.isArray(data?.mensagens) ? data.mensagens : [])
+            .map(mapDbMessageToUi)
+            .filter(Boolean)
+          setMensagensPorContexto((prev) => ({ ...prev, [contexto]: mapped }))
+          setErroContexto((prev) => (prev[contexto] ? { ...prev, [contexto]: '' } : prev))
+        }
+        return data
+      } catch (err) {
+        console.warn('Não foi possível sincronizar estado do Bento:', err?.message || err)
+        if (contexto && !quiet) {
+          setErroContexto((prev) => ({
+            ...prev,
+            [contexto]: err?.message || 'Não foi possível carregar o histórico agora.',
+          }))
+        }
+        return null
+      } finally {
+        inFlightSyncRef.current.delete(syncKey)
+        if (contexto) {
+          conversasCarregadasRef.current[contexto] = true
+          setConversasCarregadas((prev) => (prev[contexto] ? prev : { ...prev, [contexto]: true }))
+          setCarregandoContexto((prev) => (prev[contexto] ? { ...prev, [contexto]: false } : prev))
+        }
+      }
+    })()
+
+    inFlightSyncRef.current.set(syncKey, promise)
+    return promise
+  }, [lojaId, profileAtivo, userId])
+
+  const carregarConversa = useCallback(async (contexto, { force = false, quiet = false } = {}) => {
+    if (!contexto) return null
+    const jaCarregada = Boolean(conversasCarregadasRef.current[contexto])
+    if (jaCarregada && !force) return null
+    return sincronizarEstado({ contexto, quiet: quiet || jaCarregada })
+  }, [sincronizarEstado])
 
   const executarTarefa = useCallback(async (tarefaId) => {
     if (!tarefaId || inFlightExecRef.current.has(tarefaId)) return null
@@ -313,14 +327,16 @@ export function BentoJobsProvider({ children }) {
     return res
   }, [appendMensagemContexto, executarTarefa, localDeviceId, upsertTarefaLocal])
 
-  const iniciarAnaliseFoto = useCallback(async ({ file, codigoBarras = '' }) => {
-    if (!file || !user?.id || !profile?.loja_id) {
+  const iniciarAnaliseFoto = useCallback(async ({ file, codigoBarras = '', alreadyOptimized = false }) => {
+    if (!file || !userId || !lojaId) {
       throw new Error('Selecione uma imagem válida para analisar com o Bento.')
     }
-    const uploaded = await uploadTempFileToStorage({
+    const uploaded = await uploadTempMediaToStorage({
       file,
-      lojaId: profile.loja_id,
-      userId: user.id,
+      lojaId,
+      userId,
+      profile: 'produto',
+      alreadyOptimized,
     })
 
     try {
@@ -333,8 +349,9 @@ export function BentoJobsProvider({ children }) {
         storage_path: uploaded.storage_path,
         payload: {
           codigoBarras: String(codigoBarras || '').trim(),
-          mimeType: file.type || 'image/jpeg',
-          fileName: file.name || 'produto.jpg',
+          mimeType: uploaded.mime_type || 'image/jpeg',
+          fileName: uploaded.file_name || 'produto.jpg',
+          sizeBytes: uploaded.size_bytes,
           preview_url: uploaded.preview_url,
         },
       })
@@ -345,29 +362,36 @@ export function BentoJobsProvider({ children }) {
       }
       return res?.tarefa || null
     } catch (err) {
-      await supabase.storage.from(TEMP_BUCKET).remove([uploaded.storage_path]).catch(() => {})
+      try {
+        await supabase.storage.from(TEMP_BUCKET).remove([uploaded.storage_path])
+      } catch {
+        // limpeza silenciosa
+      }
       throw err
     }
-  }, [executarTarefa, localDeviceId, profile, upsertTarefaLocal, user])
+  }, [executarTarefa, localDeviceId, lojaId, upsertTarefaLocal, userId])
 
   const iniciarImportacaoLote = useCallback(async ({ arquivos }) => {
-    if (!Array.isArray(arquivos) || arquivos.length === 0 || !user?.id || !profile?.loja_id) {
+    if (!Array.isArray(arquivos) || arquivos.length === 0 || !userId || !lojaId) {
       throw new Error('Adicione ao menos uma foto ou PDF antes de enviar para o Bento.')
     }
 
     const uploadedList = []
     try {
       for (const item of arquivos) {
-        const up = await uploadTempFileToStorage({
+        const up = await uploadTempMediaToStorage({
           file: item.file,
-          lojaId: profile.loja_id,
-          userId: user.id,
+          lojaId,
+          userId,
+          profile: 'documento',
+          alreadyOptimized: Boolean(item.alreadyOptimized),
         })
         uploadedList.push({
           id: item.id,
-          fileName: item.fileName,
+          fileName: up.file_name || item.fileName,
           isPdf: Boolean(item.isPdf),
-          mimeType: item.file?.type || (item.isPdf ? 'application/pdf' : 'image/jpeg'),
+          mimeType: up.mime_type || (item.isPdf ? 'application/pdf' : 'image/jpeg'),
+          sizeBytes: up.size_bytes,
           codigoBarras: item.codigoBarras || null,
           storage_bucket: up.storage_bucket,
           storage_path: up.storage_path,
@@ -394,11 +418,15 @@ export function BentoJobsProvider({ children }) {
     } catch (err) {
       const paths = uploadedList.map((u) => u.storage_path).filter(Boolean)
       if (paths.length > 0) {
-        await supabase.storage.from(TEMP_BUCKET).remove(paths).catch(() => {})
+        try {
+          await supabase.storage.from(TEMP_BUCKET).remove(paths)
+        } catch {
+          // limpeza silenciosa
+        }
       }
       throw err
     }
-  }, [executarTarefa, localDeviceId, profile, upsertTarefaLocal, user])
+  }, [executarTarefa, localDeviceId, lojaId, upsertTarefaLocal, userId])
 
   const cancelarTarefa = useCallback(async (tarefaId) => {
     if (!tarefaId) return null
@@ -479,22 +507,26 @@ export function BentoJobsProvider({ children }) {
   // Carrega estado inicial ao autenticar e limpa ao sair
   useEffect(() => {
     if (isLoading) return undefined
-    if (!user || !profile?.ativo || !profile?.loja_id) {
+    if (!userId || !profileAtivo || !lojaId) {
       if (initializedUserRef.current) {
         initializedUserRef.current = null
+        conversasCarregadasRef.current = { agente: false, catalogo: false, financeiro: false }
+        inFlightSyncRef.current.clear()
         void Promise.resolve().then(() => {
           setTarefas([])
           setMensagensPorContexto({ agente: [], catalogo: [], financeiro: [] })
           setConversasCarregadas({ agente: false, catalogo: false, financeiro: false })
+          setCarregandoContexto({ agente: false, catalogo: false, financeiro: false })
+          setErroContexto({ agente: '', catalogo: '', financeiro: '' })
         })
       }
       return undefined
     }
 
-    if (initializedUserRef.current === `${user.id}:${profile.loja_id}`) {
+    if (initializedUserRef.current === `${userId}:${lojaId}`) {
       return undefined
     }
-    initializedUserRef.current = `${user.id}:${profile.loja_id}`
+    initializedUserRef.current = `${userId}:${lojaId}`
 
     let active = true
     void Promise.resolve().then(async () => {
@@ -512,25 +544,25 @@ export function BentoJobsProvider({ children }) {
     return () => {
       active = false
     }
-  }, [isLoading, profile?.ativo, profile?.loja_id, sincronizarEstado, user])
+  }, [isLoading, lojaId, profileAtivo, sincronizarEstado, userId])
 
   // Realtime em bento_tarefas isolado por loja_id
   useEffect(() => {
-    if (!user?.id || !profile?.ativo || !profile?.loja_id) return undefined
+    if (!userId || !profileAtivo || !lojaId) return undefined
 
     const channel = supabase
-      .channel(`bento-tarefas-${user.id}`)
+      .channel(`bento-tarefas-${userId}`)
       .on(
         'postgres_changes',
         {
           event: '*',
           schema: 'public',
           table: 'bento_tarefas',
-          filter: `loja_id=eq.${profile.loja_id}`,
+          filter: `loja_id=eq.${lojaId}`,
         },
         (payload) => {
           const row = payload?.new
-          if (!row || row.usuario_id !== user.id) return
+          if (!row || row.usuario_id !== userId) return
           upsertTarefaLocal(row)
 
           if (row.status === 'concluida' || row.status === 'imagem_invalida') {
@@ -546,7 +578,7 @@ export function BentoJobsProvider({ children }) {
     return () => {
       void supabase.removeChannel(channel)
     }
-  }, [maybeNotifyCompletion, profile?.ativo, profile?.loja_id, sincronizarEstado, upsertTarefaLocal, user?.id])
+  }, [lojaId, maybeNotifyCompletion, profileAtivo, sincronizarEstado, upsertTarefaLocal, userId])
 
   // Runner resiliente de retentativas + recuperação de tarefas travadas em segundo plano
   const temTarefasAtivas = useMemo(
@@ -617,6 +649,7 @@ export function BentoJobsProvider({ children }) {
       mensagensPorContexto,
       conversasCarregadas,
       carregandoContexto,
+      erroContexto,
       sincronizarEstado,
       carregarConversa,
       enviarMensagemBento,
@@ -637,6 +670,7 @@ export function BentoJobsProvider({ children }) {
       carregandoContexto,
       conversasCarregadas,
       enviarMensagemBento,
+      erroContexto,
       getTarefaAtivaPorTipo,
       getUltimaTarefaPorTipo,
       iniciarAnaliseFoto,

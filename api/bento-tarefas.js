@@ -40,6 +40,16 @@ function getDestinationUrlForTipo(tipo) {
   return '/registro-ia'
 }
 
+function isValidTempStoragePath(storagePath, lojaId, userId) {
+  if (typeof storagePath !== 'string' || !lojaId || !userId) return false
+  const trimmed = storagePath.trim()
+  if (!trimmed || trimmed.includes('..')) return false
+  const expectedPrefix = `${TEMP_PREFIX}/${lojaId}/${userId}/`
+  if (!trimmed.startsWith(expectedPrefix)) return false
+  const filePart = trimmed.slice(expectedPrefix.length)
+  return /^[a-zA-Z0-9._-]+$/.test(filePart)
+}
+
 function collectStoragePathsFromTask(tarefa) {
   const paths = []
   if (tarefa?.storage_path) paths.push(String(tarefa.storage_path))
@@ -62,10 +72,10 @@ async function deleteStoragePaths({ supabaseAdmin, supabaseUser, bucket = TEMP_B
   }
 }
 
-async function sweepExpiredTempFiles({ supabaseAdmin, lojaId }) {
-  if (!supabaseAdmin?.storage || !lojaId) return
+async function sweepExpiredTempFiles({ supabaseAdmin, lojaId, userId }) {
+  if (!supabaseAdmin?.storage || !lojaId || !userId) return
   try {
-    const folder = `${TEMP_PREFIX}/${lojaId}`
+    const folder = `${TEMP_PREFIX}/${lojaId}/${userId}`
     const { data: objects } = await supabaseAdmin.storage
       .from(TEMP_BUCKET)
       .list(folder, { limit: 60 })
@@ -226,6 +236,7 @@ export default async function handler(req, res) {
         tarefas: resTarefas.data || [],
         conversa,
         mensagens,
+        conversa_virgem: !conversa || mensagens.length === 0,
       })
     }
 
@@ -239,6 +250,17 @@ export default async function handler(req, res) {
       }
       if (!checkPermissionForTipo(profile, tipo)) {
         return res.status(403).json({ error: 'Você não tem permissão para usar o Bento nesta seção.' })
+      }
+
+      if (
+        req.body?.imageBase64
+        || req.body?.base64
+        || req.body?.payload?.imageBase64
+        || req.body?.payload?.base64
+      ) {
+        return res.status(400).json({
+          error: 'Envie imagens e documentos diretamente ao Storage usando apenas a referência storage_path.',
+        })
       }
 
       const preCheck = await supabase.rpc('verificar_e_registrar_uso_ia', {
@@ -259,6 +281,34 @@ export default async function handler(req, res) {
       const payload = req.body?.payload && typeof req.body.payload === 'object' ? req.body.payload : {}
       const storageBucket = req.body?.storage_bucket ? cleanString(req.body.storage_bucket, 80) : null
       const storagePath = req.body?.storage_path ? cleanString(req.body.storage_path, 300) : null
+
+      if (tipo === 'foto') {
+        if (storageBucket !== TEMP_BUCKET || !isValidTempStoragePath(storagePath, lojaId, userId)) {
+          return res.status(400).json({
+            error: 'Referência de Storage inválida para a foto do produto.',
+          })
+        }
+      }
+
+      if (tipo === 'nota') {
+        const arquivosLote = Array.isArray(payload?.arquivos) ? payload.arquivos : []
+        if (arquivosLote.length === 0 || arquivosLote.length > 20) {
+          return res.status(400).json({
+            error: 'Envie entre 1 e 20 arquivos válidos por lote via Storage.',
+          })
+        }
+        for (const item of arquivosLote) {
+          if (
+            !item
+            || item.storage_bucket !== TEMP_BUCKET
+            || !isValidTempStoragePath(item.storage_path, lojaId, userId)
+          ) {
+            return res.status(400).json({
+              error: 'Um dos arquivos do lote possui referência de Storage inválida.',
+            })
+          }
+        }
+      }
 
       let conversa = null
       let mensagemUsuario = null
@@ -649,7 +699,7 @@ export default async function handler(req, res) {
             mensagem: 'Toque para conferir os dados extraídos pelo Bento e concluir o cadastro.',
           })
 
-          void sweepExpiredTempFiles({ supabaseAdmin, lojaId })
+          void sweepExpiredTempFiles({ supabaseAdmin, lojaId, userId })
           return res.status(200).json({ ok: true, tarefa: doneRow })
         }
 
@@ -808,7 +858,7 @@ export default async function handler(req, res) {
             mensagem: 'Toque para revisar e confirmar o cadastro dos produtos no estoque.',
           })
 
-          void sweepExpiredTempFiles({ supabaseAdmin, lojaId })
+          void sweepExpiredTempFiles({ supabaseAdmin, lojaId, userId })
           return res.status(200).json({ ok: true, tarefa: doneRow })
         }
       } catch (execError) {

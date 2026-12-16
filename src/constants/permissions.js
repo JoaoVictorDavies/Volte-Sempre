@@ -31,7 +31,7 @@ export const PERMISSION_MODULES = [
   },
   {
     key: 'cadastro_produto',
-    label: 'Cadastro Rápido de Produtos',
+    label: 'Cadastro Manual de Produtos',
     description: 'Cadastrar novos produtos ou adicionar novas remessas de lote.',
     group: 'gestao',
   },

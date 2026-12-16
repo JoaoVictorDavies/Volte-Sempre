@@ -29,7 +29,9 @@ export default function BentoFinanceiroDrawer({
   const { profile } = useAuth()
   const {
     mensagensPorContexto,
+    conversasCarregadas,
     carregandoContexto,
+    erroContexto,
     carregarConversa,
     enviarMensagemBento,
     cancelarTarefa,
@@ -49,7 +51,10 @@ export default function BentoFinanceiroDrawer({
   const mensagens = mensagensPorContexto.financeiro || []
   const tarefaAtiva = getTarefaAtivaPorTipo('financeiro')
   const processando = enviandoLocal || Boolean(tarefaAtiva)
-  const carregandoHistorico = Boolean(carregandoContexto.financeiro && mensagens.length === 0)
+  const carregandoHistorico = Boolean(
+    carregandoContexto.financeiro && !conversasCarregadas.financeiro && mensagens.length === 0,
+  )
+  const erroHistorico = erroContexto?.financeiro || ''
 
   useEffect(() => {
     setViewActive('financeiro', aberto)
@@ -193,6 +198,19 @@ export default function BentoFinanceiroDrawer({
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
+          {erroHistorico && !carregandoHistorico && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex items-center justify-between gap-2">
+              <span>{erroHistorico}</span>
+              <button
+                type="button"
+                onClick={() => void carregarConversa('financeiro', { force: true })}
+                className="font-bold underline shrink-0 cursor-pointer"
+              >
+                Tentar novamente
+              </button>
+            </div>
+          )}
+
           {carregandoHistorico ? (
             <div className="py-12 flex flex-col items-center justify-center text-center">
               <Loader2 size={22} className="animate-spin text-[#9B7413] mb-2" />

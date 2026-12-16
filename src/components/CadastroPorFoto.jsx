@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import imageCompression from 'browser-image-compression'
 import {
   AlertTriangle,
   Barcode,
@@ -13,7 +12,6 @@ import {
   RefreshCw,
   ScanLine,
   Sparkles,
-  Upload,
   X,
 } from 'lucide-react'
 import { supabase } from '../services/supabase'
@@ -21,6 +19,7 @@ import { useAuth } from '../context/useAuth'
 import { useBentoJobs } from '../context/useBentoJobs'
 import { dispararNotificacao } from '../services/notificacoes'
 import { callIdempotentRpc } from '../services/idempotentRpc'
+import { formatFileSize, optimizeImageForUpload } from '../utils/mediaUpload'
 import LeitorCamera from './LeitorCamera'
 import { BentoAvatar, BentoBadge } from './BentoIdentity'
 import BentoWorkingScene from './BentoWorkingScene'
@@ -87,11 +86,15 @@ export default function CadastroPorFoto({
   const [tarefaFotoAtual, setTarefaFotoAtual] = useState(null)
   const hydratedTaskRef = useRef(null)
 
-  // Captura ao vivo por câmera
+  // Captura ao vivo por câmera + seletor explícito Câmera vs Galeria
   const videoRef = useRef(null)
   const streamRef = useRef(null)
+  const cameraFileInputRef = useRef(null)
+  const galeriaFileInputRef = useRef(null)
   const [iniciandoCamera, setIniciandoCamera] = useState(false)
   const [cameraErro, setCameraErro] = useState('')
+  const [otimizandoFoto, setOtimizandoFoto] = useState(false)
+  const [tamanhoFotoInfo, setTamanhoFotoInfo] = useState('')
 
   // Foto capturada + revisão
   const [fotoArquivo, setFotoArquivo] = useState(null)
@@ -307,7 +310,19 @@ export default function CadastroPorFoto({
     setDataValidade('')
     setErroSalvar('')
     setOperacaoKey('')
+    setCameraErro('')
+    setTamanhoFotoInfo('')
     setEtapa(proximaEtapa)
+  }
+
+  const abrirGaleriaDispositivo = () => {
+    setCameraErro('')
+    galeriaFileInputRef.current?.click()
+  }
+
+  const abrirCameraDispositivoFallback = () => {
+    setCameraErro('')
+    cameraFileInputRef.current?.click()
   }
 
   const handleBarcodeLido = async (codigo) => {
@@ -343,21 +358,20 @@ export default function CadastroPorFoto({
   const processarFotoCapturada = async (arquivoBruto) => {
     if (!arquivoBruto) return
     pararStreamCamera()
+    setOtimizandoFoto(true)
 
     try {
-      const comprimida = await imageCompression(arquivoBruto, {
-        maxSizeMB: 0.65,
-        maxWidthOrHeight: 1280,
-        useWebWorker: true,
-        fileType: 'image/jpeg',
-      })
+      const otimizada = await optimizeImageForUpload(arquivoBruto, { profile: 'produto' })
 
       if (fotoPreviewUrl && fotoPreviewUrl.startsWith('blob:')) {
         URL.revokeObjectURL(fotoPreviewUrl)
       }
-      const preview = URL.createObjectURL(comprimida)
-      setFotoArquivo(comprimida)
+      const preview = URL.createObjectURL(otimizada.file)
+      setFotoArquivo(otimizada.file)
       setFotoPreviewUrl(preview)
+      setTamanhoFotoInfo(
+        `${formatFileSize(otimizada.compressedSize)} (original ${formatFileSize(otimizada.originalSize)})`,
+      )
       setOperacaoKey(crypto.randomUUID())
       setEtapa('analisando')
       setAvisoIA('')
@@ -366,8 +380,9 @@ export default function CadastroPorFoto({
       setErroSalvar('')
 
       const tarefaCriada = await iniciarAnaliseFoto({
-        file: comprimida,
+        file: otimizada.file,
         codigoBarras,
+        alreadyOptimized: true,
       })
       if (tarefaCriada) {
         setTarefaFotoAtual(tarefaCriada)
@@ -378,6 +393,8 @@ export default function CadastroPorFoto({
         `${error?.message || 'Não foi possível enviar a embalagem para análise automática.'} Preencha os campos manualmente para concluir o cadastro.`,
       )
       setEtapa('revisao')
+    } finally {
+      setOtimizandoFoto(false)
     }
   }
 
@@ -415,7 +432,8 @@ export default function CadastroPorFoto({
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
-    if (!file.type.startsWith('image/')) {
+    const isImageByExt = /\.(jpe?g|png|webp|heic|heif|bmp)$/i.test(String(file.name || ''))
+    if (!file.type.startsWith('image/') && !isImageByExt) {
       setCameraErro('Selecione um arquivo de imagem válido (JPG, PNG ou WEBP).')
       return
     }
@@ -569,7 +587,26 @@ export default function CadastroPorFoto({
 
   return (
     <div className="space-y-4">
-      {/* ETAPA 1: ESCOLHA ENTRE BIPAR E FOTOGRAFAR OU FOTOGRAFAR DIRETO */}
+      {/* Input dedicado exclusivo para câmera do dispositivo */}
+      <input
+        ref={cameraFileInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleFileInputChange}
+        className="hidden"
+      />
+
+      {/* Input dedicado exclusivo para galeria / seletor de arquivos (sem capture) */}
+      <input
+        ref={galeriaFileInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleFileInputChange}
+        className="hidden"
+      />
+
+      {/* ETAPA 1: ESCOLHA ENTRE BIPAR E FOTOGRAFAR, TIRAR FOTO OU GALERIA */}
       {etapa === 'escolha' && (
         <div className="bg-white rounded-3xl border border-black/[0.06] shadow-sm p-6 sm:p-8 space-y-6">
           {origemOnboarding && (
@@ -586,7 +623,7 @@ export default function CadastroPorFoto({
 
           <div className="max-w-xl">
             <div className="flex flex-wrap items-center gap-2 mb-1.5">
-              <h2 className="text-xl font-bold text-[#1D1D1F] tracking-tight">Cadastrar por Foto</h2>
+              <h2 className="text-xl font-bold text-[#1D1D1F] tracking-tight">Cadastro por foto</h2>
               <BentoBadge>Pede para o Bento</BentoBadge>
             </div>
             <p className="text-sm text-[#6E6E73] leading-relaxed">
@@ -628,14 +665,14 @@ export default function CadastroPorFoto({
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             {/* Opção 1: Bipar e Fotografar */}
             <button
               type="button"
               onClick={() => {
                 resetarFluxo('scanner')
               }}
-              className="group rounded-2xl bg-[#1D1D1F] text-white p-6 text-left hover:bg-black transition-colors flex flex-col justify-between gap-5 shadow-sm"
+              className="group rounded-2xl bg-[#1D1D1F] text-white p-6 text-left hover:bg-black transition-colors flex flex-col justify-between gap-5 shadow-sm cursor-pointer"
             >
               <div className="flex items-center justify-between">
                 <div className="w-11 h-11 rounded-xl bg-white/12 flex items-center justify-center">
@@ -648,31 +685,56 @@ export default function CadastroPorFoto({
               <div>
                 <h3 className="text-base font-bold">Bipar e Fotografar</h3>
                 <p className="text-xs text-white/75 mt-1 leading-relaxed">
-                  Lê o código de barras primeiro e abre a câmera na sequência para fotografar o produto.
+                  Lê o código de barras primeiro e abre a câmera na sequência.
                 </p>
               </div>
             </button>
 
-            {/* Opção 2: Fotografar Produto direto */}
+            {/* Opção 2: Tirar foto (exclusivamente câmera) */}
             <button
               type="button"
               onClick={() => {
                 resetarFluxo('captura')
               }}
-              className="group rounded-2xl bg-[#F5F5F7] hover:bg-[#EBEBED] border border-black/[0.08] text-[#1D1D1F] p-6 text-left transition-colors flex flex-col justify-between gap-5"
+              className="group rounded-2xl bg-[#F5F5F7] hover:bg-[#EBEBED] border border-black/[0.08] text-[#1D1D1F] p-6 text-left transition-colors flex flex-col justify-between gap-5 cursor-pointer"
             >
               <div className="flex items-center justify-between">
                 <div className="w-11 h-11 rounded-xl bg-white border border-black/[0.06] flex items-center justify-center text-[#1D1D1F]">
                   <Camera size={22} />
                 </div>
                 <span className="rounded-full bg-white border border-black/[0.06] px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#6E6E73]">
-                  Sem código / Direto
+                  Câmera
                 </span>
               </div>
               <div>
-                <h3 className="text-base font-bold">Fotografar Produto direto</h3>
+                <h3 className="text-base font-bold">Tirar foto</h3>
                 <p className="text-xs text-[#6E6E73] mt-1 leading-relaxed">
-                  Tire a foto do produto ou selecione da galeria diretamente para análise pela IA.
+                  Abre diretamente a câmera do aparelho para fotografar o rótulo.
+                </p>
+              </div>
+            </button>
+
+            {/* Opção 3: Galeria (exclusivamente seletor de arquivos / galeria) */}
+            <button
+              type="button"
+              onClick={() => {
+                resetarFluxo('escolha')
+                abrirGaleriaDispositivo()
+              }}
+              className="group rounded-2xl bg-[#F5F5F7] hover:bg-[#EBEBED] border border-black/[0.08] text-[#1D1D1F] p-6 text-left transition-colors flex flex-col justify-between gap-5 cursor-pointer"
+            >
+              <div className="flex items-center justify-between">
+                <div className="w-11 h-11 rounded-xl bg-white border border-black/[0.06] flex items-center justify-center text-[#1D1D1F]">
+                  <ImagePlus size={22} />
+                </div>
+                <span className="rounded-full bg-white border border-black/[0.06] px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#6E6E73]">
+                  Arquivos
+                </span>
+              </div>
+              <div>
+                <h3 className="text-base font-bold">Galeria</h3>
+                <p className="text-xs text-[#6E6E73] mt-1 leading-relaxed">
+                  Escolha uma foto já salva na galeria ou arquivos do dispositivo.
                 </p>
               </div>
             </button>
@@ -746,29 +808,25 @@ export default function CadastroPorFoto({
             )}
 
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3">
-              {!cameraErro && (
-                <button
-                  type="button"
-                  disabled={iniciandoCamera}
-                  onClick={capturarFrameAoVivo}
-                  className="flex-1 sm:max-w-xs py-3.5 px-5 rounded-xl bg-[#1D1D1F] hover:bg-black text-white font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
-                >
-                  <Camera size={18} />
-                  Tirar Foto Agora
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={(!cameraErro && iniciandoCamera) || otimizandoFoto}
+                onClick={cameraErro ? abrirCameraDispositivoFallback : capturarFrameAoVivo}
+                className="flex-1 sm:max-w-xs py-3.5 px-5 rounded-xl bg-[#1D1D1F] hover:bg-black text-white font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                {otimizandoFoto ? <Loader2 size={18} className="animate-spin" /> : <Camera size={18} />}
+                <span>{otimizandoFoto ? 'Otimizando imagem...' : 'Tirar foto'}</span>
+              </button>
 
-              <label className="cursor-pointer py-3.5 px-5 rounded-xl bg-[#F5F5F7] hover:bg-[#EBEBED] border border-black/[0.08] text-[#1D1D1F] font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors">
-                <Upload size={16} />
-                <span>Câmera do aparelho / Galeria</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  onChange={handleFileInputChange}
-                  className="hidden"
-                />
-              </label>
+              <button
+                type="button"
+                disabled={otimizandoFoto}
+                onClick={abrirGaleriaDispositivo}
+                className="py-3.5 px-5 rounded-xl bg-[#F5F5F7] hover:bg-[#EBEBED] border border-black/[0.08] text-[#1D1D1F] font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <ImagePlus size={16} />
+                <span>Galeria</span>
+              </button>
             </div>
           </div>
         </div>
@@ -776,7 +834,7 @@ export default function CadastroPorFoto({
 
       {/* ETAPA 3: ANALISANDO COM IA */}
       {etapa === 'analisando' && (
-        <div className="py-4">
+        <div className="py-4 space-y-2">
           <BentoWorkingScene
             variant="foto"
             layout="card"
@@ -786,6 +844,11 @@ export default function CadastroPorFoto({
             onStop={() => void handleInterromperAnalise()}
             stopLoading={interrompendo}
           />
+          {tamanhoFotoInfo && (
+            <p className="text-center text-[11px] font-medium text-[#86868B]">
+              Imagem otimizada para envio rápido: {tamanhoFotoInfo}
+            </p>
+          )}
         </div>
       )}
 
@@ -815,14 +878,26 @@ export default function CadastroPorFoto({
                 resetarFluxo('captura')
                 if (codigoAtual) setCodigoBarras(codigoAtual)
               }}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#1D1D1F] hover:bg-black text-white text-xs font-bold transition-colors"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#1D1D1F] hover:bg-black text-white text-xs font-bold transition-colors cursor-pointer"
             >
-              <Camera size={15} /> Tirar outra foto
+              <Camera size={15} /> Tirar foto
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const codigoAtual = codigoBarras
+                resetarFluxo('escolha')
+                if (codigoAtual) setCodigoBarras(codigoAtual)
+                abrirGaleriaDispositivo()
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#F5F5F7] hover:bg-[#EBEBED] border border-black/[0.08] text-xs font-semibold text-[#1D1D1F] cursor-pointer"
+            >
+              <ImagePlus size={15} /> Galeria
             </button>
             <button
               type="button"
               onClick={() => resetarFluxo('escolha')}
-              className="px-4 py-2.5 rounded-xl bg-[#F5F5F7] hover:bg-[#EBEBED] border border-black/[0.08] text-xs font-semibold text-[#1D1D1F]"
+              className="px-4 py-2.5 rounded-xl bg-white hover:bg-[#F5F5F7] border border-black/[0.08] text-xs font-semibold text-[#6E6E73] cursor-pointer"
             >
               Voltar
             </button>

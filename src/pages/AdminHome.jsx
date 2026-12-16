@@ -5,7 +5,7 @@ import { useAuth } from '../context/useAuth'
 import { supabase } from '../services/supabase'
 import { hasPermission } from '../constants/permissions'
 import { MIN_VALID_PRODUCTS_FOR_SITE, isValidProductForSiteCreation } from '../../lib/sitePromocoesEngine'
-import BrandWordmark, { VolteText } from '../components/BrandWordmark'
+import BrandWordmark from '../components/BrandWordmark'
 import { BentoAvatar, BentoBadge } from '../components/BentoIdentity'
 
 const BoxIcon = () => (
@@ -420,7 +420,7 @@ export default function AdminHome() {
                   to="/registro-ia"
                   className="group flex flex-col justify-between bg-[#1D1D1F] text-white border border-black rounded-3xl p-8 transition-all duration-300 ease-in-out hover:bg-black hover:scale-[1.02] hover:shadow-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD60A]"
                   style={{ boxShadow: '0 8px 28px rgba(0,0,0,0.16)' }}
-                  aria-label="Pede para o Bento"
+                  aria-label="O Bento cadastra! (Cadastro com IA)"
                 >
                   <div>
                     <div className="flex items-center justify-between gap-3 mb-5">
@@ -431,7 +431,7 @@ export default function AdminHome() {
                       className="text-lg font-semibold text-white leading-snug"
                       style={{ letterSpacing: '-0.01em' }}
                     >
-                      Bento — Assistente <VolteText variant="dark" />
+                      O Bento cadastra! (Cadastro com IA)
                     </h3>
                     <p className="text-white/70 mt-2 text-sm leading-relaxed">
                       Converse com o Bento para criar setores e marcas, cadastre produtos por foto ou importe notas e PDFs.
@@ -448,7 +448,7 @@ export default function AdminHome() {
                   to="/cadastro-produto"
                   className="group flex flex-col justify-between bg-white rounded-3xl p-8 transition-all duration-300 ease-in-out hover:scale-[1.02] hover:shadow-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                   style={{ boxShadow: '0 2px 20px rgba(0,0,0,0.06)' }}
-                  aria-label="Ir para Cadastro Rápido (Caixa)"
+                  aria-label="Ir para Cadastro Manual"
                 >
                   <div>
                     <div className="w-10 h-10 rounded-2xl bg-blue-50 flex items-center justify-center text-blue-500 mb-5">
@@ -458,10 +458,7 @@ export default function AdminHome() {
                       className="text-lg font-semibold text-[#1D1D1F] leading-snug"
                       style={{ letterSpacing: '-0.01em' }}
                     >
-                      Cadastro Rápido
-                      <span className="ml-2 text-xs font-medium text-blue-400 bg-blue-50 px-2 py-0.5 rounded-full align-middle">
-                        Manual
-                      </span>
+                      Cadastro Manual
                     </h3>
                     <p className="text-[#86868B] mt-2 text-sm leading-relaxed">
                       Passo a passo simplificado. Ideal para usar direto do celular enquanto organiza a prateleira.
